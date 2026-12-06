@@ -3,6 +3,7 @@
   "$id": "https://robofleet.example/schemas/events/robot.status.changed.v1.schema.json",
   "title": "RobotStatusChanged",
   "description": "The robot operational status changed (e.g. MOVING -> CHARGING). Topic robot.lifecycle.v1.",
+  "type": "object",
   "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
   "properties": {
     "event_type": { "const": "robot.status.changed" },

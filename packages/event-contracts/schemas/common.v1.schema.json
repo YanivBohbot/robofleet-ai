@@ -43,7 +43,15 @@
     },
     "OperationalStatus": {
       "type": "string",
-      "enum": ["IDLE", "MOVING", "EXECUTING_MISSION", "CHARGING", "ERROR", "EMERGENCY_STOPPED", "MAINTENANCE"]
+      "enum": [
+        "IDLE",
+        "MOVING",
+        "EXECUTING_MISSION",
+        "CHARGING",
+        "ERROR",
+        "EMERGENCY_STOPPED",
+        "MAINTENANCE"
+      ]
     }
   }
 }

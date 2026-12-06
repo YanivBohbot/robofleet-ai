@@ -1,0 +1,10 @@
+# TypeScript workspace members. apps/* is added in the slice that creates the first app.
+packages:
+  - packages/*
+
+# Dependency lifecycle scripts are denied by default (pnpm 11+). Decide explicitly per package.
+allowBuilds:
+  # Hooks are installed by the root "prepare" script (`lefthook install`), so its postinstall is not needed.
+  lefthook: false
+  # Jest's file watcher: the script only builds from source as a fallback; prebuilt binaries ship as optional deps.
+  '@parcel/watcher': false

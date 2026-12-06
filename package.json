@@ -1,0 +1,31 @@
+{
+  "name": "robofleet-ai",
+  "version": "0.0.0",
+  "private": true,
+  "description": "RoboFleet AI monorepo root (pnpm workspace for TypeScript, uv workspace for Python).",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=24.11.0 <25"
+  },
+  "scripts": {
+    "prepare": "lefthook install",
+    "lint": "eslint . && prettier --check .",
+    "format": "prettier --write .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "py:lint": "uv run ruff check . && uv run ruff format --check .",
+    "py:typecheck": "uv run mypy",
+    "py:test": "uv run pytest",
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm py:lint && pnpm py:typecheck && pnpm py:test"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
+    "lefthook": "2.3.1",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

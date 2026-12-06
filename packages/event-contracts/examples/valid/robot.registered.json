@@ -17,11 +17,7 @@
     "serial_number": "SIM-AMR-0003",
     "model": "sim-amr-v1",
     "site_id": "warehouse-1",
-    "capabilities": [
-      "navigate",
-      "transport",
-      "charge_autonomously"
-    ],
+    "capabilities": ["navigate", "transport", "charge_autonomously"],
     "firmware_version": "1.4.2",
     "software_version": "0.1.0"
   }

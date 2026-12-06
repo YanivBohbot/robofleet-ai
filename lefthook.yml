@@ -1,0 +1,24 @@
+# Local git hooks (ADR-0015). Fast feedback only: CI is the real gate, and hooks can be skipped.
+# Installed by `pnpm install` through the root "prepare" script (`lefthook install`).
+# Skip once with: LEFTHOOK=0 git commit ...
+
+pre-commit:
+  parallel: true
+  commands:
+    prettier:
+      glob: '*.{ts,mts,cts,js,mjs,cjs,json,yml,yaml}'
+      run: pnpm exec prettier --check --ignore-unknown {staged_files}
+    eslint:
+      glob: '*.{ts,mts,cts}'
+      run: pnpm exec eslint --max-warnings 0 {staged_files}
+    ruff-format:
+      glob: '*.py'
+      run: uv run ruff format --check {staged_files}
+    ruff-check:
+      glob: '*.py'
+      run: uv run ruff check {staged_files}
+
+pre-push:
+  commands:
+    verify:
+      run: pnpm typecheck && pnpm test && uv run mypy && uv run pytest

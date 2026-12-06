@@ -3,6 +3,7 @@
   "$id": "https://robofleet.example/schemas/events/robot.heartbeat.received.v1.schema.json",
   "title": "RobotHeartbeatReceived",
   "description": "Fixed-rate (1 Hz) liveness signal, independent of telemetry rate. Topic robot.telemetry.v1, key robot_id.",
+  "type": "object",
   "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
   "properties": {
     "event_type": { "const": "robot.heartbeat.received" },

@@ -3,6 +3,7 @@
   "$id": "https://robofleet.example/schemas/events/robot.connected.v1.schema.json",
   "title": "RobotConnected",
   "description": "Liveness monitor observed heartbeats again after STALE/OFFLINE/UNKNOWN. Topic robot.lifecycle.v1.",
+  "type": "object",
   "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
   "properties": {
     "event_type": { "const": "robot.connected" },

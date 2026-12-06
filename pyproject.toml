@@ -1,0 +1,51 @@
+# Root of the uv workspace (ADR-0001). It is not a package itself: it holds shared dev tools and
+# tool configuration. Python services join `[tool.uv.workspace].members` in the slice that creates them.
+[project]
+name = "robofleet-ai"
+version = "0.0.0"
+description = "RoboFleet AI monorepo root (uv workspace)"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "jsonschema==4.26.0",
+  "mypy==2.4.1",
+  "pytest==9.2.0",
+  "ruff==0.17.6",
+  "types-jsonschema==4.26.0.20261006",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["**/gen/**"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W", "F",   # pycodestyle, pyflakes
+  "I",             # isort
+  "B",             # bugbear
+  "UP",            # pyupgrade
+  "SIM",           # simplify
+  "RUF",           # ruff-specific
+  "ASYNC",         # blocking calls inside async code
+  "S",             # bandit security checks
+  "PT",            # pytest style
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]  # assert is the point of a test
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+files = ["packages/event-contracts/tests/python"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages/event-contracts/tests/python"]
+addopts = "-ra --strict-markers"
