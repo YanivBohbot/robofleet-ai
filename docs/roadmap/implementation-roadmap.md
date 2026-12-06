@@ -1,6 +1,6 @@
 # Implementation Roadmap
 
-> **Status:** Phase 0 **done**: delivered and all ADRs accepted on 2026-12-06. Phase 1 not started. Each phase starts with its own plan and needs approval before work begins.
+> **Status:** Phase 0 **done**: delivered and all ADRs accepted on 2026-12-06. Phase 1 not started; its plan is [proposed here](phase-1-plan.md). Each phase starts with its own plan and needs approval before work begins.
 > **Change from the original brief (§22), decision A1 (see [system-design §9](../architecture/system-design.md#9-requirements-issues-and-resolutions-phase-0-analysis)):** Kafka arrives in Phase 1, so there is no throwaway HTTP ingestion. The **MVP is reached at the end of Phase 3.**
 
 ## Dependency graph

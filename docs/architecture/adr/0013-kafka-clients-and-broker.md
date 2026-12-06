@@ -1,6 +1,6 @@
 # ADR-0013: Kafka broker and client libraries
 
-- **Status:** Accepted (2026-12-06); the client libraries are confirmed or revised by the Phase 1 spike
+- **Status:** Accepted (2026-12-06). Client choice **confirmed by the Phase 1 spike** on 2026-12-06 (results below).
 - **Date:** 2026-12-06
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:** Phase 1
@@ -24,3 +24,44 @@ Client quality decides the reliability features we rely on: the idempotent produ
 
 ## Acceptance criteria
 The spike produces and consumes with idempotence, pause/resume, manual commits and graceful close, in **both** languages, on the Windows host **and** in a Linux container. The results are recorded in this ADR, and the status changes to Accepted.
+
+## Spike results (2026-12-06, measured)
+
+Setup:
+- Broker: `apache/kafka:4.3.2`, single-node KRaft, heap capped at 512 MB. It used **277 MiB** of RAM when idle.
+- Python: `confluent-kafka` 2.16.2 on Python 3.12.7.
+- Node: `@confluentinc/kafka-javascript` 1.11.1 on Node 24.14.0 (ABI 137).
+- Both clients bundle librdkafka 2.16.0.
+- The spike code was throwaway, run outside the repository.
+
+| Check | Python, Windows host | Python, Linux container | Node, Windows host |
+|---|---|---|---|
+| Install without a compiler | ✅ `cp312 win_amd64` wheel | ✅ manylinux wheel | ✅ prebuilt `node-v137-win32-x64` binary |
+| Idempotent producer, `acks=all` | ✅ | ✅ | ✅ (sequential `send` ≈ 16 ms each) |
+| Uncommitted records redelivered (at-least-once) | ✅ 120/120 | n/a | ✅ 60/60 |
+| Committed records not redelivered | ✅ | n/a | ✅ |
+| Pause stops delivery, resume restarts it | ✅ 0 during pause, 50 after resume | n/a | ✅ 0 during pause, 60 after resume |
+| Graceful close / disconnect | ✅ | ✅ | ✅ |
+
+**Gap:** the Node client was not run inside a Linux container. The backend first uses Kafka in Phase 2, and that check moves into Linux CI then.
+
+### Findings that change the implementation
+
+1. **Python producer: the classic `Producer`, not `AIOProducer`.** Measured delivery latency:
+
+   | Producer | p50 | Notes |
+   |---|---|---|
+   | `Producer` | 15.6 ms | |
+   | `AIOProducer`, default `buffer_timeout=1.0` | 2,041 ms | |
+   | `AIOProducer`, `batch_size=1` | ≈ 108 ms | |
+
+   `Producer.produce()` doesn't block, so the simulator calls it from asyncio and serves delivery callbacks with a periodic `poll(0)`. In a burst, `AIOProducer` reached about 11.8k msg/s, so throughput is not the issue; latency is.
+2. **Python consumer: `AIOConsumer` is acceptable.** It wraps the classic consumer in a thread pool and serializes calls, and adds no measurable latency over the sync `Consumer`. Its `pause`, `resume` and `commit` work, so the telemetry worker uses it.
+3. **Advertise `127.0.0.1`, not `localhost`, on Windows.** `localhost` resolves to `::1` first, while the port is published on `127.0.0.1` only. librdkafka then loses about 2 s on each connection attempt. The host listener is therefore `PLAINTEXT_HOST://127.0.0.1:9092`, and clients bootstrap to `127.0.0.1:9092`.
+4. **The broker container needs `hostname`** equal to the name in `KAFKA_ADVERTISED_LISTENERS` and the controller quorum. Without it, controller registration fails. The official compose example sets it.
+5. **Git Bash rewrites container paths** (`/opt/kafka/...`). Topic creation runs inside a one-shot `kafka-init` container, not from host scripts.
+6. **Node client: a throwing handler means the message is re-read.** When `eachMessage` throws, the client seeks back and redelivers the message, so a poison message loops forever. Phase 2's DLQ and the non-retryable error classification must handle this explicitly.
+7. **Latency baseline, not tuned.** Produce-to-consume on this laptop measured **p50 61–82 ms, p95 322–402 ms, max ≈ 530–600 ms**. That held from the Windows host and from a Linux container, with the sync and the async consumer, and with commit on or off.
+   - Kafka's own Java end-to-end tool on the same broker measured **p50 3 ms**, so the broker is not the bottleneck.
+   - The cause is in the client configuration and was not identified within the spike's time box.
+   - This is **not** a Phase 1 blocker. It must be resolved before the Phase 3 freshness target (p95 < 500 ms browser-side) can be met.

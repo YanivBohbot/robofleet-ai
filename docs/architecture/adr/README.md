@@ -1,7 +1,7 @@
 # Architecture Decision Records
 
 > Format: lightweight MADR. A new or changed decision gets a new ADR. Superseded ADRs stay, marked `Superseded by ADR-XXXX`.
-> All 13 ADRs were **Accepted** by the owner on 2026-12-06. A later change needs a new ADR that supersedes the old one. **Status** is the decision status. **Implementation** says when the decision becomes real code. As of 2026-12-06 nothing is implemented except the event contracts (ADR-0005, Phase 0).
+> ADR-0001 to ADR-0013 were **Accepted** by the owner on 2026-12-06; ADR-0015 was accepted the same day during Phase 1 planning; ADR-0014 was accepted with the Phase 1 plan and confirmed by the spike. A later change needs a new ADR that supersedes the old one. **Status** is the decision status. **Implementation** says when the decision becomes real code. As of 2026-12-06 nothing is implemented except the event contracts (ADR-0005, Phase 0).
 
 | ADR | Decision | Status | Implementation |
 |---|---|---|---|
@@ -17,7 +17,9 @@
 | [0010](0010-realtime-websocket-fanout.md) | Real-time fan-out over WebSocket with per-instance broadcast consumers and conflation | Accepted | Phase 3 |
 | [0011](0011-security-model.md) | Security model: minimal JWT + RBAC now, OIDC and mTLS later | Accepted | Phase 1 (baseline), 4 (commands), 5 (OIDC, service auth), 8 (Kafka ACLs) |
 | [0012](0012-reliability-baseline.md) | Reliability baseline: graceful shutdown, health, event-time liveness | Accepted | Phase 1 (shutdown, health), Phase 2 (liveness monitor) |
-| [0013](0013-kafka-clients-and-broker.md) | Kafka broker and client libraries | Accepted (client libraries confirmed by the Phase 1 spike) | Phase 1 |
+| [0013](0013-kafka-clients-and-broker.md) | Kafka broker and client libraries | Accepted; confirmed by the Phase 1 spike (2026-12-06) | Phase 1 |
+| [0014](0014-toolchain-version-pins.md) | Toolchain pins: TypeScript 6.0.3, Prisma 7.10.1 (and its NestJS settings) | Accepted | Phase 1 |
+| [0015](0015-ci-cd-and-delivery-workflow.md) | CI/CD: trunk-based PRs, protected `main`, CI gates, images to GHCR, release automation | Accepted | Phase 1 |
 
 ## Template
 
