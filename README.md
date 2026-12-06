@@ -2,7 +2,7 @@
 
 **Intelligent Robotic Fleet Management, Teleoperation and Analytics Platform.** It is simulation-first: no robot hardware is required.
 
-> **Project status: Phase 0 (Product & Architecture) done; all ADRs accepted on 2026-12-06. Phase 1 not started. No application code exists yet.**
+> **Project status: Phase 0 (Product & Architecture) done; all ADRs accepted on 2026-12-06. Phase 1 (Foundation) in progress: monorepo tooling, CI and contract tests in place; no application code yet.**
 > Every architecture document is marked **Proposed** or **Implemented**. Performance numbers are **targets** until measured.
 
 RoboFleet AI is a centralized operations platform for fleets of autonomous mobile and humanoid robots in industrial warehouses. It covers fleet registry, real-time telemetry, missions, safe teleoperation, incidents, analytics, and an AI operations assistant. The architecture is polyglot (NestJS + Python) and event-driven (Kafka).
@@ -47,4 +47,12 @@ Later phases: WSL2 Ubuntu 24.04 (ROS 2 / Gazebo), Terraform (Phase 8).
 
 ## Getting started
 
-There is nothing to run yet. Commands will be added here in Phase 1.
+Requires Node 24, pnpm 12, uv and Docker Desktop (see Prerequisites).
+
+```bash
+pnpm install   # TypeScript deps + git hooks (lefthook)
+uv sync        # Python 3.12 environment and dev tools
+pnpm verify    # lint, type-check and tests for both languages (same checks as CI)
+```
+
+Only the event-contract tests exist so far. The simulator, backend and worker arrive during Phase 1 ([plan](docs/roadmap/phase-1-plan.md)).

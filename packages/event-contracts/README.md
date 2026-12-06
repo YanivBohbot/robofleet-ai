@@ -1,6 +1,6 @@
 # @robofleet/event-contracts
 
-> **Status:** schemas and fixtures **implemented** (Phase 0). Codegen and CI validation are **proposed** (Phase 1).
+> **Status:** schemas and fixtures **implemented** (Phase 0). Contract tests in **both** languages **implemented** (Phase 1, slice 2a): Jest + Ajv 2020 strict, and pytest + jsonschema, run in CI on every PR. Codegen is **proposed** (P1-04).
 
 These are the language-independent contracts for every Kafka event in RoboFleet AI. They are the **single source of truth**, and NestJS (TypeScript) and Python both consume them. See [ADR-0004](../../docs/architecture/adr/0004-kafka-topics-and-event-envelope.md) and [ADR-0005](../../docs/architecture/adr/0005-json-schema-contracts-and-codegen.md).
 

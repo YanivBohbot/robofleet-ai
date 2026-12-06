@@ -3,6 +3,7 @@
   "$id": "https://robofleet.example/schemas/events/robot.disconnected.v1.schema.json",
   "title": "RobotDisconnected",
   "description": "Liveness monitor declared the robot OFFLINE (no heartbeat within the timeout, measured on event time). Topic robot.lifecycle.v1.",
+  "type": "object",
   "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
   "properties": {
     "event_type": { "const": "robot.disconnected" },
@@ -14,7 +15,10 @@
       "properties": {
         "robot_id": { "$ref": "../common.v1.schema.json#/$defs/RobotId" },
         "last_seen_at": { "$ref": "../common.v1.schema.json#/$defs/Timestamp" },
-        "reason": { "type": "string", "enum": ["heartbeat_timeout", "graceful_shutdown", "deregistered"] },
+        "reason": {
+          "type": "string",
+          "enum": ["heartbeat_timeout", "graceful_shutdown", "deregistered"]
+        },
         "timeout_s": { "type": "number", "minimum": 0 }
       }
     }

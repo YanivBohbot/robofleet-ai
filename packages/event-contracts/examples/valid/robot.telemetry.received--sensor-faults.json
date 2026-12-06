@@ -61,12 +61,7 @@
       "mission_id": "0193a7c4-2222-7b3a-9c4d-5e6f7a8b9c0d",
       "progress_percent": 42.0
     },
-    "error_codes": [
-      "SNS-104"
-    ],
-    "sensor_faults": [
-      "temperature_sensor",
-      "imu"
-    ]
+    "error_codes": ["SNS-104"],
+    "sensor_faults": ["temperature_sensor", "imu"]
   }
 }

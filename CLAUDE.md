@@ -3,7 +3,7 @@
 A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
 Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
 
-**Current phase: 0 done (docs + contracts only, ADRs accepted 2026-12-06). Phase 1 not started: it needs its own approved plan. No application code exists.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, contract tests. No application code yet.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
 
 ## Non-negotiable constraints
 
@@ -36,7 +36,17 @@ Create a directory only when the current phase needs it. Never add empty service
 
 ## Commands
 
-None yet. Phase 1 adds `pnpm` / `uv` / `docker compose` commands here.
+Setup once: `pnpm install` (also installs the lefthook git hooks) and `uv sync`.
+
+| Command | What it does |
+|---|---|
+| `pnpm verify` | Everything CI's code jobs run: ESLint + Prettier, `tsc`, Jest, ruff, mypy strict, pytest. Run before every push |
+| `pnpm lint` / `pnpm typecheck` / `pnpm test` | TypeScript side only |
+| `pnpm py:lint` / `pnpm py:typecheck` / `pnpm py:test` | Python side only (`uv run ...`) |
+| `pnpm format` | Apply Prettier (Markdown is excluded on purpose) |
+
+Workflow (ADR-0015): short-lived branch → PR with a Conventional Commits title → `ci-ok` green → the owner merges. Never push to `main`.
+`docker compose` commands arrive with the compose slice (P1-03).
 Dev model: apps run **on the host**, infrastructure runs in Docker (`infrastructure/compose`).
 
 ## Coding conventions
