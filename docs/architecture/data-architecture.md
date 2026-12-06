@@ -1,0 +1,144 @@
+# Data Architecture
+
+> **Status:** Proposed (Phase 0). Postgres and Redis come in Phase 1, MongoDB in Phase 2. Last updated 2026-12-06. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
+
+## 1. Ownership: one writer per store
+
+| Store / namespace | Owner (only writer) | Readers | Contents | Lifecycle |
+|---|---|---|---|---|
+| Postgres schema `identity` | backend `auth` module | — | users, roles, password hashes | durable |
+| Postgres schema `fleet` | backend `fleet` module | — | sites, robots, capabilities, `robot_lifecycle_events`, `processed_events` | durable |
+| Postgres `mission`, `control`, `incident`, `outbox` (P4) | owning module | — | missions, sessions, commands, incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
+| MongoDB db `telemetry` (P2) | telemetry-worker | analytics (read-only user, P4+) | time-series `samples`, `diagnostics` documents | TTL 30 days (proposed) |
+| Redis `live:*` | telemetry-worker | backend `live-state` (read-only, **documented exception**) | latest state, last-seen index | ephemeral; rebuildable |
+| Redis `dedupe:*` | telemetry-worker | — | processed `event_id`s | TTL 15 min |
+| Redis `rt:*`, `rl:*`, `lease:*` | backend | — | socket adapter, rate limits, lease TTL mirror | ephemeral |
+
+**Rules:**
+- No service connects to another service's database.
+- Starting in Phase 5, each service gets its own DB user with grants only on its own schema.
+- Redis is **never** authoritative for business or safety state.
+
+### The Redis read-model exception
+
+The backend needs the latest state of every robot for `GET /robots/live` and for the WebSocket initial snapshot. Instead of building a second projection, it reads the worker's `live:*` keys **read-only**, through a versioned key contract (below).
+
+**Switch criteria:** the backend builds its own projection from `robot.telemetry.v1` once any of these happens:
+- the worker and the backend are owned or deployed by different teams;
+- the key contract changes more than once per phase;
+- the backend needs a derived field the worker doesn't produce.
+
+## 2. Schemas
+
+### PostgreSQL (Prisma, Phase 1): sketch, finalized in Phase 1
+
+```mermaid
+erDiagram
+  SITE ||--o{ ROBOT : hosts
+  ROBOT ||--o{ ROBOT_LIFECYCLE_EVENT : has
+  USER }o--|| ROLE : has
+  SITE {
+    text site_id PK
+    text name
+  }
+  ROBOT {
+    text robot_id PK "rbt-..."
+    text serial_number UK
+    text model
+    text site_id FK
+    text_array capabilities
+    text firmware_version
+    text software_version
+    text lifecycle_state
+    timestamptz registered_at
+  }
+  ROBOT_LIFECYCLE_EVENT {
+    uuid event_id PK "idempotency key"
+    text robot_id FK
+    text event_type
+    timestamptz occurred_at
+    jsonb payload
+  }
+  USER {
+    uuid user_id PK
+    text email UK
+    text password_hash "argon2id"
+    text role FK
+  }
+  ROLE {
+    text role PK
+  }
+```
+
+`robot_lifecycle_events.event_id` is the primary key, so an insert that conflicts on it is a no-op. That makes the lifecycle consumer idempotent without a separate `processed_events` table. The generic `processed_events(consumer, event_id)` table is added when a consumer's side effects don't create their own row.
+
+### MongoDB time-series (Phase 2)
+
+```js
+db.createCollection("samples", {
+  timeseries: { timeField: "occurred_at", metaField: "meta", granularity: "seconds" },
+  expireAfterSeconds: 2592000 // 30 days (proposed)
+});
+// meta = { robot_id, site_id, schema_version }; measurements flattened from the payload
+// secondary index for per-robot range queries:
+db.samples.createIndex({ "meta.robot_id": 1, occurred_at: -1 });
+```
+
+To verify in Phase 2 against the MongoDB docs:
+- whether unique indexes are supported on time-series collections (assumed **no**, so dedup happens in Redis);
+- granularity and bucketing options in the installed MongoDB version.
+
+**Writes** are batched with `insert_many(ordered=False)`. A batch closes at 500 documents or 200 ms, whichever comes first (tunable in the Phase 8 benchmarks).
+
+### Redis key contract `live:v1` (Phase 1)
+
+| Key | Type | Fields / members | Writer |
+|---|---|---|---|
+| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress, last_seen_at, last_sequence, updated_at` | worker |
+| `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms) | worker |
+| `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker |
+
+The key prefix carries a version (`v1`). A breaking change writes `v2` keys in parallel until all readers have migrated.
+
+## 3. Telemetry pipeline
+
+```mermaid
+flowchart LR
+  SIM[simulator] -- "envelope JSON, key=robot_id" --> T[(robot.telemetry.v1)]
+  T --> C{{"telemetry-worker<br/>consumer group telemetry-ingest"}}
+  C --> V{validate<br/>schema + MAJOR}
+  V -- invalid --> DLQ[(dlq.telemetry-ingest)]
+  V -- valid --> D{"dedupe<br/>SET NX event_id"}
+  D -- duplicate --> SKIP[skip, count metric]
+  D -- new --> B["batch buffer<br/>500 docs / 200 ms"]
+  B --> MG[(Mongo samples)]
+  D -- new --> LS["update live:v1 hash + last_seen ZSET<br/>(only if sequence > last_sequence)"]
+  LS --> RD[(Redis)]
+  LM["liveness monitor<br/>event-time watermark"] --> RD
+  LM -- "ONLINE↔OFFLINE" --> L[(robot.lifecycle.v1)]
+  B -. "after Mongo + Redis succeed" .-> CO[commit offsets]
+```
+
+**Ordering safeguard:** the live state is updated only when `payload.sequence` is greater than the stored `last_sequence`. That way a redelivered or out-of-order sample can never roll the state back.
+
+**Backpressure:** when Mongo writes slow down and the buffer passes its high-water mark, the worker **pauses** its assigned partitions and resumes below the low-water mark. Kafka then absorbs the backlog, and lag becomes the visible signal.
+
+## 4. Consistency model
+
+| Data | Consistency | Why acceptable |
+|---|---|---|
+| Robot registry, missions, leases | Strong (single Postgres transaction) | Business invariants: one active lease, valid transitions |
+| Live state | Eventual (~100 ms to a few s) | Display only; never used for safety decisions |
+| Telemetry history | Eventual; rare duplicates are possible after a crash | Analytics tolerate them, and they are documented |
+| Lifecycle history in Postgres | Eventual (Kafka → consumer) and idempotent | Audit and display |
+
+## 5. Data lifecycle
+
+| Data | Retention (proposed) | Mechanism |
+|---|---|---|
+| Kafka `robot.telemetry.v1` | 24 h | `retention.ms` |
+| Kafka lifecycle / alerts / incidents / missions / commands | 7 / 14 / 30 / 30 / 30 days | `retention.ms` |
+| Mongo telemetry samples | 30 days | TTL (`expireAfterSeconds`) |
+| Aggregates (Phase 4+) | 1 year | Analytics store (to decide: Postgres rollup tables or Mongo `$merge`) |
+| Postgres audit (commands, sessions, incidents) | ≥ 1 year | Partition by month (Phase 8) |
+| Redis live and dedupe | Minutes | TTL and overwrite |

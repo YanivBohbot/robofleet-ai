@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/events/robot.heartbeat.received.v1.schema.json",
+  "title": "RobotHeartbeatReceived",
+  "description": "Fixed-rate (1 Hz) liveness signal, independent of telemetry rate. Topic robot.telemetry.v1, key robot_id.",
+  "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
+  "properties": {
+    "event_type": { "const": "robot.heartbeat.received" },
+    "schema_version": { "type": "string", "pattern": "^1[.][0-9]+$" },
+    "aggregate_type": { "const": "robot" },
+    "payload": {
+      "type": "object",
+      "required": ["robot_id", "sequence", "uptime_s"],
+      "properties": {
+        "robot_id": { "$ref": "../common.v1.schema.json#/$defs/RobotId" },
+        "sequence": { "type": "integer", "minimum": 0 },
+        "uptime_s": { "type": "number", "minimum": 0 },
+        "operational_status": { "$ref": "../common.v1.schema.json#/$defs/OperationalStatus" }
+      }
+    }
+  }
+}

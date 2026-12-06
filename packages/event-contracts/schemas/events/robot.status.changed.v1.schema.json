@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/events/robot.status.changed.v1.schema.json",
+  "title": "RobotStatusChanged",
+  "description": "The robot operational status changed (e.g. MOVING -> CHARGING). Topic robot.lifecycle.v1.",
+  "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
+  "properties": {
+    "event_type": { "const": "robot.status.changed" },
+    "schema_version": { "type": "string", "pattern": "^1[.][0-9]+$" },
+    "aggregate_type": { "const": "robot" },
+    "payload": {
+      "type": "object",
+      "required": ["robot_id", "previous_status", "new_status"],
+      "properties": {
+        "robot_id": { "$ref": "../common.v1.schema.json#/$defs/RobotId" },
+        "previous_status": { "$ref": "../common.v1.schema.json#/$defs/OperationalStatus" },
+        "new_status": { "$ref": "../common.v1.schema.json#/$defs/OperationalStatus" },
+        "reason": { "type": "string" }
+      }
+    }
+  }
+}

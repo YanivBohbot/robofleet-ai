@@ -1,0 +1,219 @@
+asyncapi: 3.0.0
+info:
+  title: RoboFleet AI Event Architecture
+  version: 0.1.0-proposed
+  description: |
+    **Status: Proposed (Phase 0).** Kafka topics, messages, producers and consumer groups.
+    Payload schemas for robot events are **implemented** as JSON Schema (draft 2020-12) in
+    `packages/event-contracts/schemas` and referenced below. Phase 4 topics carry placeholder payloads.
+
+    Rationale and rules: `docs/architecture/event-architecture.md` and ADR-0004/0005/0006.
+    Delivery is at-least-once; every consumer is idempotent on `event_id`. Kafka is never part of the
+    motion-control loop: `control.commands.v1` is an audit/workflow stream only (ADR-0008).
+
+    The browser WebSocket gateway (Phase 3) is documented here once its message format is fixed.
+servers:
+  local:
+    host: localhost:9092
+    protocol: kafka
+    description: Single-node Kafka 4.x (KRaft) in Docker Compose. PLAINTEXT, bound to 127.0.0.1 (MVP only).
+
+channels:
+  robotTelemetry:
+    address: robot.telemetry.v1
+    description: High-volume robot telemetry and 1 Hz heartbeats. Key = robot_id (per-robot ordering).
+    messages:
+      robotTelemetryReceived: { $ref: '#/components/messages/RobotTelemetryReceived' }
+      robotHeartbeatReceived: { $ref: '#/components/messages/RobotHeartbeatReceived' }
+    bindings:
+      kafka:
+        partitions: 3
+        replicas: 1
+        topicConfiguration:
+          cleanup.policy: [delete]
+          retention.ms: 86400000
+        bindingVersion: 0.5.0
+  robotLifecycle:
+    address: robot.lifecycle.v1
+    description: Robot lifecycle and connectivity transitions. Key = robot_id.
+    messages:
+      robotRegistered: { $ref: '#/components/messages/RobotRegistered' }
+      robotConnected: { $ref: '#/components/messages/RobotConnected' }
+      robotDisconnected: { $ref: '#/components/messages/RobotDisconnected' }
+      robotStatusChanged: { $ref: '#/components/messages/RobotStatusChanged' }
+    bindings:
+      kafka:
+        partitions: 3
+        replicas: 1
+        topicConfiguration:
+          cleanup.policy: [delete]
+          retention.ms: 604800000
+        bindingVersion: 0.5.0
+  opsAlerts:
+    address: ops.alerts.v1
+    description: "Phase 4. robot.anomaly.detected, alert.triggered. Key = robot_id."
+    messages:
+      alertEvent: { $ref: '#/components/messages/ProposedPhase4Event' }
+    bindings:
+      kafka:
+        partitions: 3
+        replicas: 1
+        topicConfiguration: { cleanup.policy: [delete], retention.ms: 1209600000 }
+        bindingVersion: 0.5.0
+  opsIncidents:
+    address: ops.incidents.v1
+    description: "Phase 4. incident.created, incident.resolved. Key = incident_id."
+    messages:
+      incidentEvent: { $ref: '#/components/messages/ProposedPhase4Event' }
+    bindings:
+      kafka:
+        partitions: 3
+        replicas: 1
+        topicConfiguration: { cleanup.policy: [delete], retention.ms: 2592000000 }
+        bindingVersion: 0.5.0
+  missionEvents:
+    address: mission.events.v1
+    description: "Phase 4. mission.created|assigned|started|completed|failed|cancelled. Key = mission_id. Produced only via the transactional outbox."
+    messages:
+      missionEvent: { $ref: '#/components/messages/ProposedPhase4Event' }
+    bindings:
+      kafka:
+        partitions: 3
+        replicas: 1
+        topicConfiguration: { cleanup.policy: [delete], retention.ms: 2592000000 }
+        bindingVersion: 0.5.0
+  controlCommands:
+    address: control.commands.v1
+    description: "Phase 4. command.requested|accepted|rejected|executed|failed. AUDIT/WORKFLOW ONLY - commands are delivered on the direct robot channel, never via Kafka. Key = robot_id."
+    messages:
+      commandEvent: { $ref: '#/components/messages/ProposedPhase4Event' }
+    bindings:
+      kafka:
+        partitions: 3
+        replicas: 1
+        topicConfiguration: { cleanup.policy: [delete], retention.ms: 2592000000 }
+        bindingVersion: 0.5.0
+  dlqTelemetryIngest:
+    address: dlq.telemetry-ingest
+    description: Records the telemetry-ingest group could not process. Original key; error details in headers. Phase 2.
+    messages:
+      deadLetter: { $ref: '#/components/messages/DeadLetter' }
+    bindings:
+      kafka:
+        partitions: 1
+        replicas: 1
+        topicConfiguration: { cleanup.policy: [delete], retention.ms: 1209600000 }
+        bindingVersion: 0.5.0
+
+operations:
+  publishTelemetry:
+    action: send
+    channel: { $ref: '#/channels/robotTelemetry' }
+    summary: Simulator (MVP) / Robotics Gateway (Phase 6) publishes telemetry and heartbeats.
+  ingestTelemetry:
+    action: receive
+    channel: { $ref: '#/channels/robotTelemetry' }
+    summary: telemetry-worker validates, dedupes, persists history (Mongo) and live state (Redis).
+    bindings:
+      kafka:
+        groupId: { type: string, const: telemetry-ingest }
+        bindingVersion: 0.5.0
+  fanOutTelemetry:
+    action: receive
+    channel: { $ref: '#/channels/robotTelemetry' }
+    summary: Backend realtime module; one consumer group per instance (broadcast), conflated to 2-5 Hz.
+    bindings:
+      kafka:
+        groupId: { type: string, pattern: '^realtime-.+$' }
+        bindingVersion: 0.5.0
+  publishLifecycle:
+    action: send
+    channel: { $ref: '#/channels/robotLifecycle' }
+    summary: telemetry-worker liveness monitor emits connected/disconnected/status.changed (Phase 2).
+  consumeLifecycleFleet:
+    action: receive
+    channel: { $ref: '#/channels/robotLifecycle' }
+    summary: Backend fleet module stores lifecycle history idempotently (PK on event_id).
+    bindings:
+      kafka:
+        groupId: { type: string, const: fleet-lifecycle }
+        bindingVersion: 0.5.0
+  publishDeadLetter:
+    action: send
+    channel: { $ref: '#/channels/dlqTelemetryIngest' }
+    summary: telemetry-worker routes non-retryable or exhausted records here.
+
+components:
+  messageTraits:
+    EnvelopeHeaders:
+      headers:
+        type: object
+        description: Copies of envelope fields for routing/tooling. The JSON body remains the source of truth.
+        properties:
+          event_type: { type: string }
+          schema_version: { type: string }
+          correlation_id: { type: string }
+          traceparent: { type: string }
+      bindings:
+        kafka:
+          key: { type: string, description: aggregate_id (robot_id / mission_id / incident_id) }
+          bindingVersion: 0.5.0
+  messages:
+    RobotTelemetryReceived:
+      name: robot.telemetry.received
+      title: Robot telemetry received
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/events/robot.telemetry.received.v1.schema.json' }
+    RobotHeartbeatReceived:
+      name: robot.heartbeat.received
+      title: Robot heartbeat received
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/events/robot.heartbeat.received.v1.schema.json' }
+    RobotRegistered:
+      name: robot.registered
+      title: Robot registered
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/events/robot.registered.v1.schema.json' }
+    RobotConnected:
+      name: robot.connected
+      title: Robot connected
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/events/robot.connected.v1.schema.json' }
+    RobotDisconnected:
+      name: robot.disconnected
+      title: Robot disconnected
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/events/robot.disconnected.v1.schema.json' }
+    RobotStatusChanged:
+      name: robot.status.changed
+      title: Robot status changed
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/events/robot.status.changed.v1.schema.json' }
+    ProposedPhase4Event:
+      name: proposed-phase-4-event
+      title: Placeholder (schema defined in Phase 4)
+      contentType: application/json
+      traits: [{ $ref: '#/components/messageTraits/EnvelopeHeaders' }]
+      payload: { $ref: '../../packages/event-contracts/schemas/envelope.v1.schema.json' }
+    DeadLetter:
+      name: dead-letter
+      title: Dead-lettered record
+      contentType: application/json
+      headers:
+        type: object
+        required: [error.class, error.message, original.topic, original.partition, original.offset, failed_at]
+        properties:
+          error.class: { type: string, enum: [non_retryable, retries_exhausted] }
+          error.message: { type: string }
+          original.topic: { type: string }
+          original.partition: { type: integer }
+          original.offset: { type: integer }
+          failed_at: { type: string, format: date-time }
+      payload:
+        description: Original record value, byte-for-byte (may be invalid JSON).

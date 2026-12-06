@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/envelope.v1.schema.json",
+  "title": "EventEnvelope",
+  "description": "Versioned envelope shared by every RoboFleet AI event (ADR-0004). Tolerant-reader policy: unknown properties are allowed so additive MINOR changes never break older consumers.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "occurred_at",
+    "producer",
+    "correlation_id",
+    "aggregate_type",
+    "aggregate_id",
+    "payload"
+  ],
+  "properties": {
+    "event_id": {
+      "$ref": "common.v1.schema.json#/$defs/Uuid",
+      "description": "Unique event identifier (UUIDv7 recommended: time-ordered). Used for idempotent consumption."
+    },
+    "event_type": {
+      "type": "string",
+      "pattern": "^[a-z]+([.][a-z_]+)+$",
+      "description": "Dotted event name, e.g. robot.telemetry.received."
+    },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^[0-9]+[.][0-9]+$",
+      "description": "MAJOR.MINOR of the payload schema. Consumers accept any MINOR of a MAJOR they support."
+    },
+    "occurred_at": {
+      "$ref": "common.v1.schema.json#/$defs/Timestamp",
+      "description": "When the fact happened, on the producer's clock (robot or simulation clock), RFC 3339 UTC."
+    },
+    "producer": {
+      "type": "object",
+      "required": ["service", "instance_id", "version"],
+      "properties": {
+        "service": { "type": "string", "minLength": 1 },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "correlation_id": {
+      "$ref": "common.v1.schema.json#/$defs/Uuid",
+      "description": "Identifier shared by every event and request of one logical flow."
+    },
+    "causation_id": {
+      "oneOf": [{ "$ref": "common.v1.schema.json#/$defs/Uuid" }, { "type": "null" }],
+      "description": "event_id (or request id) that directly caused this event; null for root events."
+    },
+    "aggregate_type": {
+      "type": "string",
+      "enum": ["robot", "mission", "command", "incident", "alert"]
+    },
+    "aggregate_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the aggregate; also the Kafka message key (ordering unit)."
+    },
+    "aggregate_version": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional monotonically increasing version of the aggregate, for cross-topic ordering checks."
+    },
+    "traceparent": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+      "description": "Optional W3C Trace Context header value."
+    },
+    "payload": {
+      "type": "object",
+      "description": "Event-specific body, constrained by the per-event schema."
+    }
+  }
+}

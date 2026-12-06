@@ -1,0 +1,35 @@
+# Architecture Decision Records
+
+> Format: lightweight MADR. A new or changed decision gets a new ADR. Superseded ADRs stay, marked `Superseded by ADR-XXXX`.
+> All 13 ADRs were **Accepted** by the owner on 2026-12-06. A later change needs a new ADR that supersedes the old one. **Status** is the decision status. **Implementation** says when the decision becomes real code. As of 2026-12-06 nothing is implemented except the event contracts (ADR-0005, Phase 0).
+
+| ADR | Decision | Status | Implementation |
+|---|---|---|---|
+| [0001](0001-monorepo-pnpm-uv.md) | Monorepo with pnpm workspaces and a uv workspace | Accepted | Phase 1 (scaffold) |
+| [0002](0002-nestjs-modular-monolith-first.md) | Start with a NestJS modular monolith | Accepted | Phase 1 |
+| [0003](0003-polyglot-responsibility-split.md) | Polyglot split: TypeScript for business state, Python for data and robots | Accepted | Phases 1+ |
+| [0004](0004-kafka-topics-and-event-envelope.md) | Kafka topic design and versioned event envelope | Accepted | Phase 1 (telemetry), 2 (lifecycle), 4 (others) |
+| [0005](0005-json-schema-contracts-and-codegen.md) | Contracts as JSON Schema with code generation for TS and Python | Accepted | Phase 0 (schemas, fixtures), Phase 1 (codegen + CI) |
+| [0006](0006-at-least-once-idempotent-consumers.md) | At-least-once delivery with idempotent consumers, retries and DLQ | Accepted | Phase 1 (commit after processing), Phase 2 (dedupe, DLQ, retries) |
+| [0007](0007-data-ownership-and-stores.md) | Data ownership: one writer per store; PostgreSQL, MongoDB, Redis roles | Accepted | Phase 1 (Postgres, Redis), Phase 2 (MongoDB) |
+| [0008](0008-control-plane-and-safety-controller.md) | Separate control plane with a local simulated safety controller | Accepted (channel technology decided at Phase 4 start) | Phase 4 |
+| [0009](0009-simulation-strategy-and-robot-adapter.md) | Python simulator first, with ROS-compatible conventions and an adapter port | Accepted | Phase 1 (core), Phase 4 (missions, safety), Phase 6 (ROS 2 / Gazebo) |
+| [0010](0010-realtime-websocket-fanout.md) | Real-time fan-out over WebSocket with per-instance broadcast consumers and conflation | Accepted | Phase 3 |
+| [0011](0011-security-model.md) | Security model: minimal JWT + RBAC now, OIDC and mTLS later | Accepted | Phase 1 (baseline), 4 (commands), 5 (OIDC, service auth), 8 (Kafka ACLs) |
+| [0012](0012-reliability-baseline.md) | Reliability baseline: graceful shutdown, health, event-time liveness | Accepted | Phase 1 (shutdown, health), Phase 2 (liveness monitor) |
+| [0013](0013-kafka-clients-and-broker.md) | Kafka broker and client libraries | Accepted (client libraries confirmed by the Phase 1 spike) | Phase 1 |
+
+## Template
+
+```markdown
+# ADR-NNNN: Title
+- **Status:** Proposed | Accepted | Rejected | Superseded by ADR-XXXX
+- **Date:** YYYY-MM-DD
+- **Implementation:** Phase N
+
+## Context and problem
+## Decision
+## Alternatives
+## Consequences (Pros / Cons / Risks)
+## Acceptance criteria
+```

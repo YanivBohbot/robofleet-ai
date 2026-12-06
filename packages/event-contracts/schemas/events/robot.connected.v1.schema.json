@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/events/robot.connected.v1.schema.json",
+  "title": "RobotConnected",
+  "description": "Liveness monitor observed heartbeats again after STALE/OFFLINE/UNKNOWN. Topic robot.lifecycle.v1.",
+  "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
+  "properties": {
+    "event_type": { "const": "robot.connected" },
+    "schema_version": { "type": "string", "pattern": "^1[.][0-9]+$" },
+    "aggregate_type": { "const": "robot" },
+    "payload": {
+      "type": "object",
+      "required": ["robot_id", "previous_state", "last_seen_at"],
+      "properties": {
+        "robot_id": { "$ref": "../common.v1.schema.json#/$defs/RobotId" },
+        "previous_state": { "$ref": "../common.v1.schema.json#/$defs/ConnectivityState" },
+        "last_seen_at": { "$ref": "../common.v1.schema.json#/$defs/Timestamp" },
+        "offline_duration_s": { "type": ["number", "null"], "minimum": 0 }
+      }
+    }
+  }
+}

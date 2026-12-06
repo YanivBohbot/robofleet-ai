@@ -1,0 +1,55 @@
+# Testing Strategy
+
+> **Status:** Proposed (Phase 0). Only the Phase 0 contract fixture check exists so far. Last updated 2026-12-06.
+> **Rule:** a test result is reported only after the test was actually run, with its real output.
+
+## 1. Test pyramid
+
+```mermaid
+flowchart BT
+  U["Unit (most)<br/>Jest · pytest<br/>domain logic, state machines, simulator models"] --> C["Contract<br/>shared JSON fixtures in TS + Python<br/>OpenAPI/AsyncAPI lint"]
+  C --> I["Integration<br/>Testcontainers: Kafka, Postgres, Redis, Mongo<br/>consumer idempotency, DLQ, liveness"]
+  I --> E["End-to-end (few)<br/>compose + simulator + Playwright<br/>the 13 MVP steps"]
+  E --> P["Performance / resilience (Phase 8)<br/>k6 + simulator load, failure injection"]
+```
+
+| Level | Tools | Scope | Runs |
+|---|---|---|---|
+| Unit | Jest (TS), pytest (+ pytest-asyncio) | Pure logic: aggregates, state machines, guards, conflation, kinematics, battery model, retry classification | every commit, CI |
+| Contract | ajv (Jest), Pydantic/jsonschema (pytest); Redocly + AsyncAPI CLI (lint) | Every schema against `examples/valid` and `examples/invalid` in both languages; generated code up to date | every commit, CI |
+| Integration | Testcontainers (Node + Python) | Real Kafka/Postgres/Redis/Mongo: idempotent replay, DLQ, pause/resume, watermark liveness, Prisma repositories | CI (Linux runner) + local with Docker |
+| E2E | Playwright, compose `app` profile, simulator scenario | The 13 MVP steps (PRD §6) | before a phase closes; nightly in CI (Phase 3+) |
+| Performance | k6 (HTTP/WS), simulator in load mode | L1 1,000 ev/s, L2 10,000 ev/s; p50/p95/p99, lag, resources | Phase 8, results under `docs/testing/benchmarks/` |
+| Resilience | compose kill/restart, `tc`-style network faults (in containers) | Worker restart (no flaps), broker restart, Mongo slowness, teleop with the backend killed (watchdog) | Phases 2, 4, 8 |
+
+## 2. Determinism (simulation tests)
+
+- Every simulator test uses a fixed seed and `SimClock` with `real_time_factor = 0` (as fast as possible). No `sleep`, no wall clock.
+- **Golden-run test:** seed 42 plus the `mvp-5-robots.yaml` scenario must give the same event sequence hash as the recorded golden hash. Changing a model on purpose means updating the golden file in the same PR, with a reason.
+- Failure scenarios (network drop, sensor fault) assert exact event-time timestamps for the disconnect and recovery.
+
+## 3. Key test cases per guarantee
+
+| Guarantee | Test |
+|---|---|
+| Idempotent consumption | Publish the same 100 events twice → lifecycle rows = 50 unique; live state unchanged by the replay |
+| Poison isolation | Invalid record at offset n → it appears in the DLQ, and the record at n+1 is processed |
+| No fleet-wide flap | Stop the worker 60 s while the simulator runs → restart → 0 disconnected events |
+| Disconnect detection | `network_drop` 30 s → exactly one `robot.disconnected` within the timeout + 2 s (event time) and one `robot.connected` |
+| Ordering safeguard | Deliver sequence 10 after sequence 11 → live state keeps 11 |
+| RBAC | Role × endpoint matrix test (table-driven) |
+| Safety (P4) | Kill the backend and Kafka mid-teleop → robot speed is 0 within the watchdog period; expired, replayed and lease-less commands are rejected |
+
+## 4. Test data and environments
+
+- **Seeds and scenarios** live in `robotics/python-simulator/scenarios/` and are versioned.
+- **Testcontainers on Windows** needs Docker Desktop running. **CI on Linux** is the reference environment.
+- **No shared databases between tests.** Each test gets its own containers per suite, or unique topic and database names.
+
+## 5. Quality gates (Definition of Done, from CLAUDE.md)
+
+Lint and type-check are clean. Unit and contract tests pass. Integration tests pass for touched adapters. The real command output is reported. Docs are updated.
+
+## 6. Phase 0 check (actually run, 2026-12-06)
+
+A throwaway script using the preinstalled `jsonschema` 4.26 validated the schemas (draft 2020-12 meta-schema) and the fixtures. The result: **7/7 valid fixtures accepted, 8/8 invalid fixtures rejected** for the expected reasons. In Phase 1 the check moves into the Jest and pytest suites (backlog P1-04).

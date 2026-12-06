@@ -1,0 +1,65 @@
+# Agentic AI Architecture
+
+> **Status:** Proposed (Phase 0). Implementation is in **Phase 7**. Nothing in the MVP depends on an LLM. Last updated 2026-12-06.
+> APIs and library versions (LangChain, LangGraph, vector store) are checked against official docs when Phase 7 starts.
+
+## 1. Principles
+
+1. The AI service is a **separate bounded service** (Python, FastAPI + LangGraph).
+2. **The LLM never controls a robot.** No tool can issue motion commands. Operational actions are **proposals** that a human approves, and then the deterministic Mission/Control services validate them.
+3. Agents read through **domain APIs or narrow read-only MCP tools**, never through raw database access.
+4. Retrieved documents and robot data are **untrusted input**.
+5. Every workflow has execution limits (steps, tokens, wall time) and is fully traced.
+
+## 2. Graph
+
+```mermaid
+flowchart TD
+  U[Operator question] --> SUP{Supervisor<br/>classify + route}
+  SUP -- fleet status --> FA[Fleet agent]
+  SUP -- why did X fail --> DA[Diagnostics agent]
+  SUP -- how to / procedure --> KA[Knowledge agent<br/>RAG]
+  SUP -- reassign / plan --> MP[Mission planning agent]
+  SUP -- summarize / report --> RA[Reporting agent]
+  FA & DA & KA & MP & RA --> AGG[Supervisor aggregate<br/>structured answer + evidence]
+  MP -- proposal --> HITL{{"interrupt: human approval"}}
+  HITL -- approved --> MISAPI["Mission API (normal authZ + validation)"]
+  HITL -- rejected --> AGG
+  AGG --> OUT[Response with citations]
+```
+
+- **Typed state** (Pydantic): `question`, `role`, `route`, `findings[]` (claim, evidence refs, confidence), `proposals[]`, `step_count`, `errors[]`.
+- **Conditional routing** from a supervisor structured-output decision. Specialist agents are exposed to the supervisor as tools ("agents as tools") where a single call is enough, and as subgraphs where they need several steps.
+- **Checkpointing** to Postgres (a persistent workflow state that is resumable after a HITL interrupt).
+- **HITL** through LangGraph interrupts for any proposal.
+
+## 3. Agents and tools
+
+| Agent | Tools (read-only unless noted) |
+|---|---|
+| Fleet | `get_robot_status`, `get_available_robots`, `get_robot_mission_history` |
+| Diagnostics | `get_robot_telemetry` (windowed), `get_robot_health`, `get_active_incidents`, `search_logs` (P8) |
+| Knowledge | `search_technical_documentation` (RAG) |
+| Mission planning | `get_available_robots`, `propose_mission_reassignment` (**creates a Proposal only**) |
+| Reporting | incident and analytics read APIs |
+
+## 4. RAG pipeline (Phase 7)
+
+Ingest (Markdown/PDF) → parse → chunk (heading-aware) → enrich metadata (`doc_type`, `robot_model`, `error_codes`, `simulated`, `classification`) → embed → index → hybrid retrieval (BM25 + vector) → metadata filters by role → rerank → answer with citations → evaluate (recall@k, groundedness).
+
+- **Vector store:** a local store by default (pgvector in the existing Postgres, or Qdrant). **Pinecone is optional and needs cost approval.**
+- **Simulated documentation** is generated for this project and tagged `simulated: true`. Answers say so. It is never presented as official vendor documentation.
+
+## 5. MCP integrations (after the core platform is operational)
+
+Custom **Robotics MCP server** and **Monitoring MCP server** expose narrow tools such as `get_robot_status` and `get_service_metrics`. They wrap domain APIs with read-only credentials. Generic Postgres/Mongo MCP servers are for development only and never get production write access. Installing any external MCP server needs the user's approval.
+
+## 6. Evaluation and observability
+
+- Datasets: routing (question → expected agent), diagnostics (scenario seed → expected root cause), RAG (question → expected sources).
+- Metrics: routing accuracy, root-cause hit rate, citation precision, refusal correctness for unsafe requests (e.g. "drive robot-3 forward"), latency, and cost per answer.
+- Tracing: every node and tool call is logged with its `correlation_id`. A tracing backend (LangSmith or OTel) is decided in Phase 7.
+
+## 7. Open decisions (Phase 7)
+
+LLM provider and model, the local vs hosted embedding model, the vector store, and the tracing backend. All are decided at the start of Phase 7, with cost estimates.

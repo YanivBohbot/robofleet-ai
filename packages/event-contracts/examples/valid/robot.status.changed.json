@@ -1,0 +1,21 @@
+{
+  "event_id": "0193a7c4-0001-7000-8000-000000000007",
+  "event_type": "robot.status.changed",
+  "schema_version": "1.0",
+  "occurred_at": "2026-12-06T11:30:00.250Z",
+  "producer": {
+    "service": "telemetry-worker",
+    "instance_id": "tw-1",
+    "version": "0.1.0"
+  },
+  "correlation_id": "0193a7c4-1f2e-7b3a-9c4d-5e6f7a8b9c0d",
+  "causation_id": null,
+  "aggregate_type": "robot",
+  "aggregate_id": "rbt-wh1-003",
+  "payload": {
+    "robot_id": "rbt-wh1-003",
+    "previous_status": "EXECUTING_MISSION",
+    "new_status": "CHARGING",
+    "reason": "battery_below_threshold"
+  }
+}

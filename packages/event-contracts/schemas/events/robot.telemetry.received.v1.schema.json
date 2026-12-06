@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/events/robot.telemetry.received.v1.schema.json",
+  "title": "RobotTelemetryReceived",
+  "description": "Periodic sensor snapshot from one robot. Topic robot.telemetry.v1, key robot_id. A null sensor value means that sensor is currently faulted (see sensor_faults).",
+  "allOf": [{ "$ref": "../envelope.v1.schema.json" }],
+  "properties": {
+    "event_type": { "const": "robot.telemetry.received" },
+    "schema_version": { "type": "string", "pattern": "^1[.][0-9]+$" },
+    "aggregate_type": { "const": "robot" },
+    "payload": {
+      "type": "object",
+      "required": ["robot_id", "sequence", "pose", "velocity", "battery", "temperature_c", "system", "connectivity", "error_codes", "sensor_faults"],
+      "properties": {
+        "robot_id": { "$ref": "../common.v1.schema.json#/$defs/RobotId" },
+        "sequence": { "type": "integer", "minimum": 0, "description": "Per-robot monotonically increasing counter (gap detection)." },
+        "pose": { "oneOf": [{ "$ref": "../common.v1.schema.json#/$defs/Pose2D" }, { "type": "null" }] },
+        "velocity": { "oneOf": [{ "$ref": "../common.v1.schema.json#/$defs/Twist2D" }, { "type": "null" }] },
+        "acceleration_mps2": { "type": ["number", "null"], "description": "Longitudinal acceleration in base_link." },
+        "battery": {
+          "type": "object",
+          "required": ["percentage", "charging"],
+          "properties": {
+            "percentage": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+            "charging": { "type": "boolean" },
+            "voltage_v": { "type": ["number", "null"], "minimum": 0 }
+          }
+        },
+        "temperature_c": { "type": ["number", "null"], "description": "Main body/controller temperature in degrees Celsius." },
+        "motors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["motor_id", "status"],
+            "properties": {
+              "motor_id": { "type": "string" },
+              "status": { "type": "string", "enum": ["OK", "WARNING", "FAULT", "OFF"] },
+              "temperature_c": { "type": ["number", "null"] },
+              "current_a": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "joint_states": {
+          "type": "array",
+          "description": "Optional, mirrors sensor_msgs/JointState (radians, rad/s, N*m). Empty for wheeled robots.",
+          "items": {
+            "type": "object",
+            "required": ["name", "position_rad"],
+            "properties": {
+              "name": { "type": "string" },
+              "position_rad": { "type": "number" },
+              "velocity_radps": { "type": ["number", "null"] },
+              "effort_nm": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "system": {
+          "type": "object",
+          "required": ["cpu_percent", "memory_percent", "network_latency_ms"],
+          "properties": {
+            "cpu_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "memory_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "network_latency_ms": { "type": ["number", "null"], "minimum": 0 }
+          }
+        },
+        "connectivity": {
+          "type": "object",
+          "required": ["link_quality_percent"],
+          "properties": {
+            "link_quality_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "transport": { "type": "string", "enum": ["wifi", "5g", "ethernet", "simulated"] }
+          }
+        },
+        "operational_status": { "$ref": "../common.v1.schema.json#/$defs/OperationalStatus" },
+        "mission": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["mission_id", "progress_percent"],
+              "properties": {
+                "mission_id": { "$ref": "../common.v1.schema.json#/$defs/Uuid" },
+                "progress_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "error_codes": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]{2,5}-[0-9]{3,4}$" } },
+        "sensor_faults": { "type": "array", "items": { "type": "string" }, "description": "Names of sensors currently faulted (simulated failures)." }
+      }
+    }
+  }
+}

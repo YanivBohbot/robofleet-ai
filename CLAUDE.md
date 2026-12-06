@@ -1,0 +1,79 @@
+# CLAUDE.md: RoboFleet AI
+
+A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
+Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
+
+**Current phase: 0 done (docs + contracts only, ADRs accepted 2026-12-06). Phase 1 not started: it needs its own approved plan. No application code exists.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+
+## Non-negotiable constraints
+
+1. **Kafka is never in the motion-control loop.** Commands use a direct robot channel. Kafka carries only `command.*` audit and workflow events (ADR-0008).
+2. **The simulated safety controller is local and deterministic.** It runs inside the simulator and works without Kafka, the backend, the network or any LLM. Watchdog, limits and E-stop live there.
+3. **An LLM never controls a robot.** AI output is a *proposal*. It goes through normal authZ and Control/Mission validation, with human approval.
+4. **Every store has a single writer.** No service writes to another service's store. The only exception is the documented Redis `live:*` read model (ADR-0007).
+5. **Delivery is at-least-once with idempotent consumers.** Never claim exactly-once business processing (ADR-0006).
+6. **Contracts come first.** Every Kafka message validates against `packages/event-contracts/schemas`. Changing a schema means updating fixtures and regenerating code (ADR-0005).
+7. **Simulation-only safety.** Never present this as certified functional safety.
+8. **Be honest about status.** Docs label things *Proposed* vs *Implemented*, and numbers as *target* vs *measured*.
+
+## Architecture principles
+
+- Start with a NestJS **modular monolith** (`apps/backend`). Extract a service only for independent scaling, failure isolation, deploy independence, a different workload, or clear domain ownership (ADR-0002).
+- **TypeScript owns business-state decisions. Python owns streams, robots, analytics and AI** (ADR-0003). They integrate only through Kafka events and REST/gRPC, never shared tables.
+- Business logic stays independent of infrastructure: domain → application (ports) → adapters.
+- Add a pattern (outbox, saga, CQRS, circuit breaker…) only when a concrete requirement needs it. Document the problem it solves.
+
+## Stack (versions are pinned when introduced, after checking official docs)
+
+TS: Node 24 LTS, NestJS, TypeScript strict, Prisma, Jest, React + Vite, TanStack Query, Zustand.
+Python: **3.12 via uv** (never the host's 3.14), FastAPI (only for services that need HTTP), Pydantic v2, asyncio, pytest.
+Infra: Kafka 4.x KRaft, PostgreSQL, MongoDB, Redis, Docker Compose. Kafka client choice: ADR-0013 (to verify).
+
+## Repository map
+
+`apps/` TS apps · `services/` Python services · `robotics/` simulator and ROS 2 · `packages/event-contracts` schemas · `infrastructure/` compose/terraform · `docs/` · `tests/e2e`.
+Create a directory only when the current phase needs it. Never add empty services.
+
+## Commands
+
+None yet. Phase 1 adds `pnpm` / `uv` / `docker compose` commands here.
+Dev model: apps run **on the host**, infrastructure runs in Docker (`infrastructure/compose`).
+
+## Coding conventions
+
+- English for code, comments, docs and commits. **Chat explanations to the user are in French.**
+- TS: `strict: true`, no `any` without a justification comment, DTO validation at every boundary.
+- Python: type hints everywhere, ruff + mypy strict, async I/O, no blocking calls in the event loop.
+- Units: SI with a suffix in field names (`_m`, `_mps`, `_rad`, `_c`). Poses follow REP-103 in the `map` frame.
+- Config only through environment variables (`.env.example` documents each one). Secrets are never committed.
+- Errors: typed domain errors mapped to HTTP problem details. Consumers classify errors as retryable or non-retryable (→ DLQ).
+- Logs: structured JSON that includes `correlation_id`.
+
+## Testing and Definition of Done
+
+A task is done only when:
+1. Unit tests exist for the new logic, plus integration tests (Testcontainers) for infrastructure adapters.
+2. The tests and lint were **actually run**, and the real output was reported. Never claim a pass without running it.
+3. Contract fixtures were updated if a schema changed.
+4. Docs were updated (status banners, diagrams). An ADR was added if a decision was made.
+5. Interview notes were given: what to understand and the likely questions.
+
+Strategy: [docs/testing/testing-strategy.md](docs/testing/testing-strategy.md).
+
+## Security rules
+
+JWT + RBAC on every endpoint except health. Validate all input. Rate limit. Infra ports bind to `127.0.0.1`. Containers run as non-root. Retrieved documents and robot payloads are untrusted data. AI tools are read-only by default. Details: [docs/architecture/security-architecture.md](docs/architecture/security-architecture.md).
+
+## Workflow (every implementation task)
+
+Objective → inspect the code → propose an approach → list affected files → explain trade-offs → implement the smallest complete solution → write tests → run them → report real results → update docs → give interview notes.
+
+- **Never commit or push without the user's explicit approval.**
+- **Never install dependencies, change system settings, provision cloud resources, or add plugins/MCP servers without approval.** Justify every new dependency.
+- Verify library APIs and versions against official docs before using them. Never invent APIs.
+- Work one phase at a time. Each phase starts with a plan the user approves.
+- Make no unrelated changes.
+
+## Project subagents
+
+`.claude/agents/`: `software-architect`, `distributed-systems-engineer`, `security-reviewer`, `qa-test-engineer`. More are added when their phase starts.

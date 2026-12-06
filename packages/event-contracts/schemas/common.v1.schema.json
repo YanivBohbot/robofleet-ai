@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/common.v1.schema.json",
+  "title": "Common definitions",
+  "description": "Shared value types. Units are SI and poses follow ROS REP-103 (right-handed, x forward, y left, yaw counter-clockwise in radians) expressed in the 'map' frame (REP-105).",
+  "$defs": {
+    "Uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$",
+      "description": "RFC 3339 timestamp in UTC (must end with Z)."
+    },
+    "RobotId": {
+      "type": "string",
+      "pattern": "^rbt-[a-z0-9-]{1,40}$"
+    },
+    "Pose2D": {
+      "type": "object",
+      "required": ["frame_id", "x_m", "y_m", "yaw_rad"],
+      "properties": {
+        "frame_id": { "type": "string", "enum": ["map"] },
+        "x_m": { "type": "number" },
+        "y_m": { "type": "number" },
+        "yaw_rad": { "type": "number", "minimum": -3.14159266, "maximum": 3.14159266 }
+      }
+    },
+    "Twist2D": {
+      "type": "object",
+      "description": "Velocity in the robot body frame (base_link).",
+      "required": ["linear_x_mps", "angular_z_radps"],
+      "properties": {
+        "linear_x_mps": { "type": "number" },
+        "angular_z_radps": { "type": "number" }
+      }
+    },
+    "ConnectivityState": {
+      "type": "string",
+      "enum": ["UNKNOWN", "ONLINE", "STALE", "OFFLINE"]
+    },
+    "OperationalStatus": {
+      "type": "string",
+      "enum": ["IDLE", "MOVING", "EXECUTING_MISSION", "CHARGING", "ERROR", "EMERGENCY_STOPPED", "MAINTENANCE"]
+    }
+  }
+}

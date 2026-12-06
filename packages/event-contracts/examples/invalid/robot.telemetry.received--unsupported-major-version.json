@@ -1,0 +1,67 @@
+{
+  "event_id": "0193a7c4-0001-7000-8000-000000000001",
+  "event_type": "robot.telemetry.received",
+  "schema_version": "2.0",
+  "occurred_at": "2026-12-06T11:30:00.250Z",
+  "producer": {
+    "service": "python-simulator",
+    "instance_id": "sim-1",
+    "version": "0.1.0"
+  },
+  "correlation_id": "0193a7c4-1f2e-7b3a-9c4d-5e6f7a8b9c0d",
+  "causation_id": null,
+  "aggregate_type": "robot",
+  "aggregate_id": "rbt-wh1-003",
+  "payload": {
+    "robot_id": "rbt-wh1-003",
+    "sequence": 1842,
+    "pose": {
+      "frame_id": "map",
+      "x_m": 12.4,
+      "y_m": 3.75,
+      "yaw_rad": 1.5708
+    },
+    "velocity": {
+      "linear_x_mps": 0.8,
+      "angular_z_radps": 0.05
+    },
+    "acceleration_mps2": 0.1,
+    "battery": {
+      "percentage": 76.5,
+      "charging": false,
+      "voltage_v": 25.1
+    },
+    "temperature_c": 41.2,
+    "motors": [
+      {
+        "motor_id": "wheel_left",
+        "status": "OK",
+        "temperature_c": 38.0,
+        "current_a": 2.1
+      },
+      {
+        "motor_id": "wheel_right",
+        "status": "OK",
+        "temperature_c": 38.4,
+        "current_a": 2.2
+      }
+    ],
+    "joint_states": [],
+    "system": {
+      "cpu_percent": 34.0,
+      "memory_percent": 51.2,
+      "network_latency_ms": 18.0
+    },
+    "connectivity": {
+      "link_quality_percent": 92.0,
+      "transport": "simulated"
+    },
+    "operational_status": "EXECUTING_MISSION",
+    "mission": {
+      "mission_id": "0193a7c4-2222-7b3a-9c4d-5e6f7a8b9c0d",
+      "progress_percent": 42.0
+    },
+    "error_codes": [],
+    "sensor_faults": []
+  }
+}

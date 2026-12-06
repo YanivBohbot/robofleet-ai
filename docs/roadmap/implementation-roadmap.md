@@ -1,0 +1,71 @@
+# Implementation Roadmap
+
+> **Status:** Phase 0 **done**: delivered and all ADRs accepted on 2026-12-06. Phase 1 not started. Each phase starts with its own plan and needs approval before work begins.
+> **Change from the original brief (§22), decision A1 (see [system-design §9](../architecture/system-design.md#9-requirements-issues-and-resolutions-phase-0-analysis)):** Kafka arrives in Phase 1, so there is no throwaway HTTP ingestion. The **MVP is reached at the end of Phase 3.**
+
+## Dependency graph
+
+```mermaid
+flowchart LR
+  P0[0 Architecture - done] --> P1[1 Foundation]
+  P1 --> P2[2 Event hardening]
+  P2 --> P3["3 Dashboard = MVP"]
+  P3 --> P4[4 Missions and control]
+  P4 --> P5[5 Service extraction]
+  P4 --> P6[6 ROS 2 / Gazebo]
+  P2 --> P7[7 Agentic AI]
+  P4 --> P7
+  P1 -. progressive .-> P8[8 Production engineering]
+```
+
+## Phases
+
+| Phase | Goal | Key deliverables | Exit criteria (verified by tests that were actually run) |
+|---|---|---|---|
+| **0** (done) | Architecture | PRD, FR/NFR, system/domain/data/event/security/robotics/AI docs, 13 ADRs, OpenAPI, AsyncAPI, JSON Schemas + fixtures, CLAUDE.md, subagents, backlog | User approval |
+| **1** | Foundation: thin telemetry path | **Day-1 spike: Kafka clients (ADR-0013)**; monorepo scaffold; compose (Postgres, Kafka KRaft, Redis); NestJS `auth`, `fleet`, `live-state`, `health`; Prisma schemas; contracts codegen + cross-language fixture tests; simulator (SimClock, seeds, 5 robots, KafkaSink); telemetry-worker → Redis live state; CI (lint + unit + contract) | 5 robots registered; `GET /robots/live` changes over time; determinism test passes; CI green |
+| **2** | Event hardening | MongoDB time-series history with batching; dedupe; DLQ + backoff; pause/resume backpressure; event-time liveness monitor → `robot.lifecycle.v1`; backend lifecycle consumer; Testcontainers integration tests; DLQ replay script | Duplicate replay, poison → DLQ, disconnect/recover and worker-restart-no-flap tests pass |
+| **3** | Dashboard: **MVP** | React + Vite app (fleet table, robot detail, SVG warehouse map, live charts); WebSocket gateway with conflation; Playwright smoke; `tests/e2e` covering all 13 MVP steps | `pnpm test:e2e` demonstrates PRD §6 end to end |
+| **4** | Missions and control | Mission and command state machines; capability checks; transactional outbox; control leases; robot command channel (ADR at phase start); safety controller (watchdog, limits, E-stop); teleop console; deterministic incident rules + alerts | Watchdog stops the robot with backend + Kafka killed; replay/expiry rejected; mission interruption → reassignment works |
+| **5** | Service extraction | Extract Control (then Realtime, Notification, …) per the criteria below; API gateway; OIDC; service auth; contract tests between services; timeouts and circuit breakers on sync calls | Extracted service deploys independently with its own schema and credentials; contract tests run in CI |
+| **6** | Robotics | ROS 2 lessons (nodes, topics, services, actions, QoS, TF2); Robotics Gateway (rclpy); Gazebo Harmonic warehouse + TurtleBot; `/cmd_vel` through the control channel; virtual camera → WebRTC | A Gazebo robot appears in the dashboard and obeys teleop, including the safety stop |
+| **7** | Agentic AI | LangGraph supervisor + 5 agents; RAG (local vector DB by default); read-only MCP servers; HITL proposals; evaluation datasets | Eval scores reported; unsafe requests refused; proposals need approval |
+| **8** | Production engineering | OTel traces; Prometheus/Grafana (lag, latency, throughput, connectivity); ELK profile; k6 L1/L2 load tests; failure injection; security hardening (Kafka ACLs, mTLS); GitHub Actions CD; Terraform + AWS (**cost approval**) | Measured p50/p95/p99, lag and error rates are published next to the targets |
+
+**Cross-cutting from Phase 1:** structured logs with correlation IDs, CI on every push, an ADR for every new decision, Proposed/Implemented status banners, and interview notes after every task.
+
+## Extraction criteria
+
+A NestJS module becomes its own service only when at least one of these is **demonstrated** (§21 of the brief):
+1. It needs independent scaling (a different load profile; for example, WebSocket connections).
+2. It needs failure isolation (for example, Control must survive a crash in mission planning).
+3. It needs deployment independence (a different release cadence).
+4. It has different workload characteristics (latency-critical vs batch).
+5. It has clear domain ownership (a separate team or data).
+
+## Risk register
+
+| Risk | Likelihood / impact | Mitigation |
+|---|---|---|
+| Scope too large for one developer | High / High | Vertical slices; a hard MVP at the end of Phase 3; every phase is shippable on its own |
+| Laptop resources (16 GB RAM, 4 cores, C: 34 GB free) | High / Medium | Compose profiles, memory caps, Docker disk on F:, apps run on the host |
+| Kafka client maintenance (KafkaJS) and native builds on Windows | Medium / Medium | Day-1 spike in Phase 1 (ADR-0013) |
+| Python 3.14 wheel gaps | Medium / Low | Pin 3.12 with uv |
+| Windows ↔ container friction (line endings, file watching, paths) | Medium / Medium | `.gitattributes` (LF), host-run dev, Linux CI as the reference |
+| ROS 2 / Gazebo on WSL2 with an Intel iGPU | Medium / Medium | Headless Gazebo, a low-poly world, OSRF Docker images |
+| Isaac Sim infeasible locally | Certain / Low | Out of scope; cloud GPU only with approval |
+| Redis read-model coupling (A2) | Low / Medium | Versioned key contract; documented switch criteria |
+| Overstating safety or performance | Medium / High (credibility) | Disclaimers; targets and measurements always kept separate |
+| LLM cost and prompt injection | Medium / Medium | Phase 7 only; local or capped models; untrusted-doc handling; read-only tools |
+| Invented library APIs or versions | Medium / High | Verify every dependency and API against official docs before use |
+
+## Future extensions (not scheduled)
+
+NVIDIA Isaac Sim (cloud GPU only), humanoid simulation, PyTorch/YOLO computer vision, predictive maintenance, CUDA/TensorRT edge inference.
+
+## Prerequisites to do before Phase 1 (user actions)
+
+- [ ] Start Docker Desktop. Optionally move its disk image to F: (C: has about 34 GB free).
+- [ ] Optionally raise the WSL memory limit in `%UserProfile%\.wslconfig` (about 10 GB).
+- [ ] Optionally update uv (0.7.19) and git (2.31).
+- [ ] Approve the Phase 1 plan, including its dependency list.

@@ -1,0 +1,317 @@
+openapi: 3.1.0
+info:
+  title: RoboFleet AI Backend API
+  version: 0.1.0-proposed
+  summary: REST API of the NestJS modular backend (MVP scope).
+  description: |
+    **Status: Proposed (Phase 0).** Endpoints are implemented in Phase 1 (auth, fleet, live state, health)
+    and Phase 2 (lifecycle history). Missions, control and incidents are added in Phase 4.
+
+    Conventions:
+    - Base path `/api/v1`. JSON only. Timestamps RFC 3339 UTC. SI units with suffixes (`_m`, `_rad`, `_c`).
+    - Errors use RFC 9457 problem details (`application/problem+json`).
+    - Every request may send `X-Correlation-Id` (UUID); the server generates one otherwise and echoes it back.
+    - Real-time updates use a WebSocket gateway (Phase 3), documented in `asyncapi.yaml`.
+servers:
+  - url: http://localhost:3000
+    description: Local development (host-run NestJS)
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+  - name: fleet
+  - name: live-state
+  - name: health
+paths:
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Exchange credentials for a short-lived access token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8, maxLength: 256 }
+      responses:
+        '200':
+          description: Authenticated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, token_type, expires_in_s, role]
+                properties:
+                  access_token: { type: string }
+                  token_type: { type: string, const: Bearer }
+                  expires_in_s: { type: integer, example: 900 }
+                  role: { $ref: '#/components/schemas/Role' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /api/v1/robots:
+    get:
+      tags: [fleet]
+      operationId: listRobots
+      summary: List registered robots.
+      description: Any authenticated role.
+      parameters:
+        - { name: site_id, in: query, schema: { type: string } }
+        - { name: model, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: cursor, in: query, schema: { type: string }, description: Opaque pagination cursor. }
+      responses:
+        '200':
+          description: Page of robots.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Robot' } }
+                  next_cursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [fleet]
+      operationId: registerRobot
+      summary: Register a robot (idempotent by serial_number).
+      description: |
+        Roles: ADMIN, or the simulator service token.
+        Re-registering the same serial_number with identical attributes returns 200 with the existing robot;
+        with different attributes returns 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRobotRequest' }
+      responses:
+        '201':
+          description: Created.
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Robot' }
+        '200':
+          description: Already registered with identical attributes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Robot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/robots/live:
+    get:
+      tags: [live-state]
+      operationId: listLiveStates
+      summary: Latest live state of every robot (initial snapshot for the dashboard).
+      parameters:
+        - { name: site_id, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Live states (eventually consistent, read from the Redis read model).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, generated_at]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/RobotLiveState' } }
+                  generated_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/robots/{robot_id}:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+    get:
+      tags: [fleet]
+      operationId: getRobot
+      responses:
+        '200':
+          description: Robot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Robot' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/robots/{robot_id}/live:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+    get:
+      tags: [live-state]
+      operationId: getRobotLiveState
+      responses:
+        '200':
+          description: Latest live state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RobotLiveState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/robots/{robot_id}/lifecycle-events:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+    get:
+      tags: [fleet]
+      operationId: listRobotLifecycleEvents
+      summary: Lifecycle history (connected, disconnected, status changes). Phase 2.
+      parameters:
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        '200':
+          description: Events, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [event_id, event_type, occurred_at, payload]
+                      properties:
+                        event_id: { type: string, format: uuid }
+                        event_type:
+                          type: string
+                          enum: [robot.registered, robot.connected, robot.disconnected, robot.status.changed]
+                        occurred_at: { type: string, format: date-time }
+                        payload: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /health/live:
+    get:
+      tags: [health]
+      operationId: liveness
+      security: []
+      responses:
+        '200': { description: Process is alive. }
+  /health/ready:
+    get:
+      tags: [health]
+      operationId: readiness
+      security: []
+      responses:
+        '200': { description: Dependencies (Postgres, Redis, Kafka) reachable. }
+        '503': { description: Not ready. }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    RobotId:
+      name: robot_id
+      in: path
+      required: true
+      schema: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' }
+  schemas:
+    Role:
+      type: string
+      enum: [ADMIN, FLEET_OPERATOR, ROBOTICS_ENGINEER, MAINTENANCE_ENGINEER, OBSERVER]
+    Capability:
+      type: string
+      enum: [navigate, transport, inspect, monitor, charge_autonomously, manipulate]
+    RegisterRobotRequest:
+      type: object
+      additionalProperties: false
+      required: [serial_number, model, site_id, capabilities]
+      properties:
+        serial_number: { type: string, minLength: 1, maxLength: 64 }
+        model: { type: string, minLength: 1, maxLength: 64 }
+        site_id: { type: string, minLength: 1, maxLength: 64 }
+        capabilities:
+          type: array
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/Capability' }
+        firmware_version: { type: string, maxLength: 32 }
+        software_version: { type: string, maxLength: 32 }
+    Robot:
+      type: object
+      required: [robot_id, serial_number, model, site_id, capabilities, lifecycle_state, registered_at]
+      properties:
+        robot_id: { type: string, example: rbt-wh1-003 }
+        serial_number: { type: string, example: SIM-AMR-0003 }
+        model: { type: string, example: sim-amr-v1 }
+        site_id: { type: string, example: warehouse-1 }
+        capabilities: { type: array, items: { $ref: '#/components/schemas/Capability' } }
+        firmware_version: { type: [string, 'null'] }
+        software_version: { type: [string, 'null'] }
+        lifecycle_state: { type: string, enum: [ACTIVE, MAINTENANCE, DECOMMISSIONED] }
+        registered_at: { type: string, format: date-time }
+    RobotLiveState:
+      type: object
+      description: Projection of the Redis `live:v1:robot:{id}` hash (see data-architecture.md).
+      required: [robot_id, connectivity, last_seen_at]
+      properties:
+        robot_id: { type: string }
+        connectivity: { type: string, enum: [UNKNOWN, ONLINE, STALE, OFFLINE] }
+        operational_status:
+          type: [string, 'null']
+          enum: [IDLE, MOVING, EXECUTING_MISSION, CHARGING, ERROR, EMERGENCY_STOPPED, MAINTENANCE, null]
+        pose:
+          type: [object, 'null']
+          properties:
+            frame_id: { type: string, const: map }
+            x_m: { type: number }
+            y_m: { type: number }
+            yaw_rad: { type: number }
+        battery_percentage: { type: [number, 'null'] }
+        charging: { type: [boolean, 'null'] }
+        temperature_c: { type: [number, 'null'] }
+        mission_id: { type: [string, 'null'] }
+        mission_progress: { type: [number, 'null'] }
+        last_seen_at: { type: [string, 'null'], format: date-time }
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        correlation_id: { type: string, format: uuid }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+  responses:
+    BadRequest:
+      description: Validation failed.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Unauthorized:
+      description: Missing or invalid token.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Forbidden:
+      description: Role not allowed.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    NotFound:
+      description: Resource not found.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Conflict:
+      description: Conflicts with existing state.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    TooManyRequests:
+      description: Rate limit exceeded.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }

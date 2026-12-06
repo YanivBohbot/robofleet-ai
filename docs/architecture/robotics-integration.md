@@ -1,0 +1,137 @@
+# Robotics Integration
+
+> **Status:** Proposed (Phase 0). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-06. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
+
+## 1. Staged strategy
+
+| Stage | What | Where it runs | Phase | Exit criterion |
+|---|---|---|---|---|
+| A | Python asyncio multi-robot simulator | Windows host / container | 1–4 | Deterministic scenarios; drives the whole MVP |
+| B | ROS 2 fundamentals + Robotics Gateway (rclpy ↔ platform) | WSL2 Ubuntu 24.04 or OSRF Docker image | 6 | A ROS 2 node's `/odom` and `/battery_state` appear in the dashboard |
+| C | Gazebo warehouse with an existing mobile robot model (TurtleBot 4 or 3, verify Jazzy support) | WSL2 (WSLg) / headless | 6 | Teleop moves the Gazebo robot; the watchdog stops it |
+| D | NVIDIA Isaac Sim | Cloud GPU only (needs approval) | future | — |
+
+The target ROS 2 distribution is **Jazzy Jalisco** (LTS) on Ubuntu 24.04, paired with **Gazebo Harmonic**. Re-check the official ROS/Gazebo compatibility tables in Phase 6.
+
+## 2. Stage A: simulator design
+
+```mermaid
+flowchart TB
+  SC["Scenario YAML<br/>seed · robots · map · failure timeline"] --> ENG
+  subgraph ENG["Simulation engine (asyncio)"]
+    CLK["SimClock<br/>fixed step dt=50 ms<br/>real_time_factor (0 = as fast as possible)"]
+    subgraph RB["Robot × N"]
+      KIN["Kinematics: unicycle model<br/>x += v cos(yaw) dt · y += v sin(yaw) dt · yaw += w dt"]
+      BAT["Battery: drain = idle + k·|v| + motor load; charging at docks"]
+      TH["Thermal: first-order toward ambient + load"]
+      SYS["CPU/mem/latency: seeded noise"]
+      FLT["Fault injector: sensor null, motor FAULT, error codes, network drop"]
+      SAFE["Safety controller (P4): watchdog · limits · geofence · E-stop latch"]
+      NAV["Mission executor (P4): waypoint follower"]
+    end
+  end
+  ENG --> PORT{{"TelemetrySink port"}}
+  PORT --> KS["KafkaSink (runtime)"]
+  PORT --> MS["InMemorySink (tests)"]
+  CH["Command channel (P4)"] --> SAFE
+```
+
+**Determinism:**
+- Each robot has its own `numpy.random.Generator(PCG64(seed + robot_index))`.
+- All time comes from `SimClock`, never `time.time()`.
+- `occurred_at = scenario_epoch + sim_time`.
+
+With the same seed and scenario, `InMemorySink` gets a byte-identical event sequence, and that is a Phase 1 test. `event_id` is derived deterministically in test mode (UUIDv5 of robot and sequence) and is random UUIDv7 at runtime.
+
+**Scenario example (proposed format):**
+
+```yaml
+seed: 42
+real_time_factor: 1.0
+site: warehouse-1
+telemetry_hz: 2
+heartbeat_hz: 1
+map: { width_m: 40, height_m: 25, docks: [[1, 1], [1, 3]], waypoints: { A: [10, 5], B: [30, 20] } }
+robots:
+  - { serial: SIM-AMR-0001, model: sim-amr-v1, start: [2, 2, 0.0] }
+  # ... 5 robots
+failures:
+  - { at_s: 60, robot: SIM-AMR-0003, type: network_drop, duration_s: 30 }
+  - { at_s: 120, robot: SIM-AMR-0002, type: sensor_fault, sensor: temperature_sensor, duration_s: 45 }
+```
+
+**Network drop semantics:** during a drop the robot keeps simulating. Telemetry is **not** buffered for backfill in the MVP, so the gap stays visible. Store-and-forward backfill is a documented Phase 6 option.
+
+## 3. Conventions that make Stage B mechanical
+
+| Convention | Value | ROS reference |
+|---|---|---|
+| Units | SI (m, s, rad, m/s, °C as an explicit exception) | REP-103 |
+| Axes | x forward, y left, z up; yaw counter-clockwise | REP-103 |
+| Frames | `map` (global, fixed) → `odom` (continuous, drifts) → `base_link` (robot body) | REP-105 |
+| Pose in events | `map` frame (x_m, y_m, yaw_rad) | `geometry_msgs/Pose2D`-like |
+| Velocity in events | body frame (`linear_x_mps`, `angular_z_radps`) | `geometry_msgs/Twist` |
+| Battery | percentage 0–100 (ROS uses 0–1, so the gateway converts it) | `sensor_msgs/BatteryState` |
+| Joints | name, position (rad), velocity, effort | `sensor_msgs/JointState` |
+
+## 4. Control plane and simulated safety controller (Phase 4)
+
+```mermaid
+sequenceDiagram
+  participant UI as Operator UI
+  participant C as Control module
+  participant SC as Safety controller (in simulator)
+  participant K as Kafka (audit)
+  UI->>C: acquire lease (robot-3)
+  C-->>UI: lease_id, expires_at
+  loop every 100 ms while joystick active
+    UI->>C: MOVE v=0.5 w=0.1 seq=n expires_at=now+500ms
+    C->>C: authZ · lease · seq · expiry · limits
+    C->>SC: dispatch over the robot channel
+    SC->>SC: re-check lease/seq/expiry · clamp · geofence
+    SC-->>C: ack EXECUTED (seq=n)
+    C-->>UI: ack
+  end
+  C--)K: command.* audit (via outbox)
+  Note over UI,SC: operator browser crashes
+  SC->>SC: watchdog: no command/keepalive for 300 ms, so controlled stop
+  SC-->>C: status STOPPED (watchdog)
+```
+
+**Safety controller invariants:**
+- It runs inside the simulator process.
+- It does no I/O in the decision path.
+- It never waits on Kafka, the backend or an LLM.
+- When in doubt, it stops.
+
+Tests in Phase 4 kill the backend and Kafka mid-teleop and assert the robot stops within the watchdog window.
+
+**Channel:** a robot-initiated persistent connection to the Control module, either WebSocket or a gRPC bidirectional stream. The final ADR is written at the start of Phase 4. In Phase 6 the same channel terminates in the Robotics Gateway, which converts commands into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
+
+## 5. Stage B: Robotics Gateway (Phase 6)
+
+```mermaid
+flowchart LR
+  subgraph ROS["ROS 2 graph (DDS)"]
+    R1["/odom (nav_msgs/Odometry)"]
+    R2["/battery_state (sensor_msgs/BatteryState)"]
+    R3["/joint_states"]
+    R4["/tf, /tf_static"]
+    R5["/cmd_vel (geometry_msgs/Twist)"]
+    R6["/camera/image_raw"]
+  end
+  GW["Robotics Gateway (Python, rclpy)<br/>QoS: sensor data = best effort, depth 5<br/>commands = reliable"]
+  R1 & R2 & R3 & R4 --> GW
+  GW --> R5
+  GW -- "envelope events" --> K[(Kafka)]
+  GW <-- "command channel" --> CTRL[Control]
+  R6 --> WR["WebRTC media server (P6)"] --> UI[Browser]
+```
+
+ROS 2 topics covered in Phase 6: nodes, topics, publishers/subscribers, services, actions (Nav2 `NavigateToPose` for missions), messages, QoS profiles (reliable vs best-effort, history depth, durability), TF2 lookups (`map → base_link`), and lifecycle nodes.
+
+## 6. Hardware feasibility
+
+The dev machine has Intel UHD graphics and no NVIDIA GPU.
+- Gazebo Harmonic: works with software or D3D12 rendering through WSLg, at a low frame rate. Run headless for CI.
+- Isaac Sim: needs an RTX-class NVIDIA GPU, so it is not feasible here. The only path is a cloud GPU instance, with cost approval.

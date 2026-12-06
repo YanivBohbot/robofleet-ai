@@ -1,0 +1,75 @@
+# Security Architecture
+
+> **Status:** Proposed (Phase 0). The baseline arrives in Phase 1 and the control-plane security in Phase 4. Last updated 2026-12-06. Decision record: [ADR-0011](adr/0011-security-model.md).
+> **Disclaimer:** RoboFleet AI is a simulation and learning project. Its safety mechanisms are **simulated** and are not certified functional safety (ISO 13849 / IEC 61508 / ISO 10218).
+
+## 1. Threat model (STRIDE, summary)
+
+| Asset / flow | Threat | Mitigation | Phase |
+|---|---|---|---|
+| Operator login and API | Spoofing, credential stuffing | argon2id hashes, login rate limit, short-lived JWT; OIDC later | 1 / 5 |
+| Teleop commands | Tampering, replay, unauthorized control | Lease ID + monotonic sequence + `expires_at`, checked by backend **and** robot; RBAC; audit | 4 |
+| Robot → platform telemetry | Spoofed robot identity, flooding | MVP: localhost-only Kafka (trusted sim). Target: per-robot credentials/mTLS at the Robotics Gateway, per-robot rate limits | 1 / 6 |
+| Kafka | Unauthorized produce/consume | MVP: internal network only. Target: SASL_SSL with an ACL per service principal | 1 / 8 |
+| Databases | Lateral movement | One DB user per service with schema-scoped grants; no shared credentials | 5 |
+| AI assistant | Prompt injection, data exfiltration, excessive agency | Read-only tools, proposals only, retrieved text treated as untrusted, per-role retrieval filters, tool allow-lists | 7 |
+| Secrets | Leakage | `.env` gitignored; `.env.example` only; startup refuses default secrets outside development; AWS Secrets Manager later | 1 / 8 |
+| Audit trail | Repudiation | Append-only audit tables; optional hash chaining | 4 |
+
+## 2. Identity and roles
+
+| Role | Can do |
+|---|---|
+| `ADMIN` | Everything, including registering or decommissioning robots, user management and lease preemption |
+| `FLEET_OPERATOR` | View, create/assign/cancel missions, take control leases, teleoperate, acknowledge alerts |
+| `ROBOTICS_ENGINEER` | View everything including history and diagnostics, use the AI assistant; no teleop by default |
+| `MAINTENANCE_ENGINEER` | View health and history, set robots to MAINTENANCE |
+| `OBSERVER` | Read-only dashboards |
+
+**Phase 1:**
+- `POST /auth/login` issues an access JWT (HS256, 15 min, secret from env). Seeded dev users, one per role.
+- A `RolesGuard` checks roles on every route.
+- WebSocket connections authenticate in the handshake.
+
+**Phase 5:** an OIDC provider (Keycloak, about 0.5–1 GB RAM) with RS256/JWKS, refresh tokens, and resource-level scoping by `site_id`.
+
+## 3. Service-to-service
+
+| Phase | Mechanism |
+|---|---|
+| MVP | Shared trust boundary: the Docker network plus localhost-bound ports. The simulator registers robots with an admin-scoped **service token** from env. |
+| P5 | Client-credentials JWT per service (OIDC) and mTLS between services (evaluate a service mesh vs app-level TLS) |
+| P8 | Kafka SASL_SSL (SCRAM or mTLS) with an ACL per principal, e.g. `telemetry-worker` can read `robot.telemetry.v1` and write `robot.lifecycle.v1` |
+
+## 4. Command security (Phase 4)
+
+A command is accepted only if **all** of these checks pass, both in the Control module and again in the simulator's safety controller (defense in depth):
+1. The JWT is valid, and the role is `FLEET_OPERATOR` or `ADMIN`.
+2. The caller holds the **active lease** for that robot (`lease_id` matches, not expired).
+3. `sequence` is greater than the session's `last_sequence` (replay protection).
+4. `now < expires_at` (default TTL 500 ms for motion commands; clocks are synchronized by the platform, and the robot also applies a local receive-time bound).
+5. Parameters are within limits (max linear 1.0 m/s and angular 1.5 rad/s, proposed and configurable per robot model).
+6. The robot is not E-stopped (the latch needs a local reset).
+
+E-stop is accepted **from any authenticated operator, with no lease required**, and it is always audited. Stopping is always allowed. Moving requires authority.
+
+## 5. Input validation
+
+- REST: DTO validation (class-validator or zod, decided in Phase 1) with whitelisting. Unknown fields are rejected on *commands*.
+- Events: JSON Schema validation at the consumer. Invalid events go to the DLQ and are never partially applied.
+- Payload size limits on HTTP and on Kafka (`message.max.bytes`). Raw video never goes through Kafka.
+
+## 6. AI-specific controls (Phase 7)
+
+- Agents call **domain APIs** (or narrow MCP tools that wrap them), never databases directly. Tools are read-only by default.
+- `propose_mission_reassignment` creates a *Proposal* record. A human approves it, and the normal Mission/Control validation then runs it.
+- There is **no tool that issues motion commands**. This is enforced by the tool registry, not by prompting.
+- RAG documents carry `source`, `classification` and `simulated: true|false` metadata. Retrieval filters by the caller's role. Retrieved text sits in a delimited, untrusted section of the prompt.
+- Execution limits: max steps, tokens and wall time per workflow. Every tool call is logged with its `correlation_id`.
+
+## 7. Operational security baseline (Phase 1)
+
+- Infrastructure ports bound to `127.0.0.1`. Containers run as non-root, with read-only filesystems where possible.
+- `@nestjs/throttler` rate limits (in-memory in Phase 1, Redis-backed when scaled out).
+- Security headers (helmet) and a strict CORS allow-list (the Vite dev origin).
+- Dependency scanning in CI (`pnpm audit`, `pip-audit` / `uv` equivalent; verify in Phase 1).
