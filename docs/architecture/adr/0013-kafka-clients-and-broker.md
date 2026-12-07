@@ -28,7 +28,7 @@ The spike produces and consumes with idempotence, pause/resume, manual commits a
 ## Spike results (2026-12-06, measured)
 
 Setup:
-- Broker: `apache/kafka:4.3.2`, single-node KRaft, heap capped at 512 MB. It used **277 MiB** of RAM when idle.
+- Broker: `apache/kafka:4.3.2`, single-node KRaft, heap capped at 512 MB. It used **277 MiB** of RAM when idle. (The spike ran on 4.3.2. Compose moved to 4.4.0 on 2026-12-07 through Dependabot PR #3, and the CI smoke test passed.)
 - Python: `confluent-kafka` 2.16.2 on Python 3.12.7.
 - Node: `@confluentinc/kafka-javascript` 1.11.1 on Node 24.14.0 (ABI 137).
 - Both clients bundle librdkafka 2.16.0.

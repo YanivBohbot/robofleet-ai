@@ -46,7 +46,7 @@ Setup once: `pnpm install` (also installs the lefthook git hooks) and `uv sync`.
 | `pnpm format` | Apply Prettier (Markdown is excluded on purpose) |
 
 Workflow (ADR-0015): short-lived branch → PR with a Conventional Commits title → `ci-ok` green → the owner merges. Never push to `main`.
-| `pnpm infra:up` / `pnpm infra:down` | Start Kafka 4.3.2, PostgreSQL 18.7 and Redis 8.6 (profile `infra`) and wait until healthy and topics exist / stop them. Needs a `.env` (copy `.env.example`) |
+| `pnpm infra:up` / `pnpm infra:down` | Start Kafka 4.4.0, PostgreSQL 18.7 and Redis 8.12 (profile `infra`) and wait until healthy and topics exist / stop them. Needs a `.env` (copy `.env.example`) |
 | `bash infrastructure/compose/smoke.sh` | Checks the running infra: topics, Redis auth, Postgres access, ports bound to 127.0.0.1 only |
 
 Apps on the host reach Kafka at **`127.0.0.1:9092`, never `localhost`** (Windows resolves it to IPv6 first, see ADR-0013).
