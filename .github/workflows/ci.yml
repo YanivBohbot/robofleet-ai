@@ -49,6 +49,9 @@ jobs:
               - 'packages/**'
               - '**/*.{json,yml,yaml}'
               - '.github/workflows/ci.yml'
+              # The codegen drift check also runs the Python generator (datamodel-code-generator).
+              - 'pyproject.toml'
+              - 'uv.lock'
             python:
               - 'pyproject.toml'
               - 'uv.lock'
@@ -89,6 +92,22 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      # gen/ is committed (D3). Regenerate from scratch (the generator deletes gen/ first, so a
+      # removed schema leaves no orphan) and fail on any difference, untracked files included.
+      - name: Contract codegen is up to date
+        run: |
+          pnpm --filter @robofleet/event-contracts gen
+          stale="$(git status --porcelain -- packages/event-contracts/gen)"
+          if [ -n "$stale" ]; then
+            echo "::error::packages/event-contracts/gen is stale. Run 'pnpm --filter @robofleet/event-contracts gen' and commit the result."
+            echo "$stale"
+            git diff -- packages/event-contracts/gen | head -100
+            exit 1
+          fi
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test

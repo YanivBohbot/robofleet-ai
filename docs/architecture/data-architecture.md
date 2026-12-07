@@ -94,11 +94,24 @@ To verify in Phase 2 against the MongoDB docs:
 
 | Key | Type | Fields / members | Writer |
 |---|---|---|---|
-| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress, last_seen_at, last_sequence, updated_at` | worker |
+| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, updated_at` | worker |
 | `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms) | worker |
 | `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker |
 
 The key prefix carries a version (`v1`). A breaking change writes `v2` keys in parallel until all readers have migrated.
+
+**Hash encoding (Implemented as a contract in P1-04).** The hash is contract-tested in both languages: [`read-models/live.v1.schema.json`](../../packages/event-contracts/schemas/read-models/live.v1.schema.json) describes the `HGETALL` result, with golden fixtures, a generated TS type and a generated Pydantic model. Redis hashes hold only strings and cannot hold `null`, so:
+
+| Value | Encoding |
+|---|---|
+| number | decimal string, e.g. `"12.4"`, `"-1.2e-05"` (never `NaN` or `inf`) |
+| integer (`last_sequence`) | non-negative decimal string, e.g. `"1842"` |
+| boolean (`charging`) | `"true"` or `"false"` |
+| timestamp | RFC 3339 UTC string, same pattern as the events |
+| enum | the event enum value, e.g. `"ONLINE"` |
+| unknown or faulted | **field absent** (the worker `HDEL`s it). Never an empty string |
+
+Required on every hash: `last_sequence`, `last_seen_at`, `updated_at`. `mission_progress` was renamed `mission_progress_percent` (unit suffix rule) before anything wrote it.
 
 ## 3. Telemetry pipeline
 

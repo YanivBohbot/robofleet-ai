@@ -28,7 +28,7 @@
         "sequence": {
           "type": "integer",
           "minimum": 0,
-          "description": "Per-robot monotonically increasing counter (gap detection)."
+          "description": "Per-robot counter shared by telemetry and heartbeat events: one counter per robot, strictly increasing across both event types. Consumers use it for gap detection and to ignore stale or redelivered samples (the live:v1 sequence guard)."
         },
         "pose": {
           "oneOf": [{ "$ref": "../common.v1.schema.json#/$defs/Pose2D" }, { "type": "null" }]

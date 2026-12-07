@@ -276,7 +276,7 @@ components:
         charging: { type: [boolean, 'null'] }
         temperature_c: { type: [number, 'null'] }
         mission_id: { type: [string, 'null'] }
-        mission_progress: { type: [number, 'null'] }
+        mission_progress_percent: { type: [number, 'null'] }
         last_seen_at: { type: [string, 'null'], format: date-time }
     Problem:
       type: object
