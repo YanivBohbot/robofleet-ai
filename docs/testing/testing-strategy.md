@@ -22,13 +22,13 @@ flowchart BT
 | Performance | k6 (HTTP/WS), simulator in load mode | L1 1,000 ev/s, L2 10,000 ev/s; p50/p95/p99, lag, resources | Phase 8, results under `docs/testing/benchmarks/` |
 | Resilience | compose kill/restart, `tc`-style network faults (in containers) | Worker restart (no flaps), broker restart, Mongo slowness, teleop with the backend killed (watchdog) | Phases 2, 4, 8 |
 
-### Backend (implemented, P1-05)
+### Backend (implemented: skeleton P1-05, login and roles P1-06, robot registry P1-07)
 
 | Suite | Command | Needs | What it covers |
 |---|---|---|---|
-| Unit (`src/**/*.spec.ts`) | `pnpm --filter @robofleet/backend test` (also part of `pnpm verify`) | nothing | Environment validation (defaults, conversion, every invalid case, no secret in messages), correlation-id rules |
-| E2E in-process (`test/*.e2e-spec.ts`) | same command | nothing: PostgreSQL and Redis are replaced by fakes | The real `AppModule` + `configureApp`: health live/ready/503/timeout, correlation id echo and log lines, RFC 9457 errors (404, 400, 500 without internals), credential redaction |
-| Integration (`test/*.int-spec.ts`) | `pnpm --filter @robofleet/backend test:int` (CI step "Backend integration tests") | Docker | The **built** `dist/main.js` as a child process against real PostgreSQL 18.7 and Redis 8.12 containers: readiness, JSON-only stdout, Redis loss → 503 while the process stays alive, SIGTERM shutdown (Linux only), fail-fast exit code 1 |
+| Unit (`src/**/*.spec.ts`) | `pnpm --filter @robofleet/backend test` (also part of `pnpm verify`) | nothing | Environment validation (defaults, conversion, every invalid case, no secret in messages), correlation-id rules, login and guards, validation `errors` flattening; fleet: robot_id derivation, attribute comparison (set semantics, null/omitted, case-sensitive serial), cursor codec, register/list/get use cases with an in-memory repository (including the lost-insert race → 200 or 409) |
+| E2E in-process (`test/*.e2e-spec.ts`) | same command | nothing: PostgreSQL, Redis and the repositories are replaced by fakes (`test/fakes`) | The real `AppModule` + `configureApp`: health live/ready/503/timeout, correlation id echo and log lines, RFC 9457 errors (404, 400 with `errors: [{ field, message }]`, 500 without internals), credential redaction, login/401/403/429, the public-route inventory, and every `/api/v1/robots` status (201 + Location, 200, 409, 400, 401, 403, 404) with keyset pagination |
+| Integration (`test/*.int-spec.ts`) | `pnpm --filter @robofleet/backend test:int` (CI step "Backend integration tests") | Docker | The **built** `dist/main.js` as a child process against real PostgreSQL 18.7 and Redis 8.12 containers: committed migrations (`identity` + `fleet`) with a drift check, idempotent seed, login with seeded users, robot registry over HTTP (the 5 simulator robots get `rbt-sim-amr-000N`, re-registration 200, case-variant 409, concurrent duplicate POSTs → one 201 + one 200, keyset pages, OBSERVER 403), the Prisma robot repository's unique-violation mapping, readiness, JSON-only stdout, Redis loss → 503 while the process stays alive, SIGTERM shutdown (Linux only), fail-fast exit code 1 |
 
 Jest runs with `node --experimental-vm-modules` because NestJS 12 is ESM-only ([ADR-0014](../architecture/adr/0014-toolchain-version-pins.md)).
 

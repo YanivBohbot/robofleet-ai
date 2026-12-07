@@ -1,13 +1,13 @@
 # Data Architecture
 
-> **Status:** Proposed (Phase 0). Postgres and Redis come in Phase 1, MongoDB in Phase 2. Last updated 2026-12-06. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
+> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07). Redis comes in Phase 1, MongoDB in Phase 2. Last updated 2026-12-07. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
 
 ## 1. Ownership: one writer per store
 
 | Store / namespace | Owner (only writer) | Readers | Contents | Lifecycle |
 |---|---|---|---|---|
 | Postgres schema `identity` | backend `auth` module | — | users, roles, password hashes | durable |
-| Postgres schema `fleet` | backend `fleet` module | — | sites, robots, capabilities, `robot_lifecycle_events`, `processed_events` | durable |
+| Postgres schema `fleet` | backend `fleet` module | — | robots (**implemented**, P1-07); sites, `robot_lifecycle_events`, `processed_events` (proposed) | durable |
 | Postgres `mission`, `control`, `incident`, `outbox` (P4) | owning module | — | missions, sessions, commands, incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
 | MongoDB db `telemetry` (P2) | telemetry-worker | analytics (read-only user, P4+) | time-series `samples`, `diagnostics` documents | TTL 30 days (proposed) |
 | Redis `live:*` | telemetry-worker | backend `live-state` (read-only, **documented exception**) | latest state, last-seen index | ephemeral; rebuildable |
@@ -30,26 +30,28 @@ The backend needs the latest state of every robot for `GET /robots/live` and for
 
 ## 2. Schemas
 
-### PostgreSQL (Prisma, Phase 1): sketch, finalized in Phase 1
+### PostgreSQL (Prisma, Phase 1)
+
+`USER` (`identity`) and `ROBOT` (`fleet`) are **implemented** (P1-06, P1-07): `apps/backend/prisma/schema.prisma` is the source of truth. `SITE` and `ROBOT_LIFECYCLE_EVENT` are **proposed**.
 
 ```mermaid
 erDiagram
-  SITE ||--o{ ROBOT : hosts
+  SITE |o..o{ ROBOT : "hosts (Proposed, no FK yet)"
   ROBOT ||--o{ ROBOT_LIFECYCLE_EVENT : has
   USER }o--|| ROLE : has
   SITE {
-    text site_id PK
+    text site_id PK "Proposed"
     text name
   }
   ROBOT {
-    text robot_id PK "rbt-..."
-    text serial_number UK
+    text robot_id PK "rbt- + lower(serial_number)"
+    text serial_number UK "case kept"
     text model
-    text site_id FK
-    text_array capabilities
-    text firmware_version
-    text software_version
-    text lifecycle_state
+    text site_id "plain text, no FK (Phase 1)"
+    Capability_array capabilities "enum array"
+    text firmware_version "nullable"
+    text software_version "nullable"
+    LifecycleState lifecycle_state "ACTIVE at registration"
     timestamptz registered_at
   }
   ROBOT_LIFECYCLE_EVENT {
@@ -69,6 +71,15 @@ erDiagram
     text role PK
   }
 ```
+
+**ROBOT (implemented, P1-07):**
+- **`robot_id` is derived from the serial:** `robot_id = 'rbt-' + lower(serial_number)`, so `SIM-AMR-0001` gets `rbt-sim-amr-0001`.
+  - Reason: the simulator scenario (`robotics/python-simulator/scenarios/warehouse-1.yaml`) and its golden determinism hash already use `rbt-sim-amr-000N` for serial `SIM-AMR-000N`. The registry must produce the same id.
+  - Consequence: `serial_number` is limited to `^[A-Za-z0-9-]{1,40}$` (openapi `RegisterRobotRequest`), so every derived id matches `^rbt-[a-z0-9-]{1,40}$`.
+  - Two serials that differ only by case derive the same `robot_id`. The second registration is a 409, because the stored serial is compared exactly.
+- **Registration is idempotent by `robot_id`.** The same attributes give 200 with the stored robot. Different attributes give 409. Capabilities are compared as a set. A concurrent duplicate insert hits the primary key or the unique serial; the backend re-reads and compares, and never answers 500.
+- **`site_id` has no foreign key in Phase 1.** It is plain text, and no `sites` table exists yet. *Proposed:* a `fleet.sites` table and the FK, when a story needs site metadata (name, map).
+- `capabilities` is a PostgreSQL enum array (`fleet."Capability"[]`), so the database rejects unknown values too. Adding a capability is a contract change (openapi first), then a migration.
 
 `robot_lifecycle_events.event_id` is the primary key, so an insert that conflicts on it is a no-op. That makes the lifecycle consumer idempotent without a separate `processed_events` table. The generic `processed_events(consumer, event_id)` table is added when a consumer's side effects don't create their own row.
 

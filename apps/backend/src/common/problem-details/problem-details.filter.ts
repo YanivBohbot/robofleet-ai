@@ -10,6 +10,8 @@ import {
 } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
+import type { FieldError } from '../validation/validation-errors';
+
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
 /**
@@ -24,14 +26,23 @@ export interface ProblemDetails {
   detail?: string;
   instance: string;
   correlation_id?: string;
-  /** Field-level messages, e.g. from DTO validation. */
-  errors?: string[];
+  /**
+   * Field-level messages (openapi `Problem.errors`). DTO validation gives `{ field, message }`; a
+   * plain message list thrown by hand (`new BadRequestException([...])`) gives `{ message }` only.
+   */
+  errors?: ProblemError[];
   /** Per-dependency results of a failed health check (Terminus). */
   checks?: unknown;
 }
 
+export type ProblemError = Partial<Pick<FieldError, 'field'>> & Pick<FieldError, 'message'>;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function isFieldError(value: unknown): value is FieldError {
+  return isRecord(value) && typeof value.field === 'string' && typeof value.message === 'string';
 }
 
 /** The parts of an HttpException body that are safe to show to the caller (4xx only). */
@@ -42,8 +53,22 @@ function clientDetail(exception: HttpException): Pick<ProblemDetails, 'detail' |
   }
   if (isRecord(body)) {
     const message = body.message;
+    // Built by validationExceptionFactory (the global ValidationPipe).
+    if (
+      typeof message === 'string' &&
+      Array.isArray(body.errors) &&
+      body.errors.every(isFieldError)
+    ) {
+      return {
+        detail: message,
+        errors: body.errors.map(({ field, message: text }) => ({ field, message: text })),
+      };
+    }
     if (Array.isArray(message)) {
-      return { detail: 'The request is invalid.', errors: message.map(String) };
+      return {
+        detail: 'The request is invalid.',
+        errors: message.map((text) => ({ message: String(text) })),
+      };
     }
     if (typeof message === 'string') {
       return { detail: message };

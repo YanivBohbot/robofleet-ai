@@ -3,7 +3,7 @@
 A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
 Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
 
-**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06). Next: fleet (P1-07), then simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06), robot registry (P1-07). Next: simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
 
 ## Non-negotiable constraints
 

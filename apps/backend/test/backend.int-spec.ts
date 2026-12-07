@@ -2,6 +2,8 @@
 // PostgreSQL and Redis containers, same images as infrastructure/compose. Needs Docker.
 // `pnpm --filter @robofleet/backend test:int` builds first. Before the backend starts, the suite
 // applies the committed migrations (`prisma migrate deploy`) and runs the seed, as an operator would.
+// The robot registry is tested over HTTP (login as the seeded users, then /api/v1/robots), and its
+// Prisma repository adapter directly, for the unique-violation mapping that races depend on.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -12,6 +14,10 @@ import { createInterface } from 'node:readline';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
 import { Client } from 'pg';
+
+import { createPrismaClient } from '../src/infrastructure/prisma/prisma.module';
+import { PrismaRobotRepository } from '../src/modules/fleet/adapters/prisma-robot.repository';
+import type { Robot } from '../src/modules/fleet/domain/robot';
 
 const APP_ROOT = join(__dirname, '..');
 const MAIN = join(APP_ROOT, 'dist', 'main.js');
@@ -228,7 +234,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
     });
   });
 
-  describe('identity schema and seed', () => {
+  describe('schemas (identity, fleet) and seed', () => {
     it('matches prisma/schema.prisma after the committed migrations (no drift)', async () => {
       const diff = await runNode(
         [
@@ -315,8 +321,8 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         role: 'FLEET_OPERATOR',
       });
 
-      // The built app has no protected business route before P1-07 (the in-process e2e suite proves
-      // that a login token opens one). Here, check the token itself against this run's secret.
+      // Check the token itself against this run's secret (the robot registry tests below use
+      // login tokens on protected routes).
       const [header = '', payload = '', signature = ''] = String(body.access_token).split('.');
       const expected = createHmac('sha256', JWT_SECRET)
         .update(`${header}.${payload}`)
@@ -345,6 +351,205 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
 
       expect(res.status).toBe(401);
       expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    });
+  });
+
+  describe('robot registry', () => {
+    const SIM_ROBOT = { model: 'sim-amr-v1', site_id: 'warehouse-1', capabilities: ['navigate'] };
+    const SIM_SERIALS = [1, 2, 3, 4, 5].map((n) => `SIM-AMR-000${String(n)}`);
+    // The login throttle (5 per minute per IP) spans this file: log in once per role, here.
+    let admin = '';
+    let observer = '';
+
+    async function tokenOf(email: string, password: string): Promise<string> {
+      const res = await fetch(`${backend.baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      expect(res.status).toBe(200);
+      return String(((await res.json()) as Record<string, unknown>).access_token);
+    }
+
+    function call(method: 'GET' | 'POST', path: string, token: string, body?: unknown) {
+      return fetch(`${backend.baseUrl}/api/v1${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    }
+
+    const ids = (body: unknown) =>
+      (body as { items: { robot_id: string }[] }).items.map((r) => r.robot_id);
+
+    beforeAll(async () => {
+      admin = await tokenOf('admin@robofleet.local', SEED_PASSWORDS.SEED_ADMIN_PASSWORD);
+      observer = await tokenOf('observer@robofleet.local', SEED_PASSWORDS.SEED_OBSERVER_PASSWORD);
+    });
+
+    it('registers the 5 simulator robots with the scenario robot_ids (rbt-sim-amr-000N)', async () => {
+      for (const serial of SIM_SERIALS) {
+        const res = await call('POST', '/robots', admin, { ...SIM_ROBOT, serial_number: serial });
+        const robotId = `rbt-${serial.toLowerCase()}`;
+
+        expect(res.status).toBe(201);
+        expect(res.headers.get('location')).toBe(`/api/v1/robots/${robotId}`);
+        expect(await res.json()).toMatchObject({
+          robot_id: robotId,
+          serial_number: serial,
+          lifecycle_state: 'ACTIVE',
+          firmware_version: null,
+          software_version: null,
+          capabilities: ['navigate'],
+        });
+      }
+      expect(SIM_SERIALS.map((s) => `rbt-${s.toLowerCase()}`)).toEqual([
+        'rbt-sim-amr-0001',
+        'rbt-sim-amr-0002',
+        'rbt-sim-amr-0003',
+        'rbt-sim-amr-0004',
+        'rbt-sim-amr-0005',
+      ]);
+    });
+
+    it('answers a re-registration with 200 and the stored robot (same registered_at)', async () => {
+      const stored = await (await call('GET', '/robots/rbt-sim-amr-0001', admin)).json();
+
+      const res = await call('POST', '/robots', admin, {
+        ...SIM_ROBOT,
+        serial_number: 'SIM-AMR-0001',
+      });
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(stored);
+    });
+
+    it('answers a conflicting re-registration (case-variant serial) with 409 problem details', async () => {
+      const res = await call('POST', '/robots', admin, {
+        ...SIM_ROBOT,
+        serial_number: 'sim-amr-0001',
+      });
+
+      expect(res.status).toBe(409);
+      expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+      expect(await res.json()).toMatchObject({ errors: [{ field: 'serial_number' }] });
+    });
+
+    it('answers two concurrent registrations of a new serial with one 201 and one 200, never 500', async () => {
+      // Several serials at once, two requests each, to give the insert race a real chance.
+      const serials = [1, 2, 3, 4, 5].map((n) => `RACE-${String(n)}`);
+      const responses = await Promise.all(
+        serials.flatMap((serial) =>
+          [0, 1].map(() =>
+            call('POST', '/robots', admin, {
+              ...SIM_ROBOT,
+              site_id: 'race-site',
+              serial_number: serial,
+            }),
+          ),
+        ),
+      );
+
+      const statuses = responses.map((r) => r.status);
+      for (let i = 0; i < serials.length; i += 1) {
+        expect([statuses[2 * i], statuses[2 * i + 1]].sort()).toEqual([200, 201]);
+      }
+      const listed = await call('GET', '/robots?site_id=race-site', admin);
+      expect(ids(await listed.json())).toEqual(serials.map((s) => `rbt-${s.toLowerCase()}`));
+    });
+
+    it('lists in keyset pages chained through next_cursor', async () => {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const query: string = `?site_id=warehouse-1&limit=2${cursor === null ? '' : `&cursor=${cursor}`}`;
+        const res = await call('GET', `/robots${query}`, observer);
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { next_cursor: string | null };
+        seen.push(...ids(body));
+        cursor = body.next_cursor;
+        pages += 1;
+      } while (cursor !== null && pages < 10);
+
+      expect(pages).toBe(3);
+      expect(seen).toEqual(SIM_SERIALS.map((s) => `rbt-${s.toLowerCase()}`));
+    });
+
+    it('answers NUL or control characters in filters and body with 400, never 500', async () => {
+      // PostgreSQL rejects NUL in text: unvalidated, these would reach the driver and end in a 500.
+      for (const query of ['site_id=%00', 'model=%00', 'site_id=warehouse%0A1']) {
+        const res = await call('GET', `/robots?${query}`, observer);
+        expect({ query, status: res.status }).toEqual({ query, status: 400 });
+      }
+      const res = await call('POST', '/robots', admin, {
+        ...SIM_ROBOT,
+        serial_number: 'NUL-1',
+        model: 'sim\u0000amr',
+      });
+      expect(res.status).toBe(400);
+      expect((await call('GET', '/robots/rbt-nul-1', admin)).status).toBe(404);
+    });
+
+    it('lets an OBSERVER read (200) but not register (403); an unknown robot is 404', async () => {
+      expect((await call('GET', '/robots/rbt-sim-amr-0003', observer)).status).toBe(200);
+      expect((await call('GET', '/robots/rbt-sim-amr-9999', observer)).status).toBe(404);
+
+      const res = await call('POST', '/robots', observer, { ...SIM_ROBOT, serial_number: 'OBS-1' });
+
+      expect(res.status).toBe(403);
+      expect((await call('GET', '/robots/rbt-obs-1', admin)).status).toBe(404);
+    });
+
+    it('stores capabilities as the fleet.Capability enum array', async () => {
+      const client = new Client({ connectionString: databaseUrl });
+      await client.connect();
+      try {
+        const { rows } = await client.query<{ type: string }>(
+          `SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute
+           WHERE attrelid = 'fleet.robots'::regclass AND attname = 'capabilities'`,
+        );
+        expect(rows).toEqual([{ type: 'fleet."Capability"[]' }]);
+      } finally {
+        await client.end();
+      }
+    });
+
+    describe('Prisma repository adapter (unique violation under @prisma/adapter-pg)', () => {
+      const robot = (serial: string): Robot => ({
+        robotId: `rbt-${serial.toLowerCase()}`,
+        serialNumber: serial,
+        model: 'sim-amr-v1',
+        siteId: 'adapter-site',
+        capabilities: [],
+        firmwareVersion: null,
+        softwareVersion: null,
+        lifecycleState: 'ACTIVE',
+        registeredAt: new Date('2026-12-07T10:00:00.000Z'),
+      });
+
+      it.each([
+        ['the same serial (primary key and unique serial)', 'ADAPTER-1', 'ADAPTER-1'],
+        ['a case-variant serial (primary key only)', 'ADAPTER-2', 'adapter-2'],
+      ])(
+        'rejects a second insert with %s as RobotAlreadyExistsError',
+        async (_case, first, second) => {
+          const prisma = createPrismaClient(databaseUrl);
+          try {
+            const repository = new PrismaRobotRepository(prisma);
+            await repository.create(robot(first));
+
+            const attempt = repository.create(robot(second));
+
+            await expect(attempt).rejects.toMatchObject({
+              name: 'RobotAlreadyExistsError',
+              robotId: robot(second).robotId,
+            });
+          } finally {
+            await prisma.$disconnect();
+          }
+        },
+      );
     });
   });
 

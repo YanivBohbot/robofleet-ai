@@ -1,13 +1,14 @@
 // In-process HTTP tests of login, the global guards and the login rate limit, through the real
-// AppModule and HTTP setup. The user repository is an in-memory fake (no database); PostgreSQL and
-// Redis are fakes as in app.e2e-spec.ts. Real argon2 and real JWTs.
+// AppModule and HTTP setup. The user and robot repositories are in-memory fakes (no database);
+// PostgreSQL and Redis are fakes as in app.e2e-spec.ts. Real argon2 and real JWTs. The guards are
+// exercised on the real POST /api/v1/robots (ADMIN only); fleet.e2e-spec.ts covers the registry.
 //
 // The login throttle allows 5 requests per minute per client IP, and every test client here is
 // 127.0.0.1. Each describe block that calls login gets its own app (its own in-memory throttler
 // storage) and stays within 5 login calls, so no budget leaks between tests.
 import { randomBytes } from 'node:crypto';
 
-import { Controller, Get, Post } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -26,27 +27,31 @@ import {
   type UserRepository,
 } from '../src/modules/auth/application/ports';
 import type { User } from '../src/modules/auth/domain/user';
+import { ROBOT_REPOSITORY } from '../src/modules/fleet/application/ports';
+import { InMemoryRobotRepository } from './fakes/in-memory-robot.repository';
 
 const PROBLEM_JSON = /^application\/problem\+json/;
 const ADMIN_PASSWORD = 'admin-password-e2e';
 const OBSERVER_PASSWORD = 'observer-password-e2e';
 
-/**
- * Stand-in for the fleet routes of P1-07: declared only in this test, never in src. ADR-0011's
- * acceptance criterion is "an OBSERVER gets 403 on POST /robots".
- */
-@Controller('robots')
-class RobotsTestController {
-  @Roles('ADMIN')
-  @Post()
-  register(): { registered: true } {
-    return { registered: true };
-  }
+/** A valid RegisterRobotRequest (openapi); each call that must create a robot uses a new serial. */
+function robotBody(serial: string) {
+  return { serial_number: serial, model: 'sim-amr-v1', site_id: 'warehouse-1', capabilities: [] };
+}
 
-  /** No @Roles: the RolesGuard must deny it to everyone (fail closed). */
+/** Declared only in this test, never in src: a route without @Roles must be denied (fail closed). */
+@Controller('fail-closed-probe')
+class FailClosedProbeController {
   @Get('undeclared')
   undeclared(): { leaked: true } {
     return { leaked: true };
+  }
+
+  /** Control: the same controller with a declared role is reachable. */
+  @Roles('ADMIN')
+  @Get('declared')
+  declared(): { ok: true } {
+    return { ok: true };
   }
 }
 
@@ -83,7 +88,7 @@ async function createApp(): Promise<TestApp> {
         logDestination: { write: (line: string) => logs.push(JSON.parse(line) as LogLine) },
       }),
     ],
-    controllers: [RobotsTestController],
+    controllers: [FailClosedProbeController],
   })
     .overrideProvider(PG_POOL)
     .useValue({ query: jest.fn().mockResolvedValue({ rows: [] }), end: jest.fn() })
@@ -91,6 +96,8 @@ async function createApp(): Promise<TestApp> {
     .useValue({ ping: jest.fn().mockResolvedValue('PONG'), isOpen: false, destroy: jest.fn() })
     .overrideProvider(USER_REPOSITORY)
     .useValue(users)
+    .overrideProvider(ROBOT_REPOSITORY)
+    .useValue(new InMemoryRobotRepository())
     .compile();
 
   // Nest declares its options as a class, but documents (and only reads) plain object literals.
@@ -160,7 +167,8 @@ describe('POST /api/v1/auth/login', () => {
     await request(t.app.getHttpServer())
       .post('/api/v1/robots')
       .set('Authorization', `Bearer ${String(body.access_token)}`)
-      .expect(201, { registered: true });
+      .send(robotBody('LOGIN-1'))
+      .expect(201);
 
     // Neither the password nor the token reaches the logs.
     const text = JSON.stringify(t.logs);
@@ -227,9 +235,9 @@ describe('POST /api/v1/auth/login input validation (400)', () => {
   ])('rejects %s', async (_case, body, field) => {
     const res = await login(t, body).expect(400).expect('Content-Type', PROBLEM_JSON);
 
-    const problem = res.body as { status: number; errors: string[] };
+    const problem = res.body as { status: number; errors: { field: string; message: string }[] };
     expect(problem.status).toBe(400);
-    expect(problem.errors.some((e) => e.includes(field))).toBe(true);
+    expect(problem.errors.map((e) => e.field)).toContain(field);
     // Validation runs before the use case: no lookup, no argon2.
     expect(t.users.findByEmail).not.toHaveBeenCalled();
   });
@@ -247,10 +255,13 @@ describe('global guards', () => {
   });
 
   const robots = () => request(t.app.getHttpServer()).post('/api/v1/robots');
+  let serial = 0;
+  const newRobot = () => robotBody(`GUARD-${String((serial += 1))}`);
 
   it('an OBSERVER gets 403 problem details on POST /robots (ADR-0011 acceptance)', async () => {
     const res = await robots()
       .set('Authorization', `Bearer ${await tokenFor(t, 'OBSERVER')}`)
+      .send(newRobot())
       .expect(403)
       .expect('Content-Type', PROBLEM_JSON);
 
@@ -260,11 +271,12 @@ describe('global guards', () => {
   it('an ADMIN gets 201 on POST /robots', async () => {
     await robots()
       .set('Authorization', `Bearer ${await tokenFor(t, 'ADMIN')}`)
-      .expect(201, { registered: true });
+      .send(newRobot())
+      .expect(201);
   });
 
   it('no token gives 401 (not 403: authentication runs before the role check)', async () => {
-    const res = await robots().expect(401).expect('Content-Type', PROBLEM_JSON);
+    const res = await robots().send(newRobot()).expect(401).expect('Content-Type', PROBLEM_JSON);
 
     expect(res.headers['www-authenticate']).toBe('Bearer');
     expect(res.body).toMatchObject({ status: 401, detail: 'Missing or invalid access token.' });
@@ -274,16 +286,25 @@ describe('global guards', () => {
     ['a malformed token', 'Bearer not.a.jwt'],
     ['another scheme', 'Basic YWRtaW46YWRtaW4='],
   ])('%s gives 401', async (_case, header) => {
-    await robots().set('Authorization', header).expect(401).expect('Content-Type', PROBLEM_JSON);
+    await robots()
+      .set('Authorization', header)
+      .send(newRobot())
+      .expect(401)
+      .expect('Content-Type', PROBLEM_JSON);
   });
 
   it('fails closed: a route without @Roles gives 403, even to an ADMIN', async () => {
+    const admin = `Bearer ${await tokenFor(t, 'ADMIN')}`;
     const res = await request(t.app.getHttpServer())
-      .get('/api/v1/robots/undeclared')
-      .set('Authorization', `Bearer ${await tokenFor(t, 'ADMIN')}`)
+      .get('/api/v1/fail-closed-probe/undeclared')
+      .set('Authorization', admin)
       .expect(403);
 
     expect(JSON.stringify(res.body)).not.toContain('leaked');
+    await request(t.app.getHttpServer())
+      .get('/api/v1/fail-closed-probe/declared')
+      .set('Authorization', admin)
+      .expect(200, { ok: true });
   });
 
   it('health stays public', async () => {
