@@ -163,20 +163,20 @@ Done when the PR is green and merged: `pnpm verify` and the contract suites pass
   - RFC 9457 problem-details exception filter.
   - `@nestjs/terminus` `/health/live` and `/health/ready` (Postgres and Redis pings).
   - ESLint boundary rules between modules.
-- **P1-06 auth:**
+- **User login and roles (P1-06):**
   - Prisma `identity` schema and a seed script that creates one user per role, with passwords from the environment.
   - Login with `@node-rs/argon2`; HS256 JWT via `@nestjs/jwt`, 15 min.
   - Global auth guard plus `@Public()`, and a `RolesGuard`.
   - `@nestjs/throttler` on login.
   - Startup refuses default secrets outside `NODE_ENV=development`.
-- **P1-07 fleet** (Prisma settings per [ADR-0014](../architecture/adr/0014-toolchain-version-pins.md)):
+- **Robot registry (P1-07)** (Prisma settings per [ADR-0014](../architecture/adr/0014-toolchain-version-pins.md)):
   - `Robot` domain entity, a `RobotRepository` port and a Prisma adapter (`fleet` schema).
   - Registration is idempotent by serial: a new serial returns 201, the same serial with the same attributes returns 200 with the same id, and conflicting attributes return 409.
   - List and get, matching `openapi.yaml`.
-- **P1-09:**
+- **Simulator connected to the platform (P1-09):**
   - The simulator logs in with a seeded **service account** (ADMIN role, ADR-0011) and registers its 5 robots at startup through `httpx`.
   - A `KafkaSink` built on the **classic `confluent_kafka.Producer`**, not `AIOProducer`, which adds about 100 ms to 2 s of buffering (spike). `produce()` doesn't block; a periodic `poll(0)` task serves the delivery callbacks; `flush()` on shutdown runs in an executor. Settings: `acks=all`, idempotence on, `robot_id` as the key.
-- **P1-10 worker** (`services/telemetry-worker`, no HTTP):
+- **Telemetry worker (P1-10)** (`services/telemetry-worker`, no HTTP):
   - **`AIOConsumer`** (spike: no latency overhead; `pause`, `resume` and `commit` work). Consumer group `telemetry-ingest`, with manual commit **after** the Redis writes.
   - Envelope and schema-version check, then Pydantic validation.
   - Redis update through a **Lua script**, so compare-and-set on `last_sequence` is atomic.
@@ -185,13 +185,13 @@ Done when the PR is green and merged: `pnpm verify` and the contract suites pass
     - An invalid record is logged with its error and skipped; the DLQ is Phase 2.
     - Connectivity is set to `ONLINE` on a heartbeat. STALE and OFFLINE detection is Phase 2.
     - On Windows, asyncio `add_signal_handler` is not supported. Shutdown uses `signal.signal` (SIGINT/SIGBREAK) there, and the SIGTERM test runs on Linux, in a container or CI.
-- **P1-11 live-state:**
+- **Live robot state API (P1-11):**
   - `GET /api/v1/robots/live` and `GET /api/v1/robots/{id}/live` read `live:v1:*` **read-only**, through a `LiveStateReader` port and a Redis adapter.
   - Responses are parsed against the read-model contract.
 
 Each story above is its own PR. Phase 1 is functionally done when the end-to-end smoke test (E2, E3) and all suites pass in CI, with the real output reported.
 
-### Slice 4: P1-12b delivery (CD) and docs
+### Slice 4: Docker images and delivery (P1-12b) and docs
 
 - **Dockerfiles** (multi-stage, non-root) for backend, telemetry-worker and simulator, plus a compose `app` profile.
 - **`stack-smoke` CI job:**
