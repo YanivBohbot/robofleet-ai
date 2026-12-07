@@ -1,6 +1,6 @@
-import { Module, type DynamicModule } from '@nestjs/common';
+import { Module, ValidationPipe, type DynamicModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_FILTER } from '@nestjs/core';
+import { APP_FILTER, APP_PIPE } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
 
@@ -8,6 +8,7 @@ import { buildLoggerParams } from './common/logging/logger-params';
 import { ProblemDetailsFilter } from './common/problem-details/problem-details.filter';
 import type { AppConfig } from './config/app-config';
 import { validateEnv } from './config/env.validation';
+import { AuthModule } from './modules/auth/auth.module';
 import { HealthModule } from './modules/health/health.module';
 
 export interface AppModuleOptions {
@@ -15,7 +16,11 @@ export interface AppModuleOptions {
   logDestination?: DestinationStream;
 }
 
-/** Root module: wires configuration, logging, the error format and the feature modules. */
+/**
+ * Root module: wires configuration, logging, the error format, input validation and the feature
+ * modules. AuthModule installs the global guards: every route needs a token and a declared role
+ * unless it is @Public() (see src/common/auth/auth.decorators.ts).
+ */
 @Module({})
 export class AppModule {
   static forRoot(options: AppModuleOptions = {}): DynamicModule {
@@ -35,9 +40,22 @@ export class AppModule {
           useFactory: (config: AppConfig) =>
             buildLoggerParams(config.get('LOG_LEVEL', { infer: true }), options.logDestination),
         }),
+        AuthModule,
         HealthModule,
       ],
-      providers: [{ provide: APP_FILTER, useClass: ProblemDetailsFilter }],
+      providers: [
+        { provide: APP_FILTER, useClass: ProblemDetailsFilter },
+        {
+          // Every request body and query is validated against its DTO. Unknown fields are an error
+          // (400), not silently dropped: a typo in a field name must not pass unnoticed.
+          provide: APP_PIPE,
+          useValue: new ValidationPipe({
+            whitelist: true,
+            forbidNonWhitelisted: true,
+            transform: true,
+          }),
+        },
+      ],
     };
   }
 }

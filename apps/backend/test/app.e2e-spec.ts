@@ -1,5 +1,7 @@
 // In-process HTTP tests of the real AppModule and HTTP setup (configureApp). PostgreSQL and Redis
 // are replaced by fakes, so this suite needs no Docker; test/*.int-spec.ts covers the real ones.
+import { randomBytes } from 'node:crypto';
+
 import { BadRequestException, Controller, Get } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
@@ -7,13 +9,15 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { Public } from '../src/common/auth/auth.decorators';
 import { PG_POOL } from '../src/infrastructure/postgres/postgres.module';
 import { REDIS_CLIENT } from '../src/infrastructure/redis/redis.module';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PROBLEM_JSON = /^application\/problem\+json/;
 
-/** Routes that exist only in this test, to trigger each kind of error. */
+/** Routes that exist only in this test, to trigger each kind of error. Auth is covered elsewhere. */
+@Public()
 @Controller('probe')
 class ProbeController {
   @Get('crash')
@@ -45,6 +49,7 @@ describe('backend HTTP (e2e, fake dependencies)', () => {
     process.env.REDIS_URL = 'redis://127.0.0.1:6379';
     process.env.REDIS_PASSWORD = 'test-only';
     process.env.LOG_LEVEL = 'info';
+    process.env.JWT_SECRET = randomBytes(32).toString('hex');
 
     const moduleRef = await Test.createTestingModule({
       imports: [

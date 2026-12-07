@@ -52,6 +52,7 @@ paths:
                   token_type: { type: string, const: Bearer }
                   expires_in_s: { type: integer, example: 900 }
                   role: { $ref: '#/components/schemas/Role' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
 

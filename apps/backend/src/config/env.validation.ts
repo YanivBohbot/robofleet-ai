@@ -11,12 +11,21 @@ import {
   IsUrl,
   Max,
   Min,
+  MinLength,
   validateSync,
   type ValidationError,
 } from 'class-validator';
 
 export const NODE_ENVS = ['development', 'test', 'production'] as const;
 export type NodeEnv = (typeof NODE_ENVS)[number];
+
+/**
+ * JWT_SECRET values published in this repository (.env.example, docs). Anyone can sign tokens with
+ * them, so startup refuses them unless NODE_ENV is explicitly `development`.
+ */
+export const KNOWN_EXAMPLE_JWT_SECRETS: readonly string[] = [
+  'dev-only-jwt-secret-do-not-use-elsewhere-0123456789abcdef',
+];
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -56,6 +65,11 @@ export class EnvironmentVariables {
   @IsString()
   @IsNotEmpty()
   REDIS_PASSWORD!: string;
+
+  /** HS256 signing key of the access tokens (ADR-0011). At least 32 characters. Never log it. */
+  @IsString()
+  @MinLength(32)
+  JWT_SECRET!: string;
 }
 
 /** Thrown when the environment is invalid. The message names variables and rules, never values. */
@@ -82,6 +96,13 @@ export function validateEnv(raw: Record<string, unknown>): EnvironmentVariables 
   });
   if (errors.length > 0) {
     throw new InvalidEnvironmentError(errors.map(describe));
+  }
+  // Checked on the raw input, not on `env.NODE_ENV`: the `development` default must not unlock a
+  // published secret on a deployment that forgot to set NODE_ENV (fail closed).
+  if (raw.NODE_ENV !== 'development' && KNOWN_EXAMPLE_JWT_SECRETS.includes(env.JWT_SECRET)) {
+    throw new InvalidEnvironmentError([
+      'JWT_SECRET is a published example value: set a unique random secret outside development',
+    ]);
   }
   return env;
 }

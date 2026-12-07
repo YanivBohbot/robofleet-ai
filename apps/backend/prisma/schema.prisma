@@ -1,0 +1,41 @@
+// Prisma schema of the backend (ADR-0014 §3). One PostgreSQL schema per owning module: each module is
+// the single writer of its schema. `identity` belongs to the auth module; P1-07 adds `fleet`.
+
+generator client {
+  provider            = "prisma-client"
+  // Generated at build time (`pnpm --filter @robofleet/backend db:generate`), gitignored.
+  output              = "../src/infrastructure/prisma/generated"
+  // Nest compiles to CommonJS: without this the client fails at runtime with `exports is not defined`.
+  moduleFormat        = "cjs"
+  // tsc copies import specifiers unchanged: `.ts` would end up in require() calls.
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["identity"]
+}
+
+/// Mirrors `Role` in docs/contracts/openapi.yaml.
+enum Role {
+  ADMIN
+  FLEET_OPERATOR
+  ROBOTICS_ENGINEER
+  MAINTENANCE_ENGINEER
+  OBSERVER
+
+  @@schema("identity")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  /// Always stored lowercase and trimmed (normalized by the auth module before every write and lookup).
+  email        String   @unique
+  /// argon2id PHC string, e.g. `$argon2id$v=19$m=19456,t=2,p=1$...`.
+  passwordHash String   @map("password_hash")
+  role         Role
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("users")
+  @@schema("identity")
+}

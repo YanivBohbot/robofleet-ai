@@ -16,3 +16,20 @@ allowBuilds:
   cpu-features: false
   # Pulled in by @grpc/proto-loader (terminus, dockerode): the postinstall only prints a version-scheme warning.
   protobufjs: false
+  # Prisma CLI (backend dev dep): the preinstall only checks the Node version, which the root
+  # `engines` field already pins.
+  prisma: false
+  # Downloads the Prisma schema-engine binary (used by `prisma migrate`). The CLI downloads the same
+  # binary on first use when it is missing, so the install stays script-free; a cold machine or CI
+  # runner fetches it during its first `prisma migrate deploy`.
+  '@prisma/engines': false
+
+# Forced dependency versions. Each entry needs a justification and an exit condition.
+overrides:
+  # GHSA-7589-6fvf-x4pw (high, ReDoS in effect's Schema.TemplateLiteral, fixed in effect >=3.22.1).
+  # @prisma/config 7.10.1 pins effect to exactly 3.20.0, and no stable Prisma release fixes it yet.
+  # Only the Prisma CLI loads it (to parse our own prisma.config.ts), never the backend at runtime,
+  # but the high advisory fails the CI audit and dependency-review jobs. Owner decision 2026-12-07
+  # (ADR-0014). Scoped to this exact @prisma/config version, so a Prisma upgrade drops it.
+  # Remove when a stable Prisma release pins effect >=3.22.1.
+  '@prisma/config@7.10.1>effect': 3.22.6
