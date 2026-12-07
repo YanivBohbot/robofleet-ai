@@ -1,0 +1,139 @@
+"""One simulated robot: kinematics, waypoint following, battery and thermal models (ADR-0009).
+
+Conventions (REP-103/105): SI units, pose (x_m, y_m, yaw_rad) in the `map` frame, yaw
+counter-clockwise in [-pi, pi], velocity in the body frame (base_link).
+
+These are simple, explainable models, not physics: enough to produce plausible, deterministic
+telemetry that a fleet platform can be built and tested against.
+"""
+
+import math
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+import numpy as np
+
+from .scenario import Point, RobotSpec
+
+# Motion limits and controller gains (sim-amr-v1).
+MAX_LINEAR_MPS = 1.2
+MAX_ANGULAR_RADPS = 1.5
+HEADING_GAIN = 2.5
+ARRIVAL_RADIUS_M = 0.3
+SLOWDOWN_RADIUS_M = 1.5
+
+# Battery (% per second). A full charge lasts about 40 min of driving, so a long run sees docking.
+IDLE_DRAIN_PCT_S = 0.005
+MOTION_DRAIN_PCT_S_PER_MPS = 0.03
+CHARGE_RATE_PCT_S = 0.25
+LOW_BATTERY_PCT = 20.0
+RESUME_BATTERY_PCT = 95.0
+
+# Thermal: first-order lag toward ambient + load.
+THERMAL_TIME_CONSTANT_S = 120.0
+HEAT_PER_MPS_C = 12.0
+CHARGING_HEAT_C = 6.0
+
+
+class Mode(StrEnum):
+    PATROLLING = "PATROLLING"
+    RETURNING_TO_DOCK = "RETURNING_TO_DOCK"
+    CHARGING = "CHARGING"
+
+
+def wrap_angle(angle_rad: float) -> float:
+    """Wrap to [-pi, pi]."""
+    return math.atan2(math.sin(angle_rad), math.cos(angle_rad))
+
+
+@dataclass
+class RobotState:
+    x_m: float
+    y_m: float
+    yaw_rad: float
+    linear_mps: float = 0.0
+    angular_radps: float = 0.0
+    acceleration_mps2: float = 0.0
+    battery_pct: float = 100.0
+    temperature_c: float = 22.0
+    mode: Mode = Mode.PATROLLING
+    route_index: int = 0
+
+
+@dataclass
+class Robot:
+    spec: RobotSpec
+    waypoints: dict[str, Point]
+    dock: Point
+    bounds: tuple[float, float]
+    ambient_c: float
+    rng: np.random.Generator
+    state: RobotState = field(init=False)
+
+    def __post_init__(self) -> None:
+        start = self.spec.start
+        self.state = RobotState(
+            x_m=start.x_m, y_m=start.y_m, yaw_rad=start.yaw_rad, temperature_c=self.ambient_c
+        )
+
+    @property
+    def robot_id(self) -> str:
+        return self.spec.robot_id
+
+    @property
+    def target(self) -> Point:
+        if self.state.mode is Mode.PATROLLING:
+            return self.waypoints[self.spec.route[self.state.route_index]]
+        return self.dock
+
+    def step(self, dt_s: float) -> None:
+        """Advance the robot by one fixed step."""
+        s = self.state
+        self._update_mode()
+        linear, angular = (0.0, 0.0) if s.mode is Mode.CHARGING else self._follow(self.target)
+        s.acceleration_mps2 = (linear - s.linear_mps) / dt_s
+        s.linear_mps, s.angular_radps = linear, angular
+
+        # Unicycle kinematics, explicit Euler.
+        s.x_m = min(max(s.x_m + linear * math.cos(s.yaw_rad) * dt_s, 0.0), self.bounds[0])
+        s.y_m = min(max(s.y_m + linear * math.sin(s.yaw_rad) * dt_s, 0.0), self.bounds[1])
+        s.yaw_rad = wrap_angle(s.yaw_rad + angular * dt_s)
+
+        # Battery.
+        if s.mode is Mode.CHARGING:
+            s.battery_pct = min(100.0, s.battery_pct + CHARGE_RATE_PCT_S * dt_s)
+        else:
+            drain = IDLE_DRAIN_PCT_S + MOTION_DRAIN_PCT_S_PER_MPS * abs(linear)
+            s.battery_pct = max(0.0, s.battery_pct - drain * dt_s)
+
+        # Thermal: dT/dt = (T_target - T) / tau.
+        load = HEAT_PER_MPS_C * abs(linear) + (CHARGING_HEAT_C if s.mode is Mode.CHARGING else 0.0)
+        target_c = self.ambient_c + load
+        s.temperature_c += (target_c - s.temperature_c) * dt_s / THERMAL_TIME_CONSTANT_S
+
+    def _update_mode(self) -> None:
+        s = self.state
+        if s.mode is Mode.PATROLLING:
+            if s.battery_pct <= LOW_BATTERY_PCT:
+                s.mode = Mode.RETURNING_TO_DOCK
+            elif self._distance_to(self.target) <= ARRIVAL_RADIUS_M:
+                s.route_index = (s.route_index + 1) % len(self.spec.route)
+        elif s.mode is Mode.RETURNING_TO_DOCK:
+            if self._distance_to(self.dock) <= ARRIVAL_RADIUS_M:
+                s.mode = Mode.CHARGING
+        elif s.battery_pct >= RESUME_BATTERY_PCT:
+            s.mode = Mode.PATROLLING
+
+    def _distance_to(self, point: Point) -> float:
+        return math.hypot(point[0] - self.state.x_m, point[1] - self.state.y_m)
+
+    def _follow(self, point: Point) -> tuple[float, float]:
+        """Proportional heading controller: turn toward the target, slow down when misaligned."""
+        s = self.state
+        bearing = math.atan2(point[1] - s.y_m, point[0] - s.x_m)
+        error = wrap_angle(bearing - s.yaw_rad)
+        angular = max(-MAX_ANGULAR_RADPS, min(MAX_ANGULAR_RADPS, HEADING_GAIN * error))
+        distance = self._distance_to(point)
+        speed = MAX_LINEAR_MPS * min(1.0, distance / SLOWDOWN_RADIUS_M)
+        linear = speed * max(0.0, math.cos(error))
+        return linear, angular

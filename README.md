@@ -28,9 +28,9 @@ Read [docs/architecture/system-design.md](docs/architecture/system-design.md) fi
 | Path | Content | Status |
 |---|---|---|
 | [docs/](docs/README.md) | Product, architecture, ADRs, contracts, roadmap, testing | Phase 0, done |
-| [packages/event-contracts/](packages/event-contracts/README.md) | JSON Schemas + golden fixtures shared by TS and Python | Phase 0, done |
+| [packages/event-contracts/](packages/event-contracts/README.md) | JSON Schemas, golden fixtures, generated TS types and Pydantic models | **Implemented** (Phase 1) |
 | `apps/backend/` | NestJS modular monolith | Phase 1 |
-| `robotics/python-simulator/` | Multi-robot simulator (sim clock, seeded scenarios) | Phase 1 |
+| [robotics/python-simulator/](robotics/python-simulator/README.md) | Multi-robot simulator (sim clock, seeded scenarios, deterministic events) | Core **implemented** (P1-08); Kafka output in P1-09 |
 | `services/telemetry-worker/` | Python Kafka consumer | Phase 1 |
 | [infrastructure/compose/](infrastructure/compose/compose.yaml) | Docker Compose: Kafka KRaft, PostgreSQL, Redis (MongoDB in Phase 2) | **Implemented** (Phase 1) |
 | `apps/frontend/` | React + Vite dashboard | Phase 3 |
