@@ -2,9 +2,10 @@
 // are replaced by fakes, so this suite needs no Docker; test/*.int-spec.ts covers the real ones.
 import { randomBytes } from 'node:crypto';
 
-import { BadRequestException, Controller, Get } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { IsString } from 'class-validator';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
@@ -15,6 +16,11 @@ import { REDIS_CLIENT } from '../src/infrastructure/redis/redis.module';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PROBLEM_JSON = /^application\/problem\+json/;
+
+class ProbeDto {
+  @IsString()
+  name!: string;
+}
 
 /** Routes that exist only in this test, to trigger each kind of error. Auth is covered elsewhere. */
 @Public()
@@ -33,6 +39,11 @@ class ProbeController {
   @Get('ok')
   ok(): { ok: true } {
     return { ok: true };
+  }
+
+  @Post('validated')
+  validated(@Body() body: ProbeDto): { ok: string } {
+    return { ok: body.name };
   }
 }
 
@@ -191,7 +202,7 @@ describe('backend HTTP (e2e, fake dependencies)', () => {
       expect(body.correlation_id).toBe(res.headers['x-correlation-id']);
     });
 
-    it('lists validation messages in `errors` on a 400', async () => {
+    it('lists plain 400 messages in `errors` as { message } items (openapi Problem.errors)', async () => {
       const res = await request(app.getHttpServer())
         .get('/api/v1/probe/invalid')
         .expect(400)
@@ -200,8 +211,27 @@ describe('backend HTTP (e2e, fake dependencies)', () => {
       expect(res.body).toMatchObject({
         status: 400,
         title: 'Bad Request',
-        errors: ['serial must be a string', 'model should not be empty'],
+        detail: 'The request is invalid.',
+        errors: [{ message: 'serial must be a string' }, { message: 'model should not be empty' }],
       });
+    });
+
+    it('lists DTO validation failures in `errors` as { field, message } items', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/probe/validated')
+        .send({ name: 42, extra: true })
+        .expect(400)
+        .expect('Content-Type', PROBLEM_JSON);
+
+      expect(res.body).toMatchObject({ status: 400, detail: 'The request is invalid.' });
+      const errors = (res.body as { errors: unknown[] }).errors;
+      expect(errors).toEqual(
+        expect.arrayContaining([
+          { field: 'name', message: 'name must be a string' },
+          { field: 'extra', message: 'This field is not allowed.' },
+        ]),
+      );
+      expect(errors).toHaveLength(2);
     });
 
     it('hides internals on a 500 and logs the error with the same correlation id', async () => {

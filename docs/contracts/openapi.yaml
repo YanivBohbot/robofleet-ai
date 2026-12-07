@@ -63,13 +63,13 @@ paths:
       summary: List registered robots.
       description: Any authenticated role.
       parameters:
-        - { name: site_id, in: query, schema: { type: string } }
-        - { name: model, in: query, schema: { type: string } }
+        - { name: site_id, in: query, schema: { $ref: '#/components/schemas/SiteId' } }
+        - { name: model, in: query, schema: { $ref: '#/components/schemas/RobotModel' } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
-        - { name: cursor, in: query, schema: { type: string }, description: Opaque pagination cursor. }
+        - { name: cursor, in: query, schema: { type: string }, description: 'Opaque pagination cursor: the `next_cursor` of the previous page.' }
       responses:
         '200':
-          description: Page of robots.
+          description: Page of robots, ordered by robot_id. `next_cursor` is null on the last page.
           content:
             application/json:
               schema:
@@ -78,15 +78,18 @@ paths:
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/Robot' } }
                   next_cursor: { type: [string, 'null'] }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
     post:
       tags: [fleet]
       operationId: registerRobot
-      summary: Register a robot (idempotent by serial_number).
+      summary: Register a robot (idempotent by robot_id, derived from serial_number).
       description: |
-        Roles: ADMIN, or the simulator service token.
-        Re-registering the same serial_number with identical attributes returns 200 with the existing robot;
-        with different attributes returns 409.
+        Roles: ADMIN. The simulator (P1-09) will log in as an ADMIN service account (ADR-0011).
+        `robot_id` = `rbt-` + lowercase `serial_number` (data-architecture.md, ROBOT).
+        Re-registering with identical attributes returns 200 with the existing robot (same robot_id and
+        registered_at). Any difference returns 409, including a serial that differs only by case.
+        Capabilities are compared as a set; an omitted version matches only a stored null.
       requestBody:
         required: true
         content:
@@ -96,7 +99,7 @@ paths:
         '201':
           description: Created.
           headers:
-            Location: { schema: { type: string } }
+            Location: { schema: { type: string, example: /api/v1/robots/rbt-sim-amr-0003 } }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Robot' }
@@ -136,12 +139,14 @@ paths:
     get:
       tags: [fleet]
       operationId: getRobot
+      description: Any authenticated role. A robot_id that does not match the pattern is a 400.
       responses:
         '200':
           description: Robot.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Robot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -234,20 +239,39 @@ components:
       additionalProperties: false
       required: [serial_number, model, site_id, capabilities]
       properties:
-        serial_number: { type: string, minLength: 1, maxLength: 64 }
-        model: { type: string, minLength: 1, maxLength: 64 }
-        site_id: { type: string, minLength: 1, maxLength: 64 }
+        serial_number:
+          type: string
+          pattern: '^[A-Za-z0-9-]{1,40}$'
+          description: robot_id is derived from it (`rbt-` + lowercase), so it is limited to what a robot_id may hold.
+        model: { $ref: '#/components/schemas/RobotModel' }
+        site_id: { $ref: '#/components/schemas/SiteId' }
         capabilities:
           type: array
           uniqueItems: true
+          maxItems: 6
           items: { $ref: '#/components/schemas/Capability' }
-        firmware_version: { type: string, maxLength: 32 }
-        software_version: { type: string, maxLength: 32 }
+        firmware_version: { $ref: '#/components/schemas/Version' }
+        software_version: { $ref: '#/components/schemas/Version' }
+    RobotModel:
+      type: string
+      description: ASCII only (no spaces, control characters or NUL).
+      pattern: '^[A-Za-z0-9._:-]{1,64}$'
+      example: sim-amr-v1
+    SiteId:
+      type: string
+      description: ASCII only (no spaces, control characters or NUL).
+      pattern: '^[A-Za-z0-9._:-]{1,64}$'
+      example: warehouse-1
+    Version:
+      type: string
+      description: Semver-like; omit the field when unknown (an empty string is invalid).
+      pattern: '^[A-Za-z0-9.+_-]{1,32}$'
+      example: '1.2.0'
     Robot:
       type: object
       required: [robot_id, serial_number, model, site_id, capabilities, lifecycle_state, registered_at]
       properties:
-        robot_id: { type: string, example: rbt-wh1-003 }
+        robot_id: { type: string, example: rbt-sim-amr-0003 }
         serial_number: { type: string, example: SIM-AMR-0003 }
         model: { type: string, example: sim-amr-v1 }
         site_id: { type: string, example: warehouse-1 }
@@ -292,6 +316,7 @@ components:
         correlation_id: { type: string, format: uuid }
         errors:
           type: array
+          description: Field-level problems (400 validation, 409 differing attributes). `field` is a dotted path.
           items:
             type: object
             properties:

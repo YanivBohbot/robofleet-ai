@@ -1,5 +1,5 @@
 // Prisma schema of the backend (ADR-0014 §3). One PostgreSQL schema per owning module: each module is
-// the single writer of its schema. `identity` belongs to the auth module; P1-07 adds `fleet`.
+// the single writer of its schema: `identity` belongs to the auth module, `fleet` to the fleet module.
 
 generator client {
   provider            = "prisma-client"
@@ -13,7 +13,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  schemas  = ["identity"]
+  schemas  = ["identity", "fleet"]
 }
 
 /// Mirrors `Role` in docs/contracts/openapi.yaml.
@@ -38,4 +38,44 @@ model User {
 
   @@map("users")
   @@schema("identity")
+}
+
+/// Mirrors `Capability` in docs/contracts/openapi.yaml. Adding a value is a contract change first.
+enum Capability {
+  navigate
+  transport
+  inspect
+  monitor
+  charge_autonomously
+  manipulate
+
+  @@schema("fleet")
+}
+
+/// Mirrors `Robot.lifecycle_state` in docs/contracts/openapi.yaml. Phase 1 only writes ACTIVE.
+enum LifecycleState {
+  ACTIVE
+  MAINTENANCE
+  DECOMMISSIONED
+
+  @@schema("fleet")
+}
+
+/// The robot registry (data-architecture.md §2). Written only by the fleet module.
+model Robot {
+  /// `rbt-` + lowercase serial_number (derived, see the fleet domain). Matches ^rbt-[a-z0-9-]{1,40}$.
+  robotId         String         @id @map("robot_id")
+  /// Exactly as registered (case kept). Two serials that differ only by case derive the same robot_id.
+  serialNumber    String         @unique @map("serial_number")
+  model           String
+  /// Plain text in Phase 1: no sites table and no foreign key yet.
+  siteId          String         @map("site_id")
+  capabilities    Capability[]
+  firmwareVersion String?        @map("firmware_version")
+  softwareVersion String?        @map("software_version")
+  lifecycleState  LifecycleState @map("lifecycle_state")
+  registeredAt    DateTime       @map("registered_at") @db.Timestamptz(3)
+
+  @@map("robots")
+  @@schema("fleet")
 }

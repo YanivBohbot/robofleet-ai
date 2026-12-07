@@ -71,6 +71,15 @@ export default defineConfig(
       ...boundaries.configs.recommended.rules,
       // Every file under src/ must belong to a known layer.
       'boundaries/no-unknown-files': 'error',
+      // SQL built from strings is an injection risk, and raw SQL also bypasses the per-module model
+      // rule below. Use the typed client, or the tagged-template $queryRaw / $executeRaw.
+      'no-restricted-properties': [
+        'error',
+        ...['$queryRawUnsafe', '$executeRawUnsafe'].map((property) => ({
+          property,
+          message: `${property} is forbidden: use the typed Prisma client or the tagged-template $queryRaw / $executeRaw.`,
+        })),
+      ],
       'boundaries/dependencies': [
         'error',
         {
@@ -114,6 +123,30 @@ export default defineConfig(
       ],
     },
   },
+  // Single writer per PostgreSQL schema (ADR-0007): the Prisma Client is shared, but a module uses
+  // only the models of its own schema. auth owns `identity` (User), fleet owns `fleet` (Robot).
+  // Catches `prisma.<model>` and `this.prisma.<model>`; the fleet repository's narrowed client type
+  // (FleetPrisma) is the second line. Per-schema database users come in Phase 5.
+  ...[
+    { module: 'auth', foreign: ['robot'] },
+    { module: 'fleet', foreign: ['user'] },
+  ].map(({ module, foreign }) => {
+    const names = foreign.map((name) => `^${name}$`).join('|');
+    const message = `The ${module} module may not use another module's Prisma models (single writer per schema, ADR-0007).`;
+    return {
+      files: [`${BACKEND_SRC}/modules/${module}/**/*.ts`],
+      rules: {
+        'no-restricted-syntax': [
+          'error',
+          { selector: `MemberExpression[object.name='prisma'][property.name=/${names}/]`, message },
+          {
+            selector: `MemberExpression[object.property.name='prisma'][property.name=/${names}/]`,
+            message,
+          },
+        ],
+      },
+    };
+  }),
   // Must stay last: turns off stylistic rules that Prettier owns.
   prettier,
 );

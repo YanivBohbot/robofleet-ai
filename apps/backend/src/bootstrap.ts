@@ -2,8 +2,7 @@ import { RequestMethod } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 
-/** Prefix of every business endpoint (docs/contracts/openapi.yaml). Health stays at the root. */
-export const API_PREFIX = 'api/v1';
+import { API_PREFIX } from './common/http/api-prefix';
 
 /**
  * HTTP settings shared by `main.ts` and the e2e tests, so the tests exercise the real setup.

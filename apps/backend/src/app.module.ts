@@ -6,9 +6,11 @@ import type { DestinationStream } from 'pino';
 
 import { buildLoggerParams } from './common/logging/logger-params';
 import { ProblemDetailsFilter } from './common/problem-details/problem-details.filter';
+import { validationExceptionFactory } from './common/validation/validation-errors';
 import type { AppConfig } from './config/app-config';
 import { validateEnv } from './config/env.validation';
 import { AuthModule } from './modules/auth/auth.module';
+import { FleetModule } from './modules/fleet/fleet.module';
 import { HealthModule } from './modules/health/health.module';
 
 export interface AppModuleOptions {
@@ -41,18 +43,22 @@ export class AppModule {
             buildLoggerParams(config.get('LOG_LEVEL', { infer: true }), options.logDestination),
         }),
         AuthModule,
+        FleetModule,
         HealthModule,
       ],
       providers: [
         { provide: APP_FILTER, useClass: ProblemDetailsFilter },
         {
           // Every request body and query is validated against its DTO. Unknown fields are an error
-          // (400), not silently dropped: a typo in a field name must not pass unnoticed.
+          // (400), not silently dropped: a typo in a field name must not pass unnoticed. Failures are
+          // reported as `errors: [{ field, message }]` (openapi Problem.errors). No implicit type
+          // conversion: a numeric query parameter needs `@Type(() => Number)` on its DTO property.
           provide: APP_PIPE,
           useValue: new ValidationPipe({
             whitelist: true,
             forbidNonWhitelisted: true,
             transform: true,
+            exceptionFactory: validationExceptionFactory,
           }),
         },
       ],
