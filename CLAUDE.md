@@ -91,4 +91,15 @@ Objective → inspect the code → propose an approach → list affected files �
 
 ## Project subagents
 
-`.claude/agents/`: `software-architect`, `distributed-systems-engineer`, `security-reviewer`, `qa-test-engineer`. More are added when their phase starts.
+`.claude/agents/`, in two groups:
+- **Review and design:** `software-architect`, `distributed-systems-engineer`, `security-reviewer`, `qa-test-engineer`.
+- **Implementation:** `nestjs-backend`, `python-backend`, `agentic-ai` (LangChain/LangGraph, Phase 7), `frontend` (Phase 3), `devops`, `robotics-integration` (Phases 4 and 6).
+
+**Delegation (owner decision, 2026-12-07):** implementation work goes to the specialist agent of its area. Each agent preloads its skills through the `skills:` frontmatter field. These skills are user-level or plugin skills; one that is missing on a machine is skipped with a warning. The main session:
+- writes the brief;
+- reviews the diff;
+- re-runs `pnpm verify` and the integration tests itself;
+- asks the `security-reviewer` before auth, control-plane or AI-tool work is declared done;
+- reports to the owner.
+
+Agents never commit, push or merge.
