@@ -125,10 +125,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: shellcheck
-        run: shellcheck infrastructure/compose/*.sh
+      # First, so the always()/failure() steps below can run compose even if shellcheck fails.
       - name: Use the example configuration (dev-only values, no secrets)
         run: cp .env.example .env
+      - name: shellcheck
+        run: shellcheck infrastructure/compose/*.sh
       - name: Validate compose file
         run: $COMPOSE config --quiet
       - name: Start infrastructure and wait for health + topic creation

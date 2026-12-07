@@ -52,6 +52,8 @@ else
 fi
 
 # --- Postgres --------------------------------------------------------------------
+# The variables are meant to expand inside the container, not on the host.
+# shellcheck disable=SC2016
 pg="$("${COMPOSE[@]}" exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"' 2>&1 || true)"
 if grep -qx 1 <<<"$pg"; then
   pass "postgres: accepts queries as the application user"
