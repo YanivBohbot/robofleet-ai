@@ -271,6 +271,8 @@ Exact versions are pinned in the lockfiles at install. Peer ranges were checked:
 
 **Images:** `apache/kafka:4.3.2`, `postgres:18` (exact patch pinned at implementation), `redis:8.6-alpine`. MongoDB is not used until Phase 2.
 
+> **Update 2026-12-07:** P1-03 pinned `postgres:18.7-alpine`. Dependabot then moved Kafka to `4.4.0` (PR #3) and Redis to `8.12.0-alpine` (PR #4); both passed the compose smoke test. Dependabot ignores major upgrades of Postgres and Kafka.
+
 **Spike only** (installed in the scratchpad, never in the repo): `@confluentinc/kafka-javascript` 1.11.1. The backend gets a Kafka client only in Phase 2, when it first consumes.
 
 **Deliberately not added:** a Python UUID library (UUIDv7 is built deterministically, as described in Slice 3), Passport, KafkaJS (unmaintained since 2023), `@testcontainers/kafka` (the Kafka adapters are Python-only in Phase 1).
