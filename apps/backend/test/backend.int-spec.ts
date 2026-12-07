@@ -1,17 +1,33 @@
 // Black-box integration test: the BUILT backend (dist/main.js, as `pnpm start` runs it) against real
 // PostgreSQL and Redis containers, same images as infrastructure/compose. Needs Docker.
-// `pnpm --filter @robofleet/backend test:int` builds first.
+// `pnpm --filter @robofleet/backend test:int` builds first. Before the backend starts, the suite
+// applies the committed migrations (`prisma migrate deploy`) and runs the seed, as an operator would.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
+import { Client } from 'pg';
 
-const MAIN = join(__dirname, '..', 'dist', 'main.js');
+const APP_ROOT = join(__dirname, '..');
+const MAIN = join(APP_ROOT, 'dist', 'main.js');
+const SEED = join(APP_ROOT, 'dist', 'seed.js');
+// The CLI's entry point, run with this Node: no npx/pnpm shim (a .cmd on Windows needs a shell).
+const PRISMA_CLI = join(dirname(require.resolve('prisma/package.json')), 'build', 'index.js');
 const REDIS_PASSWORD = 'int-test-redis-pw';
+// Random per run: NODE_ENV=test refuses published example secrets.
+const JWT_SECRET = randomBytes(32).toString('hex');
+const SEED_PASSWORDS = {
+  SEED_ADMIN_PASSWORD: 'int-admin-password',
+  SEED_FLEET_OPERATOR_PASSWORD: 'int-operator-password',
+  SEED_ROBOTICS_ENGINEER_PASSWORD: 'int-robotics-password',
+  SEED_MAINTENANCE_ENGINEER_PASSWORD: 'int-maintenance-password',
+  SEED_OBSERVER_PASSWORD: 'int-observer-password',
+};
 
 type LogLine = Record<string, unknown>;
 
@@ -44,6 +60,59 @@ async function freePort(): Promise<number> {
 function baseEnv(): NodeJS.ProcessEnv {
   const keep = ['PATH', 'Path', 'SystemRoot', 'TEMP', 'TMP', 'HOME', 'USERPROFILE'];
   return Object.fromEntries(keep.filter((k) => k in process.env).map((k) => [k, process.env[k]]));
+}
+
+interface Finished {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+/** Runs a Node script to completion from the app root (where prisma.config.ts lives). */
+async function runNode(args: string[], env: NodeJS.ProcessEnv): Promise<Finished> {
+  const child = spawn(process.execPath, args, {
+    cwd: APP_ROOT,
+    env: { ...baseEnv(), ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  const [code] = (await once(child, 'exit')) as [number | null];
+  return { code, stdout, stderr };
+}
+
+async function runOk(args: string[], env: NodeJS.ProcessEnv): Promise<Finished> {
+  const result = await runNode(args, env);
+  if (result.code !== 0) {
+    throw new Error(`${args.join(' ')} exited with ${String(result.code)}: ${result.stderr}`);
+  }
+  return result;
+}
+
+/**
+ * Waits until PostgreSQL answers `SELECT 1` from the host. The container reports ready before the
+ * published port always accepts connections (seen once on Docker Desktop for Windows: P1001 from
+ * `prisma migrate deploy`, which does not retry).
+ */
+async function waitForPostgres(connectionString: string): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const client = new Client({ connectionString, connectionTimeoutMillis: 2_000 });
+    try {
+      await client.connect();
+      await client.query('SELECT 1');
+      return;
+    } catch (error) {
+      if (Date.now() > deadline) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  }
 }
 
 async function startBackend(env: NodeJS.ProcessEnv): Promise<RunningBackend> {
@@ -112,16 +181,27 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
   let postgres: StartedPostgreSqlContainer;
   let redis: StartedRedisContainer;
   let backend: RunningBackend;
+  let databaseUrl: string;
+  let seedOutput: string;
 
   beforeAll(async () => {
     [postgres, redis] = await Promise.all([
       new PostgreSqlContainer('postgres:18.7-alpine').start(),
       new RedisContainer('redis:8.12.0-alpine').withPassword(REDIS_PASSWORD).start(),
     ]);
+    databaseUrl = `postgresql://${postgres.getUsername()}:${postgres.getPassword()}@${ipv4(postgres.getHost())}:${String(postgres.getPort())}/${postgres.getDatabase()}`;
+
+    await waitForPostgres(databaseUrl);
+    await runOk([PRISMA_CLI, 'migrate', 'deploy'], { DATABASE_URL: databaseUrl });
+    // Twice: the seed must be idempotent.
+    await runOk([SEED], { DATABASE_URL: databaseUrl, ...SEED_PASSWORDS });
+    seedOutput = (await runOk([SEED], { DATABASE_URL: databaseUrl, ...SEED_PASSWORDS })).stdout;
+
     backend = await startBackend({
-      DATABASE_URL: `postgresql://${postgres.getUsername()}:${postgres.getPassword()}@${ipv4(postgres.getHost())}:${String(postgres.getPort())}/${postgres.getDatabase()}`,
+      DATABASE_URL: databaseUrl,
       REDIS_URL: `redis://${ipv4(redis.getHost())}:${String(redis.getPort())}`,
       REDIS_PASSWORD,
+      JWT_SECRET,
     });
   });
 
@@ -131,12 +211,140 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
   });
 
   it('is ready when PostgreSQL and Redis answer', async () => {
-    const res = await fetch(`${backend.baseUrl}/health/ready`);
+    // The Redis client connects in the background after "Listening on" (RedisModule), so readiness
+    // may honestly answer 503 for a moment right after boot. Poll like an orchestrator would.
+    const deadline = Date.now() + 10_000;
+    let res = await fetch(`${backend.baseUrl}/health/ready`);
+    while (res.status !== 200 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      res = await fetch(`${backend.baseUrl}/health/ready`);
+    }
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
+    const body: unknown = await res.json();
+    expect({ status: res.status, body }).toMatchObject({ status: 200 });
+    expect(body).toMatchObject({
       status: 'ok',
       details: { postgres: { status: 'up' }, redis: { status: 'up' } },
+    });
+  });
+
+  describe('identity schema and seed', () => {
+    it('matches prisma/schema.prisma after the committed migrations (no drift)', async () => {
+      const diff = await runNode(
+        [
+          PRISMA_CLI,
+          'migrate',
+          'diff',
+          '--from-config-datasource',
+          '--to-schema',
+          'prisma/schema.prisma',
+          '--exit-code',
+        ],
+        { DATABASE_URL: databaseUrl },
+      );
+
+      // --exit-code: 0 = no difference, 2 = the database and the schema differ (summary on stdout).
+      expect({ code: diff.code, diff: diff.stdout.trim() }).toEqual({
+        code: 0,
+        diff: 'No difference detected.',
+      });
+    });
+
+    it('seeded exactly one user per role, idempotently, with argon2id hashes', async () => {
+      const client = new Client({ connectionString: databaseUrl });
+      await client.connect();
+      try {
+        const { rows } = await client.query<{ email: string; role: string; password_hash: string }>(
+          'SELECT email, role, password_hash FROM identity.users ORDER BY role',
+        );
+        expect(rows.map((r) => [r.email, r.role])).toEqual([
+          ['admin@robofleet.local', 'ADMIN'],
+          ['fleet-operator@robofleet.local', 'FLEET_OPERATOR'],
+          ['robotics-engineer@robofleet.local', 'ROBOTICS_ENGINEER'],
+          ['maintenance-engineer@robofleet.local', 'MAINTENANCE_ENGINEER'],
+          ['observer@robofleet.local', 'OBSERVER'],
+        ]);
+        for (const row of rows) {
+          expect(row.password_hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+        }
+      } finally {
+        await client.end();
+      }
+      // The seed reports users and roles, never a password.
+      expect(seedOutput).toContain('Seeded 5 users');
+      for (const password of Object.values(SEED_PASSWORDS)) {
+        expect(seedOutput).not.toContain(password);
+      }
+    });
+
+    it('the seed refuses to run without every password, naming the variables only', async () => {
+      const result = await runNode([SEED], {
+        DATABASE_URL: databaseUrl,
+        ...SEED_PASSWORDS,
+        SEED_OBSERVER_PASSWORD: undefined,
+        SEED_ADMIN_PASSWORD: 'too-short',
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('SEED_OBSERVER_PASSWORD is missing');
+      expect(result.stderr).toContain('SEED_ADMIN_PASSWORD must be at least 12 characters');
+      expect(result.stderr).not.toContain('too-short');
+    });
+  });
+
+  describe('login against the seeded users', () => {
+    const post = (path: string, body: unknown) =>
+      fetch(`${backend.baseUrl}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('returns an HS256 JWT signed with JWT_SECRET for a seeded user', async () => {
+      const res = await post('/api/v1/auth/login', {
+        email: 'Fleet-Operator@robofleet.local',
+        password: SEED_PASSWORDS.SEED_FLEET_OPERATOR_PASSWORD,
+      });
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        token_type: 'Bearer',
+        expires_in_s: 900,
+        role: 'FLEET_OPERATOR',
+      });
+
+      // The built app has no protected business route before P1-07 (the in-process e2e suite proves
+      // that a login token opens one). Here, check the token itself against this run's secret.
+      const [header = '', payload = '', signature = ''] = String(body.access_token).split('.');
+      const expected = createHmac('sha256', JWT_SECRET)
+        .update(`${header}.${payload}`)
+        .digest('base64url');
+      expect(signature).toBe(expected);
+      expect(JSON.parse(Buffer.from(header, 'base64url').toString())).toMatchObject({
+        alg: 'HS256',
+      });
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString()) as Record<
+        string,
+        unknown
+      >;
+      expect(claims).toMatchObject({
+        role: 'FLEET_OPERATOR',
+        iss: 'robofleet-backend',
+        aud: 'robofleet-api',
+      });
+      expect(claims.sub).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    });
+
+    it('answers a wrong password with 401 problem details', async () => {
+      const res = await post('/api/v1/auth/login', {
+        email: 'observer@robofleet.local',
+        password: 'not-the-password',
+      });
+
+      expect(res.status).toBe(401);
+      expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
     });
   });
 
@@ -193,7 +401,12 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
 describe('backend startup without required configuration', () => {
   it('exits with code 1 and one JSON line that names the variable but no secret', async () => {
     const child = spawn(process.execPath, [MAIN], {
-      env: { ...baseEnv(), REDIS_URL: 'redis://127.0.0.1:6379', REDIS_PASSWORD: 'never-printed' },
+      env: {
+        ...baseEnv(),
+        REDIS_URL: 'redis://127.0.0.1:6379',
+        REDIS_PASSWORD: 'never-printed',
+        JWT_SECRET: 'short-and-never-printed',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -210,6 +423,7 @@ describe('backend startup without required configuration', () => {
     const line = JSON.parse(lines[0] ?? '') as LogLine;
     expect(line).toMatchObject({ level: 'fatal', msg: 'Startup failed' });
     expect(line.error).toContain('DATABASE_URL');
+    expect(line.error).toContain('JWT_SECRET');
     expect(stderr).not.toContain('never-printed');
   });
 });

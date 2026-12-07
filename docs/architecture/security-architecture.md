@@ -1,6 +1,6 @@
 # Security Architecture
 
-> **Status:** Proposed (Phase 0). The baseline arrives in Phase 1 and the control-plane security in Phase 4. Last updated 2026-12-06. Decision record: [ADR-0011](adr/0011-security-model.md).
+> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control-plane security arrives in Phase 4. Last updated 2026-12-07. Decision record: [ADR-0011](adr/0011-security-model.md).
 > **Disclaimer:** RoboFleet AI is a simulation and learning project. Its safety mechanisms are **simulated** and are not certified functional safety (ISO 13849 / IEC 61508 / ISO 10218).
 
 ## 1. Threat model (STRIDE, summary)
@@ -13,7 +13,7 @@
 | Kafka | Unauthorized produce/consume | MVP: internal network only. Target: SASL_SSL with an ACL per service principal | 1 / 8 |
 | Databases | Lateral movement | One DB user per service with schema-scoped grants; no shared credentials | 5 |
 | AI assistant | Prompt injection, data exfiltration, excessive agency | Read-only tools, proposals only, retrieved text treated as untrusted, per-role retrieval filters, tool allow-lists | 7 |
-| Secrets | Leakage | `.env` gitignored; `.env.example` only; startup refuses default secrets outside development; AWS Secrets Manager later | 1 / 8 |
+| Secrets | Leakage | `.env` gitignored; `.env.example` only. Phase 1 (implemented): the backend refuses the published example `JWT_SECRET`, and the seed refuses the published example seed passwords, unless `NODE_ENV=development`. Other example values (PostgreSQL, Redis passwords) are not checked. AWS Secrets Manager later | 1 / 8 |
 | Audit trail | Repudiation | Append-only audit tables; optional hash chaining | 4 |
 
 ## 2. Identity and roles
@@ -26,10 +26,27 @@
 | `MAINTENANCE_ENGINEER` | View health and history, set robots to MAINTENANCE |
 | `OBSERVER` | Read-only dashboards |
 
-**Phase 1:**
-- `POST /auth/login` issues an access JWT (HS256, 15 min, secret from env). Seeded dev users, one per role.
-- A `RolesGuard` checks roles on every route.
-- WebSocket connections authenticate in the handshake.
+**Phase 1** (user login and roles (P1-06): **Implemented** where marked, each item proven by the backend tests):
+- **Implemented:** `POST /api/v1/auth/login` issues an access JWT: HS256, 15 min, secret `JWT_SECRET` from env (at least 32 characters). Claims `sub` (user id), `role`, `iss = robofleet-backend`, `aud = robofleet-api`. Verification pins the algorithm (HS256), the issuer and the audience, so `alg: none`, another algorithm, another audience or an expired token gets 401.
+- **Implemented:** passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane: the OWASP profile). The password length is checked (8 to 256 characters) before any hashing. An unknown email and a wrong password get the same 401, and an unknown email still runs one verification against a dummy hash, so timing does not reveal which emails exist.
+- **Implemented:** the login route is limited to 5 requests per 60 s per client IP (`@nestjs/throttler`, in-memory); the 6th gets 429 problem details with `Retry-After`.
+- **Implemented:** seeded dev users, one per role (`<role>@robofleet.local`), passwords from `SEED_<ROLE>_PASSWORD`. The seed refuses to run if one is missing or shorter than 12 characters. The code has no default password, but `.env.example` publishes dev-only values; the seed refuses them unless `NODE_ENV` is explicitly `development`, because the emails are public and a re-run overwrites existing hashes.
+- **Implemented:** startup refuses a published example `JWT_SECRET` (the `.env.example` value) unless `NODE_ENV` is explicitly `development`. An unset `NODE_ENV` does not count as development here.
+- **Implemented:** two global guards, in this order:
+  1. `JwtAuthGuard` requires a valid Bearer token, else 401 with `WWW-Authenticate: Bearer`.
+  2. `RolesGuard` checks the route's `@Roles(...)`, else 403.
+
+  Only `@Public()` routes skip both: `/health/*` and login.
+- **Fail-closed rule (implemented):** every non-public route must declare `@Roles(...)`. A route without it is denied to **every** role, `ADMIN` included (403, and a warning in the logs). A forgotten decorator therefore closes a route instead of opening it. `@Roles(...ALL_ROLES)` is the explicit way to say "any authenticated role". `@Roles()` with an empty list denies everyone.
+- **Not yet:** WebSocket connections authenticate in the handshake (Phase 3).
+- **Not yet:** the simulator's admin-scoped service account (P1-09).
+
+**Known Phase 1 limitations** (accepted for a localhost-only MVP; revisit before any non-local exposure):
+- **Login throttle is per client IP only.** Behind a reverse proxy every client shares the proxy's IP, so one attacker can lock everyone out, and distributed guessing is not limited. Before any non-local exposure: set Express `trust proxy` to the exact hop count and add a per-account limit stored in Redis.
+- **argon2 cost is bounded per IP, not globally.** Each login verification holds 19 MiB for about 20 to 50 ms; many IPs together can still exhaust memory and CPU. A global concurrency cap on hashing would bound it.
+- **No token revocation.** A token stays valid for its 15 minutes after logout, a password change or a role change, and the role is trusted from the token for that time. When user management ships: a `token_version` claim checked per request, or a per-request role lookup.
+- **`JWT_SECRET` is checked for length (32+ characters), not entropy.** Generate it as 32 random bytes (the command is in `.env.example`).
+- **The global guards do not cover WebSocket `handleConnection`.** Nest guards run on message handlers, not on the connection itself, so the Phase 3 gateway must verify the token in the handshake explicitly.
 
 **Phase 5:** an OIDC provider (Keycloak, about 0.5–1 GB RAM) with RS256/JWKS, refresh tokens, and resource-level scoping by `site_id`.
 
@@ -55,7 +72,7 @@ E-stop is accepted **from any authenticated operator, with no lease required**, 
 
 ## 5. Input validation
 
-- REST: DTO validation (class-validator or zod, decided in Phase 1) with whitelisting. Unknown fields are rejected on *commands*.
+- REST: DTO validation with class-validator (decided in Phase 1), through one global `ValidationPipe` with whitelisting. Unknown fields are rejected (400) on **every** request body, not only on commands. **Implemented** (user login and roles, P1-06).
 - Events: JSON Schema validation at the consumer. Invalid events go to the DLQ and are never partially applied.
 - Payload size limits on HTTP and on Kafka (`message.max.bytes`). Raw video never goes through Kafka.
 
@@ -70,6 +87,7 @@ E-stop is accepted **from any authenticated operator, with no lease required**, 
 ## 7. Operational security baseline (Phase 1)
 
 - Infrastructure ports bound to `127.0.0.1`. Containers run as non-root, with read-only filesystems where possible.
-- `@nestjs/throttler` rate limits (in-memory in Phase 1, Redis-backed when scaled out).
+- `@nestjs/throttler` rate limits (in-memory in Phase 1, Redis-backed when scaled out). **Implemented** on login only (user login and roles, P1-06): 5 requests per 60 s per client IP, no per-account limit yet. Other routes are not rate-limited yet.
 - Security headers (helmet) and a strict CORS allow-list (the Vite dev origin).
 - Dependency scanning in CI (`pnpm audit`, `pip-audit` / `uv` equivalent; verify in Phase 1).
+- Supply-chain exception (2026-12-07): a scoped pnpm override forces `effect` 3.22.6 under `@prisma/config` 7.10.1 to clear the high advisory GHSA-7589-6fvf-x4pw, which Prisma's exact pin would otherwise bring in. Reasons, verification and exit condition: [ADR-0014](adr/0014-toolchain-version-pins.md) (update "`effect` override"). Review by 2027-01-15.

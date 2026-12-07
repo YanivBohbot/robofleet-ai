@@ -31,9 +31,16 @@ export function buildLoggerParams(level: LogLevel, destination?: DestinationStre
     autoLogging: {
       ignore: (req: IncomingMessage) => req.url?.startsWith(QUIET_PATH_PREFIX) ?? false,
     },
-    // Credentials must never reach the logs. Bearer tokens arrive with P1-06 (auth).
+    // Credentials must never reach the logs: Bearer tokens, cookies, and the login password and
+    // issued token should a body ever be logged (pino-http does not log bodies by default).
     redact: {
-      paths: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+      paths: [
+        'req.headers.authorization',
+        'req.headers.cookie',
+        'res.headers["set-cookie"]',
+        'req.body.password',
+        'res.body.access_token',
+      ],
       censor: '[REDACTED]',
     },
   };

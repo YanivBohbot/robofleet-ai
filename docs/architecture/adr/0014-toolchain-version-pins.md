@@ -1,7 +1,7 @@
 # ADR-0014: Toolchain version pins (TypeScript 6.0, Prisma 7.10)
 
 - **Status:** Accepted (2026-12-06). Approved with the Phase 1 plan and confirmed by the Phase 1 spike.
-- **Implementation:** Phase 1 (P1-02 scaffold, P1-07 fleet persistence)
+- **Implementation:** Phase 1 (P1-02 scaffold; Prisma arrives with user login and roles, P1-06, in the `identity` schema; P1-07 adds `fleet`)
 - **Related:** [ADR-0002](0002-nestjs-modular-monolith-first.md), [ADR-0005](0005-json-schema-contracts-and-codegen.md), [ADR-0013](0013-kafka-clients-and-broker.md), [Phase 1 plan](../../roadmap/phase-1-plan.md)
 
 ## Problem
@@ -51,6 +51,24 @@ So a plain `pnpm add typescript prisma` would install a toolchain that doesn't w
 - **NestJS 12 packages are ESM-only; the backend stays CommonJS.** Node 24 loads them through `require(esm)`, verified by running the built `dist/main.js`. No ESM migration was needed.
 - **Jest needs `--experimental-vm-modules`** to do the same inside its module runtime. Jest 30 supports `require(esm)` only when Node's `vm.SourceTextModule` exists, and that class exists only with the flag. We checked this in `jest-runtime`'s source: without the flag, every test that imports `@nestjs/*` fails with `Must use import to load ES Module`. The backend `test` scripts run `node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js`. The tests stay CommonJS, through `ts-jest`.
 - **The build is plain `tsc -p tsconfig.build.json`.** `@nestjs/cli` is not installed: for a single app it would only wrap `tsc`, and one dependency fewer means one Dependabot stream fewer. The acceptance criterion below reads "the backend build", not `nest build`.
+
+## Update 2026-12-07: Prisma in the backend (user login and roles, P1-06)
+
+Prisma first ships with user login and roles (P1-06), so the settings of §3 now run in the repository, not only in the spike:
+- **Generated client, not committed.** `prisma/schema.prisma` generates into `src/infrastructure/prisma/generated/` (gitignored, excluded from ESLint and Prettier; the files carry `@ts-nocheck`). `db:generate` runs `prisma generate`; `build`, `typecheck`, `test:int`, root `pnpm verify` and a CI step before `pnpm lint` run it too, because type-aware linting needs the types.
+- **`env('DATABASE_URL')` is not used (deviation from §3).** The helper throws while the config file loads, so `prisma generate`, which needs no database, failed in CI, where no `DATABASE_URL` exists. We reproduced this locally (`PrismaConfigEnvError: Cannot resolve environment variable: DATABASE_URL`). `prisma.config.ts` reads `process.env.DATABASE_URL`, as the Prisma 7 config reference recommends for this case, and sets `datasource` only when it is defined. `prisma migrate deploy` without it fails with Prisma's own message ("The datasource.url property is required").
+- **`.env` loading.** Prisma 7 no longer reads `.env`. `prisma.config.ts` loads the root `.env` with Node's `process.loadEnvFile`, only when `DATABASE_URL` is not already set, so an explicit value (CI, Testcontainers) always wins. No `dotenv` dependency.
+- **Jest** maps `./x.js` imports to `./x` (`moduleNameMapper`), because `importFileExtension = "js"` makes the generated client import `.js` files that exist only as `.ts` until `tsc` runs.
+- **Install scripts denied** (`allowBuilds`): `prisma` (preinstall: Node version check only) and `@prisma/engines` (postinstall: downloads the schema engine, which the CLI also downloads on first use; a cold CI runner fetches it during the first `prisma migrate deploy` of the integration test).
+- **Migrations** are committed under `prisma/migrations`. The first one was produced offline with `prisma migrate diff --from-empty --to-schema` (the schema engine needs a datasource URL even then; a placeholder was used). The integration test applies them with `migrate deploy` and checks for drift with `migrate diff --from-config-datasource --to-schema --exit-code`.
+
+## Update 2026-12-07: `effect` override for GHSA-7589-6fvf-x4pw (owner decision)
+
+- **Problem:** `@prisma/config` 7.10.1 (a dependency of the `prisma` CLI) pins `effect` to exactly 3.20.0. That version has a high advisory, GHSA-7589-6fvf-x4pw (ReDoS in `Schema.TemplateLiteral`), fixed in `effect` >= 3.22.1. The high advisory fails the CI `security` (`pnpm audit --audit-level high`) and `dependency-review` jobs. No stable Prisma release fixes it yet; the `latest` tag is an 8.0 release candidate (see §2).
+- **Exposure:** only the Prisma CLI loads `effect`, to parse our own `prisma.config.ts`. The built backend loads neither `effect` nor `@prisma/config` at runtime (checked through `require.cache` after loading `dist/app.module.js` and the generated client).
+- **Decision:** a pnpm override in `pnpm-workspace.yaml`, `'@prisma/config@7.10.1>effect': 3.22.6` (the latest 3.x). It is scoped to that exact `@prisma/config` version, so a Prisma upgrade stops applying it. Rejected: an audit ignore, which keeps the vulnerable version and needs a separate allow-list for `dependency-review`.
+- **Verified on the overridden version:** `prisma generate`, the integration suite (`migrate deploy`, the seed run twice, the `migrate diff --exit-code` drift check) and `pnpm verify`.
+- **Exit condition:** remove the override when a stable Prisma release pins `effect` >= 3.22.1. **Review date:** 2027-01-15, or at the next Prisma upgrade, whichever comes first.
 
 ## Acceptance criteria
 

@@ -16,6 +16,8 @@ export default defineConfig(
       '**/dist/**',
       '**/coverage/**',
       '**/gen/**',
+      // Prisma Client, generated and gitignored (`db:generate`)
+      'apps/backend/src/infrastructure/prisma/generated/**',
       '**/.venv/**',
       // Local, gitignored tool state
       '.remember/**',

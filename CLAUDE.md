@@ -3,7 +3,7 @@
 A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
 Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
 
-**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05). Next: auth (P1-06) and fleet (P1-07), then simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06). Next: fleet (P1-07), then simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
 
 ## Non-negotiable constraints
 
@@ -36,7 +36,7 @@ Create a directory only when the current phase needs it. Never add empty service
 
 ## Commands
 
-Setup once: `pnpm install` (also installs the lefthook git hooks) and `uv sync`.
+Setup once: `pnpm install` (also installs the lefthook git hooks), `pnpm --filter @robofleet/backend db:generate` (the Prisma Client is gitignored, and type-aware ESLint needs it) and `uv sync`.
 
 | Command | What it does |
 |---|---|
@@ -49,7 +49,10 @@ Setup once: `pnpm install` (also installs the lefthook git hooks) and `uv sync`.
 | `pnpm --filter @robofleet/event-contracts gen` | Regenerate the TS types and Pydantic models after a schema change; commit `gen/` with it |
 | `uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --duration-s 10 --real-time-factor 0` | Run the simulator and print its events as JSON lines (Kafka output arrives in P1-09) |
 | `pnpm --filter @robofleet/backend build` then `pnpm --filter @robofleet/backend start` | Build and run the backend on 127.0.0.1:3000 with the root `.env` (needs `pnpm infra:up` for `/health/ready`) |
-| `pnpm --filter @robofleet/backend test:int` | Build the backend and run it against real PostgreSQL/Redis containers (Testcontainers, needs Docker) |
+| `pnpm --filter @robofleet/backend test:int` | Build the backend, migrate and seed a PostgreSQL container, then run the backend against it and Redis (Testcontainers, needs Docker) |
+| `pnpm --filter @robofleet/backend db:generate` | Generate the Prisma Client (gitignored, ADR-0014). `pnpm verify`, `build`, `typecheck` and CI run it for you |
+| `pnpm --filter @robofleet/backend db:migrate` | Apply the committed Prisma migrations (`prisma migrate deploy`) to the `DATABASE_URL` of the root `.env` (needs `pnpm infra:up`) |
+| `pnpm --filter @robofleet/backend db:seed` | Build, then create or update one dev user per role from the `SEED_*_PASSWORD` variables (refuses to run if one is missing or under 12 characters) |
 
 Workflow (ADR-0015): short-lived branch → PR with a Conventional Commits title → `ci-ok` green → the owner merges. Never push to `main`.
 

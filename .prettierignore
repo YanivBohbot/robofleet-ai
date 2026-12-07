@@ -4,6 +4,8 @@ uv.lock
 **/gen/**
 **/dist/**
 **/coverage/**
+# Prisma Client (generated, gitignored)
+apps/backend/src/infrastructure/prisma/generated/**
 
 # Markdown is hand-formatted (wide tables, Mermaid). Reformatting it would only churn the docs.
 *.md

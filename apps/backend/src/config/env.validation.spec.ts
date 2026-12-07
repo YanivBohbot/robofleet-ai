@@ -1,10 +1,25 @@
-import { InvalidEnvironmentError, validateEnv } from './env.validation';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { InvalidEnvironmentError, KNOWN_EXAMPLE_JWT_SECRETS, validateEnv } from './env.validation';
 
 const VALID = {
   DATABASE_URL: 'postgresql://robofleet:s3cret-pw@127.0.0.1:5432/robofleet',
   REDIS_URL: 'redis://127.0.0.1:6379',
   REDIS_PASSWORD: 'redis-s3cret',
+  JWT_SECRET: randomBytes(32).toString('hex'),
 };
+
+/** The JWT_SECRET value documented in the root .env.example. */
+function exampleJwtSecret(): string {
+  const text = readFileSync(join(__dirname, '..', '..', '..', '..', '.env.example'), 'utf8');
+  const line = text.split(/\r?\n/).find((l) => l.startsWith('JWT_SECRET='));
+  if (line === undefined) {
+    throw new Error('.env.example has no JWT_SECRET line');
+  }
+  return line.slice('JWT_SECRET='.length);
+}
 
 function problemsOf(raw: Record<string, unknown>): readonly string[] {
   try {
@@ -40,7 +55,7 @@ describe('validateEnv', () => {
     expect(env.DATABASE_URL).toBe('postgres://u:p@db.internal:5432/x');
   });
 
-  it.each(['DATABASE_URL', 'REDIS_URL', 'REDIS_PASSWORD'])(
+  it.each(['DATABASE_URL', 'REDIS_URL', 'REDIS_PASSWORD', 'JWT_SECRET'])(
     'fails fast when %s is missing',
     (key) => {
       const raw = Object.fromEntries(Object.entries(VALID).filter(([k]) => k !== key));
@@ -71,9 +86,57 @@ describe('validateEnv', () => {
     })();
     expect(error).toBeInstanceOf(InvalidEnvironmentError);
     const message = error?.message ?? '';
-    for (const key of ['DATABASE_URL', 'REDIS_URL', 'REDIS_PASSWORD', 'BACKEND_PORT']) {
+    for (const key of [
+      'DATABASE_URL',
+      'REDIS_URL',
+      'REDIS_PASSWORD',
+      'JWT_SECRET',
+      'BACKEND_PORT',
+    ]) {
       expect(message).toContain(key);
     }
     expect(message).not.toContain('hunter2');
+  });
+
+  describe('JWT_SECRET', () => {
+    it('rejects a secret shorter than 32 characters', () => {
+      const problems = problemsOf({ ...VALID, JWT_SECRET: 'x'.repeat(31) });
+      expect(problems.some((p) => p.includes('JWT_SECRET'))).toBe(true);
+    });
+
+    it('accepts exactly 32 characters', () => {
+      expect(validateEnv({ ...VALID, JWT_SECRET: 'k'.repeat(32) }).JWT_SECRET).toHaveLength(32);
+    });
+
+    it('lists the .env.example value as a known example secret', () => {
+      expect(KNOWN_EXAMPLE_JWT_SECRETS).toContain(exampleJwtSecret());
+    });
+
+    it.each(['test', 'production'])(
+      'refuses a known example secret when NODE_ENV=%s, without echoing it',
+      (nodeEnv) => {
+        const secret = exampleJwtSecret();
+        const problems = problemsOf({ ...VALID, NODE_ENV: nodeEnv, JWT_SECRET: secret });
+        expect(problems).toEqual([
+          'JWT_SECRET is a published example value: set a unique random secret outside development',
+        ]);
+        expect(problems.join()).not.toContain(secret);
+      },
+    );
+
+    it('allows the example secret in development only', () => {
+      const env = validateEnv({
+        ...VALID,
+        NODE_ENV: 'development',
+        JWT_SECRET: exampleJwtSecret(),
+      });
+      expect(env.NODE_ENV).toBe('development');
+    });
+
+    it('fails closed: an unset NODE_ENV does not unlock the example secret', () => {
+      // NODE_ENV defaults to development for everything else, but a deployment that forgot to set it
+      // must not run with a published secret.
+      expect(problemsOf({ ...VALID, JWT_SECRET: exampleJwtSecret() })).toHaveLength(1);
+    });
   });
 });

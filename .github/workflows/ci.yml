@@ -108,6 +108,9 @@ jobs:
             git diff -- packages/event-contracts/gen | head -100
             exit 1
           fi
+      # The Prisma Client is generated, not committed (ADR-0014). Lint is type-aware, so it needs it too.
+      - name: Generate the Prisma Client
+        run: pnpm --filter @robofleet/backend db:generate
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
