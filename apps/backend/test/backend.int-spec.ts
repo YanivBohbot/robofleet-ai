@@ -211,10 +211,18 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
   });
 
   it('is ready when PostgreSQL and Redis answer', async () => {
-    const res = await fetch(`${backend.baseUrl}/health/ready`);
+    // The Redis client connects in the background after "Listening on" (RedisModule), so readiness
+    // may honestly answer 503 for a moment right after boot. Poll like an orchestrator would.
+    const deadline = Date.now() + 10_000;
+    let res = await fetch(`${backend.baseUrl}/health/ready`);
+    while (res.status !== 200 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      res = await fetch(`${backend.baseUrl}/health/ready`);
+    }
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
+    const body: unknown = await res.json();
+    expect({ status: res.status, body }).toMatchObject({ status: 200 });
+    expect(body).toMatchObject({
       status: 'ok',
       details: { postgres: { status: 'up' }, redis: { status: 'up' } },
     });
