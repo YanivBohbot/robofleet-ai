@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node", "jest"]
   },
-  "include": ["tests/ts/**/*.ts"]
+  "include": ["tests/ts/**/*.ts", "scripts/**/*.mts", "gen/ts/**/*.ts"]
 }

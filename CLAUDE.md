@@ -12,7 +12,7 @@ Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/archite
 3. **An LLM never controls a robot.** AI output is a *proposal*. It goes through normal authZ and Control/Mission validation, with human approval.
 4. **Every store has a single writer.** No service writes to another service's store. The only exception is the documented Redis `live:*` read model (ADR-0007).
 5. **Delivery is at-least-once with idempotent consumers.** Never claim exactly-once business processing (ADR-0006).
-6. **Contracts come first.** Every Kafka message validates against `packages/event-contracts/schemas`. Changing a schema means updating fixtures and regenerating code (ADR-0005).
+6. **Contracts come first.** Every Kafka message validates against `packages/event-contracts/schemas`. Changing a schema means updating fixtures and regenerating code with `pnpm --filter @robofleet/event-contracts gen` (ADR-0005). CI fails if the committed `gen/` is stale.
 7. **Simulation-only safety.** Never present this as certified functional safety.
 8. **Be honest about status.** Docs label things *Proposed* vs *Implemented*, and numbers as *target* vs *measured*.
 

@@ -27,3 +27,10 @@ NestJS and Python must agree on payloads. Hand-maintained duplicate types drift 
 
 ## Acceptance criteria
 The Phase 0 check validated 7 valid fixtures and rejected 8 invalid fixtures (done). In Phase 1, CI fails on stale generated code or on any fixture mismatch in either language. **Revisit** if the Phase 8 benchmarks show serialization is a bottleneck.
+
+## Implementation notes (P1-04, 2026-12-07)
+- **Generators confirmed:** `json-schema-to-typescript` 16.0.0 and `datamodel-code-generator` 0.108.0, driven by one script (`pnpm --filter @robofleet/event-contracts gen`). The output in `gen/` is committed (plan D3), and the CI `ts` job regenerates it from scratch and fails on any difference.
+- **Strict Pydantic scalars (`--strict-types str int float bool`)**, a refinement of the plan's flag list. With Pydantic's default lax mode, `"1842"` passed as an integer and `"false"` as a boolean, so three invalid fixtures were accepted in Python while Ajv and jsonschema rejected them. Strict types restore agreement on every fixture.
+- **Known residual differences** (listed in the package README): Pydantic accepts an explicit `null` on optional non-nullable fields; it rejects `1842.0` for an integer field, which JSON Schema accepts; calendar validity of dates is checked only by Ajv. None of them can come from our producers.
+- **Read models are contracts too:** `read-models/live.v1.schema.json` covers the Redis `live:v1` hash (ADR-0007, exception A2).
+- The plan placed the generator command at the root (`gen:contracts`). It lives in the contracts package instead, next to the schemas it reads.

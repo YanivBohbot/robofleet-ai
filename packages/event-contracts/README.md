@@ -1,6 +1,6 @@
 # @robofleet/event-contracts
 
-> **Status:** schemas and fixtures **implemented** (Phase 0). Contract tests in **both** languages **implemented** (Phase 1, slice 2a): Jest + Ajv 2020 strict, and pytest + jsonschema, run in CI on every PR. Codegen is **proposed** (P1-04).
+> **Status:** schemas and fixtures **implemented** (Phase 0). Contract tests in **both** languages **implemented** (slice 2a): Jest + Ajv 2020 strict, and pytest + jsonschema. Codegen **implemented** (P1-04): TS types and Pydantic v2 models are generated, committed, tested against every fixture, and checked for drift in CI. The `live:v1` read-model contract is **implemented**.
 
 These are the language-independent contracts for every Kafka event in RoboFleet AI. They are the **single source of truth**, and NestJS (TypeScript) and Python both consume them. See [ADR-0004](../../docs/architecture/adr/0004-kafka-topics-and-event-envelope.md) and [ADR-0005](../../docs/architecture/adr/0005-json-schema-contracts-and-codegen.md).
 
@@ -11,13 +11,31 @@ schemas/
   common.v1.schema.json        shared value types (Uuid, Timestamp, RobotId, Pose2D, Twist2D, enums)
   envelope.v1.schema.json      versioned event envelope
   events/<event_type>.v1.schema.json   envelope + payload for one event type
+  read-models/live.v1.schema.json      Redis hash live:v1:robot:{id} (HGETALL result)
 examples/
   valid/<event_type>[--case].json      must validate
   invalid/<event_type>--<reason>.json  must be rejected
-gen/                           (Phase 1, gitignored) generated TS types + Pydantic models
+  read-models/{valid,invalid}/live.v1--<case>.json
+scripts/generate.mts           the generator (pnpm gen)
+gen/                           GENERATED, committed, never edited by hand
+  ts/index.ts                  root types: RobotTelemetryReceived, ..., LiveRobotStateV1
+  python/robofleet_contracts/  Pydantic v2 models (events/, read_models/)
 ```
 
 The prefix of a fixture's file name, up to `--`, picks the schema it is validated against.
+
+## Codegen
+
+After any schema change, run `pnpm --filter @robofleet/event-contracts gen` and commit `gen/` with the schema. CI regenerates from scratch and fails if anything differs, including a file left over from a deleted schema.
+
+- **TypeScript** (`json-schema-to-typescript`): `additionalProperties: false` at generation time, so a misspelt field is a compile error for producers. The schemas themselves stay tolerant (rule 2). Import with `import type { RobotTelemetryReceived } from '@robofleet/event-contracts'`.
+- **Python** (`datamodel-code-generator`, run through uv): Pydantic v2 with **strict scalar types**. Without them Pydantic coerces `"1842"` to an integer and `"false"` to a boolean, which the schemas reject: three invalid fixtures pass a lax model (measured). Timestamps stay strings so the RFC 3339 UTC pattern is enforced. Validate bytes with `Model.model_validate_json(...)`. The models are not a Python package yet; the first Python service makes them one.
+- Both outputs are formatted by tools pinned in the lockfiles and written with LF line endings, so Windows and Linux produce the same bytes.
+
+**Known differences between validators** (none affects a fixture):
+- Calendar validity (e.g. 30 February) is checked only by Ajv's `date-time` format. jsonschema and Pydantic check the Timestamp **pattern**, which rejects malformed dates but not impossible days. Python consumers that parse the timestamp get the error at that point.
+- Pydantic rejects `1842.0` for an integer field (strict int), while JSON Schema accepts it. Our producers never write one: JSON.stringify and Python's `json` write integers as `1842`.
+- Pydantic accepts an explicit `null` for an optional field that the schema does not mark nullable. Absent and `null` mean the same (unknown) to a consumer. Producers must omit the field: TS types forbid `null` there, and Python producers must not dump `None` for optional fields.
 
 ## Rules
 
@@ -27,6 +45,8 @@ The prefix of a fixture's file name, up to `--`, picks the schema it is validate
 4. **Units and frames.** SI units, with the unit as a field-name suffix (`_m`, `_mps`, `_rad`, `_c`, `_v`, `_ms`). Poses follow ROS REP-103 in the `map` frame (REP-105).
 5. **Faulted sensors.** A sensor value is `null` when that sensor is faulted, and the sensor's name appears in `sensor_faults`. Consumers must never read `null` as zero.
 6. **Every schema change comes with fixtures.** Add at least one valid fixture and one invalid fixture.
+7. **One sequence counter per robot.** Telemetry and heartbeat share `payload.sequence`: it increases strictly across both event types, so the `live:v1` sequence guard (write only if newer) is correct.
+8. **Patterns are portable.** Every `pattern` runs on three regex engines (JS `u` mode, Python `re`, Rust `regex` in pydantic-core): use `[0-9]` instead of `\d`, anchor with `^…$`, and never use lookarounds or backreferences.
 
 ## Event coverage
 

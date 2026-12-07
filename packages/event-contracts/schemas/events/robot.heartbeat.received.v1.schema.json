@@ -14,7 +14,11 @@
       "required": ["robot_id", "sequence", "uptime_s"],
       "properties": {
         "robot_id": { "$ref": "../common.v1.schema.json#/$defs/RobotId" },
-        "sequence": { "type": "integer", "minimum": 0 },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-robot counter shared by telemetry and heartbeat events: one counter per robot, strictly increasing across both event types. Consumers use it for gap detection and to ignore stale or redelivered samples (the live:v1 sequence guard)."
+        },
         "uptime_s": { "type": "number", "minimum": 0 },
         "operational_status": { "$ref": "../common.v1.schema.json#/$defs/OperationalStatus" }
       }

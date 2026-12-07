@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/read-models/live.v1.schema.json",
+  "title": "LiveRobotStateV1",
+  "description": "Redis read model live:v1:robot:{robot_id} (HASH), as returned by HGETALL (ADR-0007, exception A2). Single writer: telemetry-worker. Read-only for the backend. Redis hashes hold only strings and cannot hold null, so: numbers are decimal strings, booleans are 'true' or 'false', timestamps are RFC 3339 UTC, and an absent field means 'unknown' (never written yet, or the sensor is faulted). Tolerant reader: unknown fields are ignored.",
+  "type": "object",
+  "required": ["last_sequence", "last_seen_at", "updated_at"],
+  "properties": {
+    "connectivity": {
+      "$ref": "../common.v1.schema.json#/$defs/ConnectivityState"
+    },
+    "operational_status": {
+      "$ref": "../common.v1.schema.json#/$defs/OperationalStatus"
+    },
+    "x_m": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$",
+      "description": "Pose x in the map frame (REP-103), metres."
+    },
+    "y_m": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$",
+      "description": "Pose y in the map frame (REP-103), metres."
+    },
+    "yaw_rad": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$",
+      "description": "Heading in the map frame, radians in [-pi, pi]."
+    },
+    "battery_percentage": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$",
+      "description": "Battery charge, 0 to 100."
+    },
+    "charging": {
+      "type": "string",
+      "enum": ["true", "false"]
+    },
+    "temperature_c": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$",
+      "description": "Main body/controller temperature, degrees Celsius."
+    },
+    "mission_id": {
+      "$ref": "../common.v1.schema.json#/$defs/Uuid"
+    },
+    "mission_progress_percent": {
+      "type": "string",
+      "pattern": "^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$",
+      "description": "Current mission progress, 0 to 100."
+    },
+    "last_seen_at": {
+      "$ref": "../common.v1.schema.json#/$defs/Timestamp",
+      "description": "occurred_at of the newest telemetry or heartbeat applied."
+    },
+    "last_sequence": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "description": "payload.sequence of the newest event applied. The worker writes only when the incoming sequence is greater (sequence guard)."
+    },
+    "updated_at": {
+      "$ref": "../common.v1.schema.json#/$defs/Timestamp",
+      "description": "Worker wall-clock time of the last write."
+    }
+  }
+}

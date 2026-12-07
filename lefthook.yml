@@ -10,13 +10,15 @@ pre-commit:
       run: pnpm exec prettier --check --ignore-unknown {staged_files}
     eslint:
       glob: '*.{ts,mts,cts}'
-      run: pnpm exec eslint --max-warnings 0 {staged_files}
+      # --no-warn-ignored: a staged file under an ignore pattern (e.g. gen/) is skipped, not a warning.
+      run: pnpm exec eslint --max-warnings 0 --no-warn-ignored {staged_files}
     ruff-format:
       glob: '*.py'
-      run: uv run ruff format --check {staged_files}
+      # --force-exclude: honour ruff's exclude (gen/) for files passed by name, as CI does.
+      run: uv run ruff format --check --force-exclude {staged_files}
     ruff-check:
       glob: '*.py'
-      run: uv run ruff check {staged_files}
+      run: uv run ruff check --force-exclude {staged_files}
 
 pre-push:
   commands:

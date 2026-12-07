@@ -2,8 +2,14 @@
   "name": "@robofleet/event-contracts",
   "version": "0.0.0",
   "private": true,
+  "exports": {
+    ".": {
+      "types": "./gen/ts/index.ts"
+    }
+  },
   "description": "Event contracts (JSON Schema draft 2020-12) shared by TypeScript and Python, with golden fixtures.",
   "scripts": {
+    "gen": "node scripts/generate.mts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "jest"
   },
@@ -12,6 +18,7 @@
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "jest": "30.5.2",
+    "json-schema-to-typescript": "16.0.0",
     "ts-jest": "29.4.15"
   }
 }
