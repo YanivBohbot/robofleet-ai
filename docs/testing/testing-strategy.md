@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> **Status:** Proposed (Phase 0). Only the Phase 0 contract fixture check exists so far. Last updated 2026-12-06.
+> **Status:** Partly implemented. Contract suites, the simulator golden run and the backend unit, e2e and integration suites exist (§1, §2). The rest is Proposed. Last updated 2026-12-07.
 > **Rule:** a test result is reported only after the test was actually run, with its real output.
 
 ## 1. Test pyramid
@@ -21,6 +21,16 @@ flowchart BT
 | E2E | Playwright, compose `app` profile, simulator scenario | The 13 MVP steps (PRD §6) | before a phase closes; nightly in CI (Phase 3+) |
 | Performance | k6 (HTTP/WS), simulator in load mode | L1 1,000 ev/s, L2 10,000 ev/s; p50/p95/p99, lag, resources | Phase 8, results under `docs/testing/benchmarks/` |
 | Resilience | compose kill/restart, `tc`-style network faults (in containers) | Worker restart (no flaps), broker restart, Mongo slowness, teleop with the backend killed (watchdog) | Phases 2, 4, 8 |
+
+### Backend (implemented, P1-05)
+
+| Suite | Command | Needs | What it covers |
+|---|---|---|---|
+| Unit (`src/**/*.spec.ts`) | `pnpm --filter @robofleet/backend test` (also part of `pnpm verify`) | nothing | Environment validation (defaults, conversion, every invalid case, no secret in messages), correlation-id rules |
+| E2E in-process (`test/*.e2e-spec.ts`) | same command | nothing: PostgreSQL and Redis are replaced by fakes | The real `AppModule` + `configureApp`: health live/ready/503/timeout, correlation id echo and log lines, RFC 9457 errors (404, 400, 500 without internals), credential redaction |
+| Integration (`test/*.int-spec.ts`) | `pnpm --filter @robofleet/backend test:int` (CI step "Backend integration tests") | Docker | The **built** `dist/main.js` as a child process against real PostgreSQL 18.7 and Redis 8.12 containers: readiness, JSON-only stdout, Redis loss → 503 while the process stays alive, SIGTERM shutdown (Linux only), fail-fast exit code 1 |
+
+Jest runs with `node --experimental-vm-modules` because NestJS 12 is ESM-only ([ADR-0014](../architecture/adr/0014-toolchain-version-pins.md)).
 
 ## 2. Determinism (simulation tests)
 

@@ -111,6 +111,10 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # Builds the backend, then runs it against real PostgreSQL and Redis containers
+      # (Testcontainers, same images as infrastructure/compose). The runner has Docker.
+      - name: Backend integration tests
+        run: pnpm --filter @robofleet/backend test:int
 
   python:
     name: Python (lint, types, tests)

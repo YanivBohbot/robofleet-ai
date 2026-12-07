@@ -1,5 +1,6 @@
-# TypeScript workspace members. apps/* is added in the slice that creates the first app.
+# TypeScript workspace members.
 packages:
+  - apps/*
   - packages/*
 
 # Dependency lifecycle scripts are denied by default (pnpm 11+). Decide explicitly per package.
@@ -8,3 +9,10 @@ allowBuilds:
   lefthook: false
   # Jest's file watcher: the script only builds from source as a fallback; prebuilt binaries ship as optional deps.
   '@parcel/watcher': false
+  # Testcontainers (dev only) -> dockerode -> docker-modem -> ssh2: the scripts compile OPTIONAL native
+  # crypto/CPU bindings with node-gyp. ssh2 falls back to pure JS, and we reach Docker through its local
+  # socket, not SSH.
+  ssh2: false
+  cpu-features: false
+  # Pulled in by @grpc/proto-loader (terminus, dockerode): the postinstall only prints a version-scheme warning.
+  protobufjs: false
