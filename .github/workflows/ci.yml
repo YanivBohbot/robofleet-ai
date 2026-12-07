@@ -28,6 +28,7 @@ jobs:
     outputs:
       ts: ${{ steps.filter.outputs.ts }}
       python: ${{ steps.filter.outputs.python }}
+      infra: ${{ steps.filter.outputs.infra }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +56,11 @@ jobs:
               - 'services/**'
               - 'robotics/**'
               - 'packages/**'
+              - '.github/workflows/ci.yml'
+            infra:
+              - 'infrastructure/**'
+              - '.env.example'
+              - 'package.json'
               - '.github/workflows/ci.yml'
 
   pr-title:
@@ -107,6 +113,43 @@ jobs:
       - run: uv run mypy
       - run: uv run pytest
 
+  infra:
+    name: Infrastructure (compose up + smoke test)
+    needs: changes
+    if: needs.changes.outputs.infra == 'true' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE: docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # First, so the always()/failure() steps below can run compose even if shellcheck fails.
+      - name: Use the example configuration (dev-only values, no secrets)
+        run: cp .env.example .env
+      - name: shellcheck
+        run: shellcheck infrastructure/compose/*.sh
+      - name: Validate compose file
+        run: $COMPOSE config --quiet
+      - name: Start infrastructure and wait for health + topic creation
+        run: |
+          start=$(date +%s)
+          $COMPOSE up -d --wait
+          $COMPOSE wait kafka-init
+          echo "healthy after $(( $(date +%s) - start )) s"
+      - name: Smoke test
+        run: bash infrastructure/compose/smoke.sh
+      - name: Memory usage
+        if: always()
+        run: docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
+      - name: Logs on failure
+        if: failure()
+        run: $COMPOSE logs --no-color --tail 200
+      - name: Tear down
+        if: always()
+        run: $COMPOSE down -v
+
   security:
     name: Dependency audit
     needs: changes
@@ -144,7 +187,7 @@ jobs:
     # The only required check. It fails if any job failed or was cancelled;
     # jobs skipped by the path filter count as passed.
     if: always()
-    needs: [changes, pr-title, ts, python, security, dependency-review]
+    needs: [changes, pr-title, ts, python, infra, security, dependency-review]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed or were skipped

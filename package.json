@@ -16,7 +16,11 @@
     "py:lint": "uv run ruff check . && uv run ruff format --check .",
     "py:typecheck": "uv run mypy",
     "py:test": "uv run pytest",
-    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm py:lint && pnpm py:typecheck && pnpm py:test"
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm py:lint && pnpm py:typecheck && pnpm py:test",
+    "infra:up": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra up -d --wait && docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra wait kafka-init",
+    "infra:down": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra down",
+    "infra:ps": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra ps",
+    "infra:logs": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra logs -f"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
