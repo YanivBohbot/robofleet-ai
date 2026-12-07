@@ -99,7 +99,7 @@ services:
 
   redis:
     profiles: [infra]
-    image: redis:8.6.9-alpine # entrypoint drops to the `redis` user
+    image: redis:8.12.0-alpine # entrypoint drops to the `redis` user
     ports:
       - '127.0.0.1:${REDIS_HOST_PORT:-6379}:6379'
     environment:
