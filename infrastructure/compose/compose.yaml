@@ -10,7 +10,7 @@ name: robofleet
 services:
   kafka:
     profiles: [infra]
-    image: apache/kafka:4.3.2 # runs as non-root `appuser` (uid 1000)
+    image: apache/kafka:4.4.0 # runs as non-root `appuser` (uid 1000)
     # Must match the names in KAFKA_ADVERTISED_LISTENERS and the controller quorum,
     # otherwise the controller cannot reach itself (Phase 1 spike, ADR-0013).
     hostname: kafka
@@ -58,7 +58,7 @@ services:
   # Runs inside the network so no host script has to deal with Git Bash path rewriting (spike).
   kafka-init:
     profiles: [infra]
-    image: apache/kafka:4.3.2
+    image: apache/kafka:4.4.0
     depends_on:
       kafka:
         condition: service_healthy
