@@ -1,0 +1,87 @@
+// class-transformer reads `design:type` metadata through the Reflect API polyfill. Nest loads it
+// too, but this file must work on its own (unit tests, and main.ts validates before Nest starts).
+import 'reflect-metadata';
+
+import { plainToInstance } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsString,
+  IsUrl,
+  Max,
+  Min,
+  validateSync,
+  type ValidationError,
+} from 'class-validator';
+
+export const NODE_ENVS = ['development', 'test', 'production'] as const;
+export type NodeEnv = (typeof NODE_ENVS)[number];
+
+export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+/**
+ * Every environment variable the backend reads, validated once at startup (fail fast).
+ * `.env.example` documents each one. Defaults are local-development values only.
+ */
+export class EnvironmentVariables {
+  // Explicit type annotations are required: class-transformer reads the emitted `design:type`
+  // metadata to convert strings, and an inferred `= 3000` emits `Object` instead of `Number`.
+
+  @IsIn(NODE_ENVS)
+  NODE_ENV: NodeEnv = 'development';
+
+  /** Bind address. 127.0.0.1 by default: the backend is not exposed on the LAN. */
+  @IsString()
+  @IsNotEmpty()
+  BACKEND_HOST: string = '127.0.0.1';
+
+  @IsInt()
+  @Min(1)
+  @Max(65_535)
+  BACKEND_PORT: number = 3000;
+
+  @IsIn(LOG_LEVELS)
+  LOG_LEVEL: LogLevel = 'info';
+
+  /** postgresql://user:password@127.0.0.1:5432/db. Contains a secret: never log it. */
+  @IsUrl({ protocols: ['postgres', 'postgresql'], require_protocol: true, require_tld: false })
+  DATABASE_URL!: string;
+
+  /** redis://127.0.0.1:6379, without credentials (the password is REDIS_PASSWORD). */
+  @IsUrl({ protocols: ['redis', 'rediss'], require_protocol: true, require_tld: false })
+  REDIS_URL!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  REDIS_PASSWORD!: string;
+}
+
+/** Thrown when the environment is invalid. The message names variables and rules, never values. */
+export class InvalidEnvironmentError extends Error {
+  constructor(readonly problems: readonly string[]) {
+    super(`Invalid environment configuration:\n  - ${problems.join('\n  - ')}`);
+    this.name = 'InvalidEnvironmentError';
+  }
+}
+
+function describe(error: ValidationError): string {
+  // `constraints` holds rule messages such as "BACKEND_PORT must be an integer number".
+  // `error.value` is deliberately ignored: it could be a password or a URL with credentials.
+  const rules = Object.values(error.constraints ?? {}).join('; ');
+  return rules === '' ? `${error.property} is invalid` : rules;
+}
+
+/** `ConfigModule.forRoot({ validate })` hook: converts strings to the declared types, then validates. */
+export function validateEnv(raw: Record<string, unknown>): EnvironmentVariables {
+  const env = plainToInstance(EnvironmentVariables, raw, { enableImplicitConversion: true });
+  const errors = validateSync(env, {
+    skipMissingProperties: false,
+    validationError: { target: false, value: false },
+  });
+  if (errors.length > 0) {
+    throw new InvalidEnvironmentError(errors.map(describe));
+  }
+  return env;
+}

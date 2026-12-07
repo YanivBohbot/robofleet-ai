@@ -46,6 +46,12 @@ So a plain `pnpm add typescript prisma` would install a toolchain that doesn't w
 - **`uv_build` (`>=0.13.13,<0.14.0`)** is the build backend of every Python workspace member: `robofleet-event-contracts` (the generated models, with `module-root = "gen/python"`) and `robofleet-simulator`. It is uv's own backend, so it adds no third-party build dependency. The alternatives were `hatchling` (a third-party backend) and no packaging (`pythonpath` settings, which would break in the Dockerfiles).
 - The root project stays virtual. It depends on the members (`{ workspace = true }`), so a single `uv sync` installs them editable for tests and mypy.
 
+## Update 2026-12-07: backend build and tests (P1-05)
+
+- **NestJS 12 packages are ESM-only; the backend stays CommonJS.** Node 24 loads them through `require(esm)`, verified by running the built `dist/main.js`. No ESM migration was needed.
+- **Jest needs `--experimental-vm-modules`** to do the same inside its module runtime. Jest 30 supports `require(esm)` only when Node's `vm.SourceTextModule` exists, and that class exists only with the flag. We checked this in `jest-runtime`'s source: without the flag, every test that imports `@nestjs/*` fails with `Must use import to load ES Module`. The backend `test` scripts run `node --experimental-vm-modules --disable-warning=ExperimentalWarning node_modules/jest/bin/jest.js`. The tests stay CommonJS, through `ts-jest`.
+- **The build is plain `tsc -p tsconfig.build.json`.** `@nestjs/cli` is not installed: for a single app it would only wrap `tsc`, and one dependency fewer means one Dependabot stream fewer. The acceptance criterion below reads "the backend build", not `nest build`.
+
 ## Acceptance criteria
 
-`pnpm install --frozen-lockfile` resolves `typescript@6.0.3` and `prisma@7.10.1`. `nest build` and `prisma generate` succeed in CI. The backend boots and its Prisma integration test passes against a Testcontainers PostgreSQL 18.
+`pnpm install --frozen-lockfile` resolves `typescript@6.0.3` and `prisma@7.10.1`. The backend build (`tsc`, see the update above) and `prisma generate` succeed in CI. The backend boots and its Prisma integration test passes against a Testcontainers PostgreSQL 18.

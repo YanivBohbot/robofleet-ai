@@ -29,7 +29,7 @@ Read [docs/architecture/system-design.md](docs/architecture/system-design.md) fi
 |---|---|---|
 | [docs/](docs/README.md) | Product, architecture, ADRs, contracts, roadmap, testing | Phase 0, done |
 | [packages/event-contracts/](packages/event-contracts/README.md) | JSON Schemas, golden fixtures, generated TS types and Pydantic models | **Implemented** (Phase 1) |
-| `apps/backend/` | NestJS modular monolith | Phase 1 |
+| [apps/backend/](apps/backend/README.md) | NestJS modular monolith | Skeleton **implemented** (P1-05): config, logging, errors, health; auth and fleet next |
 | [robotics/python-simulator/](robotics/python-simulator/README.md) | Multi-robot simulator (sim clock, seeded scenarios, deterministic events) | Core **implemented** (P1-08); Kafka output in P1-09 |
 | `services/telemetry-worker/` | Python Kafka consumer | Phase 1 |
 | [infrastructure/compose/](infrastructure/compose/compose.yaml) | Docker Compose: Kafka KRaft, PostgreSQL, Redis (MongoDB in Phase 2) | **Implemented** (Phase 1) |
@@ -60,4 +60,4 @@ bash infrastructure/compose/smoke.sh
 pnpm infra:down
 ```
 
-Only the event-contract tests and the infrastructure exist so far. The simulator, backend and worker arrive during Phase 1 ([plan](docs/roadmap/phase-1-plan.md)).
+So far: event contracts, infrastructure, the simulator core and the backend skeleton. Auth, fleet, Kafka output and the worker arrive during the rest of Phase 1 ([plan](docs/roadmap/phase-1-plan.md)).

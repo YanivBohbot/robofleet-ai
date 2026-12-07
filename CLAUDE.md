@@ -3,7 +3,7 @@
 A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
 Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
 
-**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08). Next: backend (P1-05/06/07), then simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05). Next: auth (P1-06) and fleet (P1-07), then simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
 
 ## Non-negotiable constraints
 
@@ -48,6 +48,8 @@ Setup once: `pnpm install` (also installs the lefthook git hooks) and `uv sync`.
 | `bash infrastructure/compose/smoke.sh` | Checks the running infra: topics, Redis auth, Postgres access, ports bound to 127.0.0.1 only |
 | `pnpm --filter @robofleet/event-contracts gen` | Regenerate the TS types and Pydantic models after a schema change; commit `gen/` with it |
 | `uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --duration-s 10 --real-time-factor 0` | Run the simulator and print its events as JSON lines (Kafka output arrives in P1-09) |
+| `pnpm --filter @robofleet/backend build` then `pnpm --filter @robofleet/backend start` | Build and run the backend on 127.0.0.1:3000 with the root `.env` (needs `pnpm infra:up` for `/health/ready`) |
+| `pnpm --filter @robofleet/backend test:int` | Build the backend and run it against real PostgreSQL/Redis containers (Testcontainers, needs Docker) |
 
 Workflow (ADR-0015): short-lived branch → PR with a Conventional Commits title → `ci-ok` green → the owner merges. Never push to `main`.
 

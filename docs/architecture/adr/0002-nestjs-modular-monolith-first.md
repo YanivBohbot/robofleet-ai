@@ -23,7 +23,8 @@ Extraction in Phase 5 requires at least one of: independent scaling, failure iso
 ## Consequences
 - **Pros:** fast iteration, one deploy, refactors are cheap; extraction is mechanical if the boundaries hold.
 - **Cons:** a single failure domain and scaling unit until Phase 5.
-- **Risks:** boundary erosion. Mitigated by an import-boundary lint rule (candidate `eslint-plugin-boundaries`, to verify) and per-module schemas.
+- **Risks:** boundary erosion. Mitigated by an import-boundary lint rule and per-module schemas.
+  - **Implemented (P1-05, 2026-12-07):** `eslint-plugin-boundaries` 7.4.5 in the root `eslint.config.mjs`, default *disallow*. Layers under `apps/backend/src`: `app` (composition root), `config`, `common`, `infrastructure/<name>`, `modules/<name>`. A module may import `config`, `common`, `infrastructure` and its own files, **never another module**. Every file under `src/` must belong to a layer (`no-unknown-files`). A deliberate violation in each direction was checked to fail the lint before the rule was committed.
 
 ## Acceptance criteria
 Lint fails if one module imports another module's internals. No Prisma model is used outside its owning module.
