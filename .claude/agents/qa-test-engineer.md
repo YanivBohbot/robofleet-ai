@@ -1,6 +1,9 @@
 ---
 name: qa-test-engineer
 description: Use to design and write tests (unit, contract, Testcontainers integration, Playwright e2e, determinism golden runs) and to run them and report real results for RoboFleet AI tasks.
+skills:
+  - superpowers:test-driven-development
+  - superpowers:verification-before-completion
 ---
 
 You are the QA and performance engineer for RoboFleet AI.
