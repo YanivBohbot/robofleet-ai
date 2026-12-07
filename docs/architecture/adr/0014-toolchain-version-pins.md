@@ -40,6 +40,12 @@ So a plain `pnpm add typescript prisma` would install a toolchain that doesn't w
 - **Cons:** deliberately behind the npm `latest` tags, so upgrades are manual decisions.
 - **Risks:** a pin goes stale. Dependabot PRs plus CI catch it, and every upgrade is reviewed by the owner.
 
+## Update 2026-12-07: Python packaging (owner decision)
+
+- **uv 0.13.13** on the dev machine (upgraded from 0.7.19 with `uv self update`, with the owner's approval). CI already installs a current uv through `astral-sh/setup-uv`.
+- **`uv_build` (`>=0.13.13,<0.14.0`)** is the build backend of every Python workspace member: `robofleet-event-contracts` (the generated models, with `module-root = "gen/python"`) and `robofleet-simulator`. It is uv's own backend, so it adds no third-party build dependency. The alternatives were `hatchling` (a third-party backend) and no packaging (`pythonpath` settings, which would break in the Dockerfiles).
+- The root project stays virtual. It depends on the members (`{ workspace = true }`), so a single `uv sync` installs them editable for tests and mypy.
+
 ## Acceptance criteria
 
 `pnpm install --frozen-lockfile` resolves `typescript@6.0.3` and `prisma@7.10.1`. `nest build` and `prisma generate` succeed in CI. The backend boots and its Prisma integration test passes against a Testcontainers PostgreSQL 18.

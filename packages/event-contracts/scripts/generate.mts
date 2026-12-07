@@ -101,6 +101,8 @@ function generatePython(): void {
   run('uv', [...ruff, 'check', ...settings, '--select', 'I', '--fix', target]);
   // LF everywhere, so files generated on Windows match the Linux CI run byte for byte.
   run('uv', [...ruff, 'format', ...settings, '--config', "format.line-ending = 'lf'", target]);
+  // PEP 561 marker: type checkers read the models' annotations once the package is installed.
+  writeFileSync(join(out, 'py.typed'), '', 'utf8');
 }
 
 function run(command: string, args: string[]): void {

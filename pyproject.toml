@@ -1,5 +1,5 @@
 # Root of the uv workspace (ADR-0001). It is not a package itself: it holds shared dev tools and
-# tool configuration. Python services join `[tool.uv.workspace].members` in the slice that creates them.
+# tool configuration. Python packages join `[tool.uv.workspace].members` in the slice that creates them.
 [project]
 name = "robofleet-ai"
 version = "0.0.0"
@@ -12,14 +12,24 @@ dev = [
   "datamodel-code-generator==0.108.0",
   "jsonschema==4.26.0",
   "mypy==2.4.1",
-  "pydantic==2.14.4",
   "pytest==9.2.0",
   "ruff==0.17.6",
   "types-jsonschema==4.26.0.20261006",
+  "types-pyyaml==6.0.12.20261206",
+  # Workspace members, installed (editable) so the tests and mypy import them as packages.
+  "robofleet-event-contracts",
+  "robofleet-simulator",
 ]
 
 [tool.uv]
 package = false
+
+[tool.uv.workspace]
+members = ["packages/event-contracts", "robotics/python-simulator"]
+
+[tool.uv.sources]
+robofleet-event-contracts = { workspace = true }
+robofleet-simulator = { workspace = true }
 
 [tool.ruff]
 target-version = "py312"
@@ -39,6 +49,9 @@ select = [
   "PT",            # pytest style
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["robofleet_contracts", "robofleet_simulator"]
+
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["S101"]  # assert is the point of a test
 
@@ -46,9 +59,12 @@ select = [
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-files = ["packages/event-contracts/tests/python", "packages/event-contracts/gen/python"]
-# Generated Pydantic models (P1-04). Not packaged yet: the first Python service makes them a package.
-mypy_path = "packages/event-contracts/gen/python"
+files = [
+  "packages/event-contracts/tests/python",
+  "packages/event-contracts/gen/python",
+  "robotics/python-simulator/src",
+  "robotics/python-simulator/tests",
+]
 
 # Generated event models narrow inherited envelope fields (aggregate_type -> Literal["robot"],
 # payload -> the event's Payload). Pydantic supports that override; mypy reports it as an unsafe
@@ -58,6 +74,5 @@ module = ["robofleet_contracts.*"]
 disable_error_code = ["assignment"]
 
 [tool.pytest.ini_options]
-testpaths = ["packages/event-contracts/tests/python"]
-pythonpath = ["packages/event-contracts/gen/python"]
+testpaths = ["packages/event-contracts/tests/python", "robotics/python-simulator/tests"]
 addopts = "-ra --strict-markers"

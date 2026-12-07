@@ -1,6 +1,6 @@
 # Robotics Integration
 
-> **Status:** Proposed (Phase 0). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-06. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink (P1-09), safety controller and missions (P4) are Proposed. Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-06. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
 
 ## 1. Staged strategy
 
@@ -41,23 +41,28 @@ flowchart TB
 - All time comes from `SimClock`, never `time.time()`.
 - `occurred_at = scenario_epoch + sim_time`.
 
-With the same seed and scenario, `InMemorySink` gets a byte-identical event sequence, and that is a Phase 1 test. `event_id` is derived deterministically in test mode (UUIDv5 of robot and sequence) and is random UUIDv7 at runtime.
+With the same seed and scenario, `InMemorySink` gets a byte-identical event sequence, and that is a Phase 1 test (`test_golden_run_matches_recorded_hash`). `event_id` is **always** a UUIDv7 whose time field is `occurred_at` and whose 74 random bits come from a per-robot seeded generator, so ids are both time-ordered and reproducible (no UUID library, no OS randomness). Each robot has two seeded streams, physics/noise and ids, derived from `SeedSequence([seed, robot_index])`, so adding an id never shifts the sensor noise.
 
-**Scenario example (proposed format):**
+**Failure windows** are half-open, `[at_s, at_s + duration_s)`. During a `network_drop` the robot keeps moving and its events are still built (the shared sequence advances), but none leaves the robot: consumers see the gap in `sequence` and in time.
+
+**Scenario format (implemented, abbreviated; the full file is [`scenarios/warehouse-1.yaml`](../../robotics/python-simulator/scenarios/warehouse-1.yaml)):**
 
 ```yaml
+name: warehouse-1
 seed: 42
-real_time_factor: 1.0
+epoch: '2026-01-01T08:00:00Z'   # occurred_at = epoch + sim time
 site: warehouse-1
-telemetry_hz: 2
+dt_ms: 50
+real_time_factor: 1.0           # 0 = as fast as possible
+telemetry_hz: 2                 # must be a whole number of dt_ms steps
 heartbeat_hz: 1
-map: { width_m: 40, height_m: 25, docks: [[1, 1], [1, 3]], waypoints: { A: [10, 5], B: [30, 20] } }
+map: { width_m: 40, height_m: 25, docks: [[1.0, 1.0], [1.0, 4.0]], waypoints: { A: [10.0, 5.0], B: [30.0, 5.0] } }
 robots:
-  - { serial: SIM-AMR-0001, model: sim-amr-v1, start: [2, 2, 0.0] }
-  # ... 5 robots
+  - { robot_id: rbt-sim-amr-0001, serial: SIM-AMR-0001, model: sim-amr-v1,
+      start: { x_m: 2.0, y_m: 2.0, yaw_rad: 0.0 }, route: [A, B], dock: 0 }
 failures:
-  - { at_s: 60, robot: SIM-AMR-0003, type: network_drop, duration_s: 30 }
-  - { at_s: 120, robot: SIM-AMR-0002, type: sensor_fault, sensor: temperature_sensor, duration_s: 45 }
+  - { type: network_drop, at_s: 60, duration_s: 30, robot_id: rbt-sim-amr-0003 }
+  - { type: sensor_fault, at_s: 120, duration_s: 45, robot_id: rbt-sim-amr-0002, sensor: temperature }
 ```
 
 **Network drop semantics:** during a drop the robot keeps simulating. Telemetry is **not** buffered for backfill in the MVP, so the gap stays visible. Store-and-forward backfill is a documented Phase 6 option.

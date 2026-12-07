@@ -1,0 +1,65 @@
+# MVP scenario (PRD §6): 5 robots in warehouse-1, looping over waypoints, with a network drop on
+# robot 3 and a temperature-sensor fault on robot 2. Map frame (REP-103): x east, y north, metres.
+name: warehouse-1
+seed: 42
+epoch: '2026-01-01T08:00:00Z' # sim time 0; occurred_at = epoch + t
+site: warehouse-1
+dt_ms: 50
+real_time_factor: 1.0
+telemetry_hz: 2
+heartbeat_hz: 1
+ambient_temperature_c: 22.0
+
+map:
+  width_m: 40
+  height_m: 25
+  docks: [[1.0, 1.0], [1.0, 4.0]]
+  waypoints:
+    A: [10.0, 5.0]
+    B: [30.0, 5.0]
+    C: [30.0, 20.0]
+    D: [10.0, 20.0]
+    E: [20.0, 12.5]
+
+robots:
+  - robot_id: rbt-sim-amr-0001
+    serial: SIM-AMR-0001
+    model: sim-amr-v1
+    start: { x_m: 2.0, y_m: 2.0, yaw_rad: 0.0 }
+    route: [A, B, C, D]
+    dock: 0
+  - robot_id: rbt-sim-amr-0002
+    serial: SIM-AMR-0002
+    model: sim-amr-v1
+    start: { x_m: 2.0, y_m: 5.0, yaw_rad: 0.0 }
+    route: [E, C, A]
+    dock: 1
+  - robot_id: rbt-sim-amr-0003
+    serial: SIM-AMR-0003
+    model: sim-amr-v1
+    start: { x_m: 5.0, y_m: 10.0, yaw_rad: 1.5708 }
+    route: [D, E, B]
+    dock: 0
+  - robot_id: rbt-sim-amr-0004
+    serial: SIM-AMR-0004
+    model: sim-amr-v1
+    start: { x_m: 15.0, y_m: 2.0, yaw_rad: 0.0 }
+    route: [B, C, E]
+    dock: 1
+  - robot_id: rbt-sim-amr-0005
+    serial: SIM-AMR-0005
+    model: sim-amr-v1
+    start: { x_m: 25.0, y_m: 22.0, yaw_rad: -1.5708 }
+    route: [C, D, A, B]
+    dock: 0
+
+failures:
+  - type: network_drop
+    at_s: 60
+    duration_s: 30
+    robot_id: rbt-sim-amr-0003
+  - type: sensor_fault
+    at_s: 120
+    duration_s: 45
+    robot_id: rbt-sim-amr-0002
+    sensor: temperature

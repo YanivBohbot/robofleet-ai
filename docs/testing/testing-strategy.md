@@ -24,8 +24,8 @@ flowchart BT
 
 ## 2. Determinism (simulation tests)
 
-- Every simulator test uses a fixed seed and `SimClock` with `real_time_factor = 0` (as fast as possible). No `sleep`, no wall clock.
-- **Golden-run test:** seed 42 plus the `mvp-5-robots.yaml` scenario must give the same event sequence hash as the recorded golden hash. Changing a model on purpose means updating the golden file in the same PR, with a reason.
+- Every simulator test uses a fixed seed and `SimClock` with `real_time_factor = 0` (as fast as possible). No `sleep`, no wall clock. The one exception is the clock's own pacing test, which checks a lower bound on elapsed real time and never the simulated values.
+- **Golden-run test (implemented, P1-08):** seed 42 plus the `warehouse-1.yaml` scenario, 180 simulated seconds, must give the same event sequence hash as the recorded golden hash, on Windows and on the Linux CI runner. Changing a model on purpose means updating the golden file in the same PR, with a reason.
 - Failure scenarios (network drop, sensor fault) assert exact event-time timestamps for the disconnect and recovery.
 
 ## 3. Key test cases per guarantee

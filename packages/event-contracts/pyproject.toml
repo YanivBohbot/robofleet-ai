@@ -1,0 +1,16 @@
+# Python side of the contracts: the generated Pydantic models in gen/python (ADR-0005).
+# A uv workspace member, so services depend on it with `{ workspace = true }`.
+[project]
+name = "robofleet-event-contracts"
+version = "0.0.0"
+description = "Pydantic v2 models generated from the RoboFleet AI event contracts."
+requires-python = ">=3.12,<3.13"
+dependencies = ["pydantic==2.14.4"]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "robofleet_contracts"
+module-root = "gen/python"

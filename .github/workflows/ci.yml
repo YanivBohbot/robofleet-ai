@@ -185,8 +185,9 @@ jobs:
       - name: npm advisories (high and above)
         run: pnpm audit --audit-level high
       - name: Python advisories
+        # Workspace members are ours and not on PyPI: audit only the third-party packages.
         run: |
-          uv export --frozen --all-groups --no-hashes --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
+          uv export --frozen --all-groups --no-hashes --no-emit-workspace --format requirements-txt > "$RUNNER_TEMP/requirements.txt"
           uvx pip-audit==2.10.1 --strict -r "$RUNNER_TEMP/requirements.txt"
 
   dependency-review:
