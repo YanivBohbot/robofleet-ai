@@ -1,6 +1,6 @@
 # Event Architecture
 
-> **Status:** Proposed (Phase 0). The envelope and the robot event schemas are **implemented** as contracts in [`packages/event-contracts`](../../packages/event-contracts/README.md). Topics are created in Phase 1. Last updated 2026-12-06.
+> **Status:** Proposed (Phase 0). The envelope and the robot event schemas are **implemented** as contracts in [`packages/event-contracts`](../../packages/event-contracts/README.md). **`robot.telemetry.v1` is implemented** (Phase 1, created by `kafka-init` in [compose](../../infrastructure/compose/compose.yaml) and checked by its smoke test). Other topics are created with the phase that first uses them. Last updated 2026-12-06.
 > Decision records: [ADR-0004](adr/0004-kafka-topics-and-event-envelope.md), [ADR-0005](adr/0005-json-schema-contracts-and-codegen.md), [ADR-0006](adr/0006-at-least-once-idempotent-consumers.md), [ADR-0013](adr/0013-kafka-clients-and-broker.md). Machine-readable spec: [asyncapi.yaml](../contracts/asyncapi.yaml).
 
 ## 1. Principles

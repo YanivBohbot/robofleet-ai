@@ -32,7 +32,7 @@ Read [docs/architecture/system-design.md](docs/architecture/system-design.md) fi
 | `apps/backend/` | NestJS modular monolith | Phase 1 |
 | `robotics/python-simulator/` | Multi-robot simulator (sim clock, seeded scenarios) | Phase 1 |
 | `services/telemetry-worker/` | Python Kafka consumer | Phase 1 |
-| `infrastructure/compose/` | Docker Compose (Postgres, Kafka KRaft, Redis, MongoDB) | Phase 1 |
+| [infrastructure/compose/](infrastructure/compose/compose.yaml) | Docker Compose: Kafka KRaft, PostgreSQL, Redis (MongoDB in Phase 2) | **Implemented** (Phase 1) |
 | `apps/frontend/` | React + Vite dashboard | Phase 3 |
 
 ## Roadmap
@@ -53,6 +53,11 @@ Requires Node 24, pnpm 12, uv and Docker Desktop (see Prerequisites).
 pnpm install   # TypeScript deps + git hooks (lefthook)
 uv sync        # Python 3.12 environment and dev tools
 pnpm verify    # lint, type-check and tests for both languages (same checks as CI)
+
+cp .env.example .env               # local dev values only
+pnpm infra:up                      # Kafka, PostgreSQL, Redis on 127.0.0.1 (~15 s, ~0.5 GB RAM measured)
+bash infrastructure/compose/smoke.sh
+pnpm infra:down
 ```
 
-Only the event-contract tests exist so far. The simulator, backend and worker arrive during Phase 1 ([plan](docs/roadmap/phase-1-plan.md)).
+Only the event-contract tests and the infrastructure exist so far. The simulator, backend and worker arrive during Phase 1 ([plan](docs/roadmap/phase-1-plan.md)).

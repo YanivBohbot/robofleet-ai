@@ -39,3 +39,14 @@ updates:
     groups:
       actions:
         patterns: ['*']
+
+  - package-ecosystem: docker-compose
+    directory: /infrastructure/compose
+    schedule:
+      interval: weekly
+    ignore:
+      # Major upgrades of stateful services need a planned data migration, not a bot PR.
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+      - dependency-name: apache/kafka
+        update-types: [version-update:semver-major]
