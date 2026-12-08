@@ -7,6 +7,7 @@ members = [
     "robofleet-ai",
     "robofleet-event-contracts",
     "robofleet-simulator",
+    "robofleet-telemetry-worker",
 ]
 
 [[package]]
@@ -559,6 +560,21 @@ wheels = [
 ]
 
 [[package]]
+name = "pydantic-settings"
+version = "2.16.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+    { name = "typing-extensions" },
+    { name = "typing-inspection" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5b/4f/bc9ffaa137ad0f0b0391632531e089cb0a6cfc879d7ef3185cfc00af60ab/pydantic_settings-2.16.4.tar.gz", hash = "sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508", size = 318325, upload-time = "2026-12-03T10:49:00.357Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d3/35/b4540541f66c9bd9508e44e1147af2032a43bed1f279a696c22dfa4e0e4e/pydantic_settings-2.16.4-py3-none-any.whl", hash = "sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75", size = 85055, upload-time = "2026-12-03T10:48:59.138Z" },
+]
+
+[[package]]
 name = "pygments"
 version = "2.21.0"
 source = { registry = "https://pypi.org/simple" }
@@ -635,6 +651,15 @@ wheels = [
 ]
 
 [[package]]
+name = "redis"
+version = "8.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/10/8a/408dd829367bb62972bd5d91bd8cc283c24c8344f80a880d4b3901ce43fd/redis-8.2.0.tar.gz", hash = "sha256:58b1493d83ba8f0e3ffe6bd781194ca5c01c91267ae03d29c1087b0b3c7d79c9", size = 5809579, upload-time = "2026-11-23T08:31:56.692Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ea/8f/98458650cca985032598a59caca0641e7889cf4d536dc12dc032bef7df47/redis-8.2.0-py3-none-any.whl", hash = "sha256:4ff649f10fae5e7e97798fb2a84e84a0a66e98310d75cad2b5a572ce0f9f15a7", size = 732892, upload-time = "2026-11-23T08:31:55.011Z" },
+]
+
+[[package]]
 name = "referencing"
 version = "0.37.0"
 source = { registry = "https://pypi.org/simple" }
@@ -676,6 +701,7 @@ dev = [
     { name = "pytest" },
     { name = "robofleet-event-contracts" },
     { name = "robofleet-simulator" },
+    { name = "robofleet-telemetry-worker" },
     { name = "ruff" },
     { name = "testcontainers" },
     { name = "types-jsonschema" },
@@ -692,6 +718,7 @@ dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "robofleet-event-contracts", editable = "packages/event-contracts" },
     { name = "robofleet-simulator", editable = "robotics/python-simulator" },
+    { name = "robofleet-telemetry-worker", editable = "services/telemetry-worker" },
     { name = "ruff", specifier = "==0.17.6" },
     { name = "testcontainers", specifier = "==4.15.0" },
     { name = "types-jsonschema", specifier = "==4.26.0.20261006" },
@@ -728,6 +755,27 @@ requires-dist = [
     { name = "numpy", specifier = "==2.5.5" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pyyaml", specifier = "==6.0.4" },
+]
+
+[[package]]
+name = "robofleet-telemetry-worker"
+version = "0.1.0"
+source = { editable = "services/telemetry-worker" }
+dependencies = [
+    { name = "confluent-kafka" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "redis" },
+    { name = "robofleet-event-contracts" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "confluent-kafka", specifier = "==2.16.2" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pydantic-settings", specifier = "==2.16.4" },
+    { name = "redis", specifier = "==8.2.0" },
+    { name = "robofleet-event-contracts", editable = "packages/event-contracts" },
 ]
 
 [[package]]

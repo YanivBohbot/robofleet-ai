@@ -1,0 +1,517 @@
+"""Adapter unit tests without infrastructure: Redis script arguments and error mapping, the Kafka
+consumer wrapper over a fake AIOConsumer, config, health file and stop signals."""
+
+import asyncio
+import signal
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from confluent_kafka import KafkaError, KafkaException, TopicPartition
+from pydantic import ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import OutOfMemoryError, ReadOnlyError, ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
+from robofleet_telemetry_worker.application import (
+    CommitError,
+    StoreRejectedError,
+    StoreUnavailableError,
+    WriteResult,
+)
+from robofleet_telemetry_worker.config import WorkerSettings, describe_errors
+from robofleet_telemetry_worker.domain import LiveUpdate
+from robofleet_telemetry_worker.health import HealthFile
+from robofleet_telemetry_worker.kafka_consumer import (
+    KafkaConsumerError,
+    KafkaTelemetryConsumer,
+    consumer_config,
+)
+from robofleet_telemetry_worker.redis_store import (
+    LAST_SEEN_KEY,
+    RedisLiveStateStore,
+    robot_key,
+    script_arguments,
+)
+from robofleet_telemetry_worker.shutdown import install_stop_handlers
+
+# --- Redis store -------------------------------------------------------------------------------
+
+
+def _update(**overrides: Any) -> LiveUpdate:
+    values: dict[str, Any] = {
+        "robot_id": "rbt-a",
+        "sequence": 7,
+        "occurred_at_ms": 1_000_000,
+        "set_fields": {"x_m": "1.0", "updated_at": "2026-01-01T00:00:00.000Z"},
+        "delete_fields": ("temperature_c",),
+        "last_seen_score_ms": 1234,
+    }
+    values.update(overrides)
+    return LiveUpdate(**values)
+
+
+def test_script_arguments_layout() -> None:
+    keys, args = script_arguments(_update())
+    assert keys == ["live:v1:robot:rbt-a", LAST_SEEN_KEY]
+    assert args == [
+        "7",
+        "rbt-a",
+        "1234",
+        "2",
+        "x_m",
+        "1.0",
+        "updated_at",
+        "2026-01-01T00:00:00.000Z",
+        "temperature_c",
+    ]
+
+
+def test_script_arguments_without_heartbeat_score() -> None:
+    _, args = script_arguments(_update(last_seen_score_ms=None, delete_fields=()))
+    assert args[2] == ""
+    assert len(args) == 4 + 2 * 2
+
+
+@pytest.mark.parametrize("robot_id", ["rbt-A", "robot-1", "rbt-a:x", "rbt-", "rbt-a\n", "*"])
+def test_robot_key_refuses_ids_outside_the_contract_pattern(robot_id: str) -> None:
+    with pytest.raises(ValueError, match="RobotId"):
+        robot_key(robot_id)
+
+
+def test_script_arguments_refuse_last_sequence_from_the_caller() -> None:
+    # The script writes last_sequence from ARGV[1] itself: one value, guarded and stored.
+    with pytest.raises(ValueError, match="last_sequence"):
+        script_arguments(_update(set_fields={"last_sequence": "7"}))
+
+
+def test_script_arguments_refuse_a_field_both_set_and_deleted() -> None:
+    with pytest.raises(ValueError, match="both set and deleted"):
+        script_arguments(_update(delete_fields=("x_m",)))
+
+
+class _FakeRedis:
+    def __init__(self, result: Any = 1, error: Exception | None = None) -> None:
+        self.result = result
+        self.error = error
+        self.calls: list[tuple[list[str], list[str]]] = []
+        self.closed = False
+
+    def register_script(self, script: str) -> Any:
+        assert "HGET" in script
+
+        async def call(keys: list[str], args: list[str]) -> Any:
+            self.calls.append((keys, args))
+            if self.error is not None:
+                raise self.error
+            return self.result
+
+        return call
+
+    async def ping(self) -> bool:
+        if self.error is not None:
+            raise self.error
+        return True
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+# 1_000_000 ms = 1970-01-01T00:16:40Z
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (1, WriteResult.APPLIED),
+        ("", WriteResult.STALE),  # stale, no last_seen_at stored
+        ("1970-01-01T00:16:40Z", WriteResult.STALE),  # same event time: a replay
+        ("1970-01-01T00:20:00Z", WriteResult.STALE),  # older event: out of order
+        ("1970-01-01T00:10:00Z", WriteResult.STALE_NEWER_EVENT_TIME),  # counter reset?
+        ("garbage", WriteResult.STALE),
+    ],
+)
+def test_store_reports_the_script_verdict(result: Any, expected: WriteResult) -> None:
+    fake = _FakeRedis(result=result)
+    store = RedisLiveStateStore(fake)
+    assert asyncio.run(store.apply(_update())) is expected
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RedisConnectionError("down"),
+        RedisTimeoutError("slow"),
+        ReadOnlyError("READONLY replica"),
+        OutOfMemoryError("OOM command not allowed"),
+    ],
+)
+def test_store_maps_transient_redis_errors_to_retryable(error: Exception) -> None:
+    store = RedisLiveStateStore(_FakeRedis(error=error))
+    with pytest.raises(StoreUnavailableError):
+        asyncio.run(store.apply(_update()))
+    with pytest.raises(StoreUnavailableError, match="ping"):
+        asyncio.run(store.check())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ResponseError("WRONGTYPE Operation against a key"), ResponseError("ERR user_script:1")],
+)
+def test_store_maps_deterministic_redis_errors_to_rejected(error: Exception) -> None:
+    store = RedisLiveStateStore(_FakeRedis(error=error))
+    with pytest.raises(StoreRejectedError):
+        asyncio.run(store.apply(_update()))
+
+
+# --- Kafka consumer ----------------------------------------------------------------------------
+
+
+class _Message:
+    def __init__(self, offset: int, value: bytes | None, error: KafkaError | None = None) -> None:
+        self._offset, self._value, self._error = offset, value, error
+
+    def error(self) -> KafkaError | None:
+        return self._error
+
+    def topic(self) -> str:
+        return "robot.telemetry.v1"
+
+    def partition(self) -> int:
+        return 1
+
+    def offset(self) -> int:
+        return self._offset
+
+    def value(self) -> bytes | None:
+        return self._value
+
+
+class _FakeAIOConsumer:
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
+        self.subscribed: dict[str, Any] = {}
+        self.messages: list[_Message] = []
+        self.commit_result: list[TopicPartition] | Exception = []
+        self.committed: list[list[TopicPartition]] = []
+        self.seeks: list[TopicPartition] = []
+        self.closed = False
+
+    async def subscribe(self, topics: list[str], **callbacks: Any) -> None:
+        self.subscribed = {"topics": topics, **callbacks}
+
+    # Same keyword names as AIOConsumer.consume (num_messages, timeout).
+    async def consume(self, num_messages: int, timeout: float) -> list[_Message]:  # noqa: ASYNC109
+        batch, self.messages = self.messages, []
+        return batch
+
+    async def commit(self, *, offsets: list[TopicPartition], asynchronous: bool) -> Any:
+        assert asynchronous is False
+        self.committed.append(offsets)
+        if isinstance(self.commit_result, Exception):
+            raise self.commit_result
+        return self.commit_result
+
+    async def seek(self, partition: TopicPartition) -> None:
+        self.seeks.append(partition)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _consumer() -> tuple[KafkaTelemetryConsumer, list[_FakeAIOConsumer]]:
+    made: list[_FakeAIOConsumer] = []
+
+    def factory(config: dict[str, Any]) -> _FakeAIOConsumer:
+        made.append(_FakeAIOConsumer(config))
+        return made[-1]
+
+    return KafkaTelemetryConsumer(consumer_config("127.0.0.1:1", "g", "c"), factory=factory), made
+
+
+async def _no_assign(_partitions: list[tuple[str, int]]) -> None:
+    return None
+
+
+async def _no_revoke(_partitions: list[tuple[str, int]], _lost: bool) -> None:
+    return None
+
+
+def test_consumer_config_commits_manually_from_earliest() -> None:
+    config = consumer_config("127.0.0.1:9092", "telemetry-ingest", "w-1")
+    assert config["enable.auto.commit"] is False
+    assert config["auto.offset.reset"] == "earliest"
+    assert config["group.id"] == "telemetry-ingest"
+    assert config["bootstrap.servers"] == "127.0.0.1:9092"
+
+
+def test_consumer_subscribes_with_coroutine_callbacks() -> None:
+    consumer, made = _consumer()
+    asyncio.run(consumer.start(_no_assign, _no_revoke))
+    fake = made[0]
+    assert fake.subscribed["topics"] == ["robot.telemetry.v1"]
+    for name in ("on_assign", "on_revoke", "on_lost"):
+        assert asyncio.iscoroutinefunction(fake.subscribed[name])
+    assert asyncio.iscoroutinefunction(fake.config["error_cb"])
+
+
+def test_poll_batch_maps_messages_and_skips_non_fatal_errors() -> None:
+    consumer, made = _consumer()
+
+    async def scenario() -> list[Any]:
+        await consumer.start(_no_assign, _no_revoke)
+        made[0].messages = [
+            _Message(3, b"a"),
+            _Message(4, None, KafkaError(KafkaError._TRANSPORT)),
+            _Message(5, b"b"),
+        ]
+        return await consumer.poll_batch()
+
+    records = asyncio.run(scenario())
+    assert [(r.partition, r.offset, r.value) for r in records] == [(1, 3, b"a"), (1, 5, b"b")]
+
+
+def test_poll_batch_raises_on_a_fatal_error() -> None:
+    consumer, made = _consumer()
+
+    async def scenario() -> None:
+        await consumer.start(_no_assign, _no_revoke)
+        made[0].messages = [_Message(1, None, KafkaError(KafkaError._FATAL, "boom", fatal=True))]
+        await consumer.poll_batch()
+
+    with pytest.raises(KafkaConsumerError):
+        asyncio.run(scenario())
+
+
+def test_commit_sends_explicit_next_offsets() -> None:
+    consumer, made = _consumer()
+
+    async def scenario() -> None:
+        await consumer.start(_no_assign, _no_revoke)
+        await consumer.commit({("robot.telemetry.v1", 0): 11, ("robot.telemetry.v1", 2): 4})
+
+    asyncio.run(scenario())
+    sent = made[0].committed[0]
+    assert [(tp.topic, tp.partition, tp.offset) for tp in sent] == [
+        ("robot.telemetry.v1", 0, 11),
+        ("robot.telemetry.v1", 2, 4),
+    ]
+
+
+@pytest.mark.parametrize("kind", ["exception", "partition-error"])
+def test_commit_failures_become_commit_error(kind: str) -> None:
+    consumer, made = _consumer()
+
+    async def scenario() -> None:
+        await consumer.start(_no_assign, _no_revoke)
+        if kind == "exception":
+            made[0].commit_result = KafkaException(KafkaError(KafkaError.REBALANCE_IN_PROGRESS))
+        else:
+            # TopicPartition.error is read-only from Python; a stand-in carries the same fields.
+            failed = SimpleNamespace(
+                topic="robot.telemetry.v1",
+                partition=0,
+                offset=11,
+                error=KafkaError(KafkaError.ILLEGAL_GENERATION),
+            )
+            made[0].commit_result = [failed]  # type: ignore[list-item]
+        await consumer.commit({("robot.telemetry.v1", 0): 11})
+
+    with pytest.raises(CommitError):
+        asyncio.run(scenario())
+
+
+def test_rebalance_callbacks_reach_the_worker_hooks() -> None:
+    consumer, made = _consumer()
+    seen: list[tuple[list[tuple[str, int]], bool]] = []
+    assigned: list[list[tuple[str, int]]] = []
+
+    async def hook(partitions: list[tuple[str, int]], lost: bool) -> None:
+        seen.append((partitions, lost))
+
+    async def on_assign(partitions: list[tuple[str, int]]) -> None:
+        assigned.append(partitions)
+
+    async def scenario() -> None:
+        await consumer.start(on_assign, hook)
+        callbacks = made[0].subscribed
+        await callbacks["on_assign"](made[0], [TopicPartition("t", 0), TopicPartition("t", 1)])
+        await callbacks["on_revoke"](made[0], [TopicPartition("t", 1)])
+        await callbacks["on_lost"](made[0], [TopicPartition("t", 2)])
+        await consumer.close()
+
+    asyncio.run(scenario())
+    assert assigned == [[("t", 0), ("t", 1)]]
+    assert seen == [([("t", 1)], False), ([("t", 2)], True)]
+    assert made[0].closed
+
+
+def test_rewind_seeks_each_partition_to_its_first_unhandled_offset() -> None:
+    consumer, made = _consumer()
+
+    async def scenario() -> None:
+        await consumer.start(_no_assign, _no_revoke)
+        await consumer.rewind({("robot.telemetry.v1", 0): 12, ("robot.telemetry.v1", 2): 5})
+
+    asyncio.run(scenario())
+    assert [(tp.topic, tp.partition, tp.offset) for tp in made[0].seeks] == [
+        ("robot.telemetry.v1", 0, 12),
+        ("robot.telemetry.v1", 2, 5),
+    ]
+
+
+# --- config ------------------------------------------------------------------------------------
+
+_ENV_NAMES = (
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "TELEMETRY_GROUP_ID",
+    "REDIS_URL",
+    "REDIS_PASSWORD",
+    "WORKER_HEALTH_FILE",
+    "TELEMETRY_COMMIT_EVERY_RECORDS",
+    "TELEMETRY_COMMIT_INTERVAL_MS",
+)
+
+
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in _ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_settings_defaults(clean_env: pytest.MonkeyPatch) -> None:
+    settings = WorkerSettings()
+    assert settings.kafka_bootstrap_servers == "127.0.0.1:9092"
+    assert settings.telemetry_group_id == "telemetry-ingest"
+    assert settings.redis_url == "redis://127.0.0.1:6379"
+    assert settings.redis_password_value() is None
+    assert settings.telemetry_commit_every_records == 100
+
+
+def test_settings_from_env_and_empty_means_unset(
+    clean_env: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clean_env.setenv("REDIS_PASSWORD", "test-only-secret")
+    clean_env.setenv("TELEMETRY_GROUP_ID", "")
+    clean_env.setenv("WORKER_HEALTH_FILE", str(tmp_path / "w.health"))
+    settings = WorkerSettings()
+    assert settings.redis_password_value() == "test-only-secret"
+    assert "test-only-secret" not in repr(settings)
+    assert settings.telemetry_group_id == "telemetry-ingest"
+    assert settings.worker_health_file == tmp_path / "w.health"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("REDIS_URL", "redis://:test-only-secret@127.0.0.1:6379"),
+        ("REDIS_URL", "http://127.0.0.1:6379"),
+        ("TELEMETRY_COMMIT_EVERY_RECORDS", "0"),
+    ],
+)
+def test_invalid_settings_name_the_variable_without_echoing_it(
+    clean_env: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    clean_env.setenv(name, value)
+    with pytest.raises(ValidationError) as caught:
+        WorkerSettings()
+    lines = describe_errors(caught.value)
+    assert lines
+    assert lines[0].startswith(f"{name}:")
+    assert all("test-only-secret" not in line for line in lines)
+
+
+# --- health file and signals -------------------------------------------------------------------
+
+
+def test_health_file_beats_and_clears(tmp_path: Path) -> None:
+    health = HealthFile(tmp_path / "worker.health")
+
+    async def scenario() -> None:
+        await health.beat()
+        assert health.path.read_text(encoding="utf-8").strip().endswith("+00:00")
+        await health.clear()
+        await health.clear()  # idempotent
+
+    asyncio.run(scenario())
+    assert not health.path.exists()
+
+
+def test_sigint_sets_the_stop_event_and_handlers_are_removed() -> None:
+    before = signal.getsignal(signal.SIGINT)
+
+    async def scenario() -> bool:
+        stop = asyncio.Event()
+        remove = install_stop_handlers(asyncio.get_running_loop(), stop)
+        try:
+            signal.raise_signal(signal.SIGINT)
+            await asyncio.wait_for(stop.wait(), timeout=5)
+            return stop.is_set()
+        finally:
+            remove()
+
+    assert asyncio.run(scenario())
+    if sys.platform == "win32":
+        assert signal.getsignal(signal.SIGINT) == before
+
+
+def test_log_lines_outside_a_record_carry_the_run_id() -> None:
+    import io
+    import json
+    import logging
+
+    from robofleet_telemetry_worker import logs
+
+    stream = io.StringIO()
+    logs.configure_logging(stream, level=logging.INFO)
+    logs.set_run_id("run-1")
+    try:
+        logs.get_logger("t").info("outside")
+        token = logs.correlation_id_var.set("event-7")
+        logs.get_logger("t").info("inside")
+        logs.correlation_id_var.reset(token)
+    finally:
+        logs._run_id = None
+    first, second = (json.loads(line) for line in stream.getvalue().splitlines())
+    assert first["correlation_id"] == "run-1"
+    assert second["correlation_id"] == "event-7"
+
+
+def test_main_exits_2_on_a_config_error_without_echoing_the_value(
+    clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from robofleet_telemetry_worker.__main__ import main
+
+    clean_env.setenv("REDIS_URL", "redis://:test-only-secret@127.0.0.1:6379")
+    assert main() == 2
+    err = capsys.readouterr().err
+    assert "robofleet-telemetry-worker: error: REDIS_URL:" in err
+    assert "test-only-secret" not in err
+
+
+def test_a_revoke_fired_by_close_can_still_commit() -> None:
+    # librdkafka revokes the partitions while the consumer closes; the worker's hook then commits
+    # anything still pending (e.g. after a failed shutdown commit). That commit must go through.
+    consumer, made = _consumer()
+
+    async def hook(partitions: list[tuple[str, int]], lost: bool) -> None:
+        await consumer.commit({partitions[0]: 42})
+
+    async def scenario() -> None:
+        await consumer.start(_no_assign, hook)
+        fake = made[0]
+        on_revoke = fake.subscribed["on_revoke"]
+
+        async def close_with_revoke() -> None:
+            await on_revoke(fake, [TopicPartition("robot.telemetry.v1", 0)])
+            fake.closed = True
+
+        fake.close = close_with_revoke  # type: ignore[method-assign]
+        await consumer.close()
+        await consumer.close()  # idempotent
+
+    asyncio.run(scenario())
+    assert [(tp.partition, tp.offset) for tp in made[0].committed[0]] == [(0, 42)]
+    assert made[0].closed

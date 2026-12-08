@@ -1,0 +1,177 @@
+"""Test helpers for the telemetry worker: fixture-based events and in-memory port fakes.
+
+The module name is unique across the workspace on purpose: every Python test folder is imported in
+pytest's prepend mode (no `__init__.py`), so two helpers with the same name would collide.
+"""
+
+import asyncio
+import copy
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from robofleet_telemetry_worker.application import (
+    AssignHandler,
+    CommitError,
+    ConsumedRecord,
+    PartitionKey,
+    RevokeHandler,
+    StoreRejectedError,
+    StoreUnavailableError,
+    WriteResult,
+)
+from robofleet_telemetry_worker.domain import LiveUpdate, epoch_ms
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "packages" / "event-contracts" / "examples"
+TOPIC = "robot.telemetry.v1"
+
+
+def _fixture(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((EXAMPLES / "valid" / name).read_text(encoding="utf-8"))
+    return data
+
+
+_TELEMETRY = _fixture("robot.telemetry.received.json")
+_HEARTBEAT = _fixture("robot.heartbeat.received.json")
+
+
+def _build(
+    base: dict[str, Any],
+    drop: Sequence[str],
+    envelope: dict[str, Any] | None,
+    payload: dict[str, Any],
+) -> bytes:
+    event = copy.deepcopy(base)
+    event["payload"].update(payload)
+    for name in drop:
+        event["payload"].pop(name, None)
+    if envelope:
+        event.update(envelope)
+    if "robot_id" in payload and not (envelope and "aggregate_id" in envelope):
+        event["aggregate_id"] = payload["robot_id"]
+    return json.dumps(event, separators=(",", ":")).encode()
+
+
+def telemetry_event(
+    *, drop: Sequence[str] = (), envelope: dict[str, Any] | None = None, **payload: Any
+) -> bytes:
+    """The telemetry golden fixture as compact JSON bytes, with payload/envelope overrides."""
+    return _build(_TELEMETRY, drop, envelope, payload)
+
+
+def heartbeat_event(
+    *, drop: Sequence[str] = (), envelope: dict[str, Any] | None = None, **payload: Any
+) -> bytes:
+    """The heartbeat golden fixture as compact JSON bytes, with payload/envelope overrides."""
+    return _build(_HEARTBEAT, drop, envelope, payload)
+
+
+def fixed_now() -> datetime:
+    return datetime(2026, 12, 6, 11, 30, 0, 262000, tzinfo=UTC)
+
+
+class FakeStore:
+    """In-memory LiveStateStore with the same sequence guard as the Lua script."""
+
+    def __init__(self) -> None:
+        self.hashes: dict[str, dict[str, str]] = {}
+        self.last_seen: dict[str, int] = {}
+        self.applied: list[LiveUpdate] = []
+        self.fail_next = 0  # number of upcoming apply() calls that raise
+        self.fail_sequences: set[int] = set()  # updates with these sequences always raise
+        self.reject_sequences: set[int] = set()  # these raise StoreRejectedError (poison)
+        self.on_apply: Callable[[LiveUpdate], None] | None = None  # e.g. to advance a fake clock
+        self.calls = 0
+        self.called = asyncio.Event()  # set on the first apply() call
+        self.closed = False
+
+    async def apply(self, update: LiveUpdate) -> WriteResult:
+        self.calls += 1
+        self.called.set()
+        if self.on_apply is not None:
+            self.on_apply(update)
+        if update.sequence in self.reject_sequences:
+            raise StoreRejectedError("WRONGTYPE fake")
+        if self.fail_next or update.sequence in self.fail_sequences:
+            self.fail_next = max(0, self.fail_next - 1)
+            raise StoreUnavailableError("fake store down")
+        current = self.hashes.setdefault(update.robot_id, {})
+        stored = current.get("last_sequence")
+        if stored is not None and update.sequence <= int(stored):
+            seen = current.get("last_seen_at")
+            if seen and update.occurred_at_ms > epoch_ms(seen):
+                return WriteResult.STALE_NEWER_EVENT_TIME
+            return WriteResult.STALE
+        # Like the Lua script: last_sequence comes from the guarded value, not from set_fields.
+        current["last_sequence"] = str(update.sequence)
+        current.update(update.set_fields)
+        for name in update.delete_fields:
+            current.pop(name, None)
+        if update.last_seen_score_ms is not None:
+            previous = self.last_seen.get(update.robot_id, update.last_seen_score_ms)
+            self.last_seen[update.robot_id] = max(previous, update.last_seen_score_ms)
+        self.applied.append(update)
+        return WriteResult.APPLIED
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class FakeConsumer:
+    """ConsumerPort fake: serves scripted batches, records commits and rewinds, can trigger a
+    revoke. At start it assigns every partition its batches use (or `assigned`, if given)."""
+
+    def __init__(
+        self,
+        batches: list[list[ConsumedRecord]],
+        assigned: list[PartitionKey] | None = None,
+    ) -> None:
+        self.batches = list(batches)
+        self.assigned = (
+            assigned
+            if assigned is not None
+            else sorted({(r.topic, r.partition) for batch in batches for r in batch})
+        )
+        self.rewinds: list[dict[PartitionKey, int]] = []
+        self.commits: list[dict[PartitionKey, int]] = []
+        self.closed = False
+        self.fail_commits = 0
+        self.on_empty: asyncio.Event | None = None  # set when the script runs out
+        # poll index -> async hook run before that poll is served (e.g. to fire a revoke)
+        self.before_batch: dict[int, Callable[[], Awaitable[None]]] = {}
+        self.revoke_handler: RevokeHandler | None = None
+        self._served = 0
+
+    async def start(self, on_assign: AssignHandler, on_revoke: RevokeHandler) -> None:
+        self.revoke_handler = on_revoke
+        await on_assign(list(self.assigned))
+
+    async def poll_batch(self) -> list[ConsumedRecord]:
+        hook = self.before_batch.get(self._served)
+        if hook is not None:
+            await hook()
+        self._served += 1
+        if self.batches:
+            return self.batches.pop(0)
+        if self.on_empty is not None:
+            self.on_empty.set()
+        await asyncio.sleep(0)
+        return []
+
+    async def commit(self, offsets: dict[PartitionKey, int]) -> None:
+        if self.fail_commits:
+            self.fail_commits -= 1
+            raise CommitError("fake commit failure")
+        self.commits.append(dict(offsets))
+
+    async def rewind(self, positions: dict[PartitionKey, int]) -> None:
+        self.rewinds.append(dict(positions))
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def record(value: bytes | None, offset: int, partition: int = 0) -> ConsumedRecord:
+    return ConsumedRecord(topic=TOPIC, partition=partition, offset=offset, value=value)

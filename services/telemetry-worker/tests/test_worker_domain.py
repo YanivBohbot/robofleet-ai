@@ -1,0 +1,193 @@
+"""Domain mapping: a validated event -> the live:v1 hash update (pure, no I/O)."""
+
+import json
+import math
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
+
+from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
+from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
+from robofleet_telemetry_worker.domain import (
+    NonFiniteNumberError,
+    format_number,
+    format_timestamp,
+    from_heartbeat,
+    from_telemetry,
+)
+
+# The live.v1 number pattern (read-models/live.v1.schema.json).
+NUMBER = re.compile(r"^-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][-+]?[0-9]+)?$")
+TIMESTAMP = re.compile(
+    r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+    r"([.][0-9]{1,6})?Z$"
+)
+NOW = datetime(2026, 12, 6, 11, 30, 0, 262000, tzinfo=UTC)
+# 2026-12-06T11:30:00.250Z, the fixtures' occurred_at, in epoch milliseconds.
+OCCURRED_MS = int(datetime(2026, 12, 6, 11, 30, 0, tzinfo=UTC).timestamp()) * 1000 + 250
+
+
+def _telemetry(drop: tuple[str, ...] = (), **payload: Any) -> RobotTelemetryReceived:
+    return RobotTelemetryReceived.model_validate_json(telemetry_event(drop=drop, **payload))
+
+
+def _heartbeat(drop: tuple[str, ...] = (), **payload: Any) -> RobotHeartbeatReceived:
+    return RobotHeartbeatReceived.model_validate_json(heartbeat_event(drop=drop, **payload))
+
+
+def test_telemetry_fixture_maps_every_live_field() -> None:
+    raw = (EXAMPLES / "valid" / "robot.telemetry.received.json").read_bytes()
+    update = from_telemetry(RobotTelemetryReceived.model_validate_json(raw), NOW)
+
+    assert update.robot_id == "rbt-wh1-003"
+    assert update.sequence == 1842
+    assert update.set_fields == {
+        "x_m": "12.4",
+        "y_m": "3.75",
+        "yaw_rad": "1.5708",
+        "battery_percentage": "76.5",
+        "charging": "false",
+        "temperature_c": "41.2",
+        "operational_status": "EXECUTING_MISSION",
+        "mission_id": "0193a7c4-2222-7b3a-9c4d-5e6f7a8b9c0d",
+        "mission_progress_percent": "42.0",
+        "last_seen_at": "2026-12-06T11:30:00.250Z",
+        "updated_at": "2026-12-06T11:30:00.262Z",
+    }
+    # last_sequence is written by the store from update.sequence, inside the guard (one value).
+    assert "last_sequence" not in update.set_fields
+    assert update.occurred_at_ms == OCCURRED_MS
+    assert update.delete_fields == ()
+    # Telemetry never touches liveness: connectivity and the last_seen ZSET follow heartbeats.
+    assert "connectivity" not in update.set_fields
+    assert update.last_seen_score_ms is None
+
+
+def test_faulted_sensors_are_deleted_not_written_empty() -> None:
+    raw = (EXAMPLES / "valid" / "robot.telemetry.received--sensor-faults.json").read_bytes()
+    update = from_telemetry(RobotTelemetryReceived.model_validate_json(raw), NOW)
+
+    assert "temperature_c" in update.delete_fields
+    assert "temperature_c" not in update.set_fields
+    assert all(value != "" for value in update.set_fields.values())
+
+
+def test_null_pose_and_battery_percentage_delete_their_fields() -> None:
+    battery = {"percentage": None, "charging": True, "voltage_v": None}
+    update = from_telemetry(_telemetry(pose=None, battery=battery), NOW)
+
+    assert set(update.delete_fields) >= {"x_m", "y_m", "yaw_rad", "battery_percentage"}
+    assert update.set_fields["charging"] == "true"
+
+
+def test_null_mission_deletes_both_mission_fields() -> None:
+    update = from_telemetry(_telemetry(mission=None), NOW)
+
+    assert set(update.delete_fields) >= {"mission_id", "mission_progress_percent"}
+    assert "mission_id" not in update.set_fields
+
+
+def test_fields_the_event_does_not_carry_are_left_unchanged() -> None:
+    # operational_status and mission are optional: absent means "not reported", not "unknown".
+    update = from_telemetry(_telemetry(drop=("operational_status", "mission")), NOW)
+
+    touched = set(update.set_fields) | set(update.delete_fields)
+    assert "operational_status" not in touched
+    assert "mission_id" not in touched
+    assert "mission_progress_percent" not in touched
+
+
+def test_heartbeat_marks_online_and_scores_last_seen_in_epoch_ms() -> None:
+    raw = (EXAMPLES / "valid" / "robot.heartbeat.received.json").read_bytes()
+    update = from_heartbeat(RobotHeartbeatReceived.model_validate_json(raw), NOW)
+
+    assert update.set_fields == {
+        "connectivity": "ONLINE",
+        "operational_status": "EXECUTING_MISSION",
+        "last_seen_at": "2026-12-06T11:30:00.250Z",
+        "updated_at": "2026-12-06T11:30:00.262Z",
+    }
+    assert update.sequence == 601
+    assert update.delete_fields == ()
+    assert update.last_seen_score_ms == OCCURRED_MS
+    assert update.occurred_at_ms == OCCURRED_MS
+
+
+def test_heartbeat_without_status_leaves_status_unchanged() -> None:
+    update = from_heartbeat(_heartbeat(drop=("operational_status",)), NOW)
+
+    assert "operational_status" not in update.set_fields
+    assert "operational_status" not in update.delete_fields
+
+
+def test_heartbeat_with_a_calendar_invalid_date_is_rejected() -> None:
+    # The Timestamp pattern lets Feb 30 through; the epoch-ms conversion must not.
+    event = _heartbeat()
+    event.occurred_at.root = "2026-02-30T00:00:00Z"
+    with pytest.raises(ValueError, match="occurred_at"):
+        from_heartbeat(event, NOW)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (12.4, "12.4"),
+        (0.0, "0.0"),
+        (-3.5, "-3.5"),
+        (1.2e-05, "1.2e-05"),
+        (1.5e20, "1.5e+20"),
+        (1e16, "1e+16"),
+        (42, "42.0"),
+        (5e-324, "5e-324"),
+    ],
+)
+def test_format_number_matches_the_live_pattern(value: float, expected: str) -> None:
+    text = format_number(value)
+    assert text == expected
+    assert NUMBER.fullmatch(text)
+    assert float(text) == value
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_format_number_refuses_non_finite_values(value: float) -> None:
+    with pytest.raises(NonFiniteNumberError):
+        format_number(value)
+
+
+def test_non_finite_sensor_value_from_json_is_refused() -> None:
+    # Pydantic accepts NaN/Infinity tokens from JSON by default; the mapping must catch them.
+    raw = telemetry_event().replace(b'"temperature_c":41.2', b'"temperature_c":NaN')
+    event = RobotTelemetryReceived.model_validate_json(raw)
+    assert math.isnan(event.payload.temperature_c or 0.0)
+    with pytest.raises(NonFiniteNumberError, match="temperature_c"):
+        from_telemetry(event, NOW)
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        NOW,
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+        datetime(2026, 1, 2, 3, 4, 5, 1, tzinfo=UTC),
+    ],
+)
+def test_format_timestamp_is_rfc3339_utc_with_z(now: datetime) -> None:
+    text = format_timestamp(now)
+    assert TIMESTAMP.fullmatch(text), text
+    assert text.endswith("Z")
+    assert "+00:00" not in text
+
+
+def test_format_timestamp_converts_other_offsets_to_utc() -> None:
+    from datetime import timedelta, timezone
+
+    local = datetime(2026, 1, 2, 5, 4, 5, tzinfo=timezone(timedelta(hours=2)))
+    assert format_timestamp(local) == "2026-01-02T03:04:05.000Z"
+
+
+def test_fixture_helper_builds_the_canonical_fixture() -> None:
+    # Guard for the helper the other tests rely on.
+    assert json.loads(telemetry_event())["payload"]["sequence"] == 1842

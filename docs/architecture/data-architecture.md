@@ -1,6 +1,6 @@
 # Data Architecture
 
-> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07). Redis comes in Phase 1, MongoDB in Phase 2. Last updated 2026-12-07. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
+> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), and the telemetry worker writes the Redis `live:v1` keys (P1-10). MongoDB comes in Phase 2. Last updated 2026-12-08. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
 
 ## 1. Ownership: one writer per store
 
@@ -105,11 +105,19 @@ To verify in Phase 2 against the MongoDB docs:
 
 | Key | Type | Fields / members | Writer |
 |---|---|---|---|
-| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, updated_at` | worker |
-| `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms) | worker |
-| `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker |
+| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, updated_at` | worker (**implemented**, P1-10) |
+| `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms), only ever raised (`ZADD GT`) | worker (**implemented**, P1-10) |
+| `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker (proposed, Phase 2) |
 
 The key prefix carries a version (`v1`). A breaking change writes `v2` keys in parallel until all readers have migrated.
+
+**Writer (Implemented in P1-10, [`services/telemetry-worker`](../../services/telemetry-worker/README.md)).** Each update is one Lua script. It checks the key types first, so a wrong type fails before any write. Then, only when the incoming sequence is greater than `last_sequence` (compared byte by byte as decimal strings), it runs `ZADD GT` and `HSET` (`last_sequence` comes from the compared value itself), then `HDEL`, all atomically. The rules:
+
+- a `null` event value deletes the field;
+- a field the event leaves out keeps its value (a heartbeat never erases the pose);
+- `connectivity` becomes `ONLINE` on a heartbeat.
+
+Still proposed for Phase 2: the dedupe key, TTLs on the live keys, STALE and OFFLINE, and a fix for producer sequence resets (backlog P2-09).
 
 **Hash encoding (Implemented as a contract in P1-04).** The hash is contract-tested in both languages: [`read-models/live.v1.schema.json`](../../packages/event-contracts/schemas/read-models/live.v1.schema.json) describes the `HGETALL` result, with golden fixtures, a generated TS type and a generated Pydantic model. Redis hashes hold only strings and cannot hold `null`, so:
 
@@ -143,7 +151,7 @@ flowchart LR
   B -. "after Mongo + Redis succeed" .-> CO[commit offsets]
 ```
 
-**Ordering safeguard:** the live state is updated only when `payload.sequence` is greater than the stored `last_sequence`. That way a redelivered or out-of-order sample can never roll the state back.
+**Ordering safeguard:** the live state is updated only when `payload.sequence` is greater than the stored `last_sequence`. That way a redelivered or out-of-order sample can never roll the state back. **Implemented** in P1-10 (atomic Lua script; Testcontainers-tested). In the diagram, only the validation, the live update and the commit after the write exist so far. The DLQ, dedupe, Mongo batch and liveness monitor are Phase 2.
 
 **Backpressure:** when Mongo writes slow down and the buffer passes its high-water mark, the worker **pauses** its assigned partitions and resumes below the low-water mark. Kafka then absorbs the backlog, and lag becomes the visible signal.
 
