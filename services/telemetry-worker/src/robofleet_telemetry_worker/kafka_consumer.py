@@ -1,0 +1,197 @@
+"""Kafka adapter of ConsumerPort: `confluent_kafka.aio.AIOConsumer` (ADR-0013, spike finding 2).
+
+- Group `telemetry-ingest` (TELEMETRY_GROUP_ID), topic `robot.telemetry.v1`.
+- `enable.auto.commit=false`: offsets are committed explicitly, synchronously, and only for
+  records whose Redis write succeeded (application.TelemetryWorker). `auto.offset.reset=earliest`:
+  a new group starts from the oldest retained record (the live state is rebuildable from Kafka).
+- `consume(num_messages, timeout)` amortizes AIOConsumer's thread-pool hop over a batch. The short
+  timeout keeps a stop request noticed within about `poll_timeout_s`. A consume call in flight is
+  never cancelled: its executor thread would keep running and `close()` would queue behind it.
+- AIOConsumer runs callbacks on the event loop and awaits them, so `on_revoke`, `on_lost`,
+  `on_assign` and `error_cb` must be coroutines. A commit made from `on_revoke` is a re-entrant
+  call that AIOConsumer admits (see `_common.ReentryContext`).
+- Bootstrap with 127.0.0.1, never localhost (ADR-0013).
+"""
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from confluent_kafka import KafkaError, KafkaException, TopicPartition
+from confluent_kafka.aio import AIOConsumer
+
+from .application import (
+    AssignHandler,
+    CommitError,
+    ConsumedRecord,
+    PartitionKey,
+    RevokeHandler,
+)
+from .logs import get_logger
+
+TELEMETRY_TOPIC = "robot.telemetry.v1"
+
+_log = get_logger("kafka")
+
+
+class KafkaConsumerError(Exception):
+    """A fatal consumer error (librdkafka says the client cannot recover)."""
+
+
+def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> dict[str, Any]:
+    return {
+        "bootstrap.servers": bootstrap_servers,
+        "group.id": group_id,
+        "client.id": client_id,
+        "enable.auto.commit": False,
+        "auto.offset.reset": "earliest",
+        # Explicit, so the store-retry budget (application.WorkerOptions) can be checked against
+        # it: the worker must call consume() again within this interval or it leaves the group.
+        "max.poll.interval.ms": 300_000,
+        # librdkafka's own logs go through the JSON logger (AIOConsumer forwards them to the loop).
+        "logger": logging.getLogger("robofleet_telemetry_worker.librdkafka"),
+    }
+
+
+AIOConsumerFactory = Callable[[dict[str, Any]], Any]
+
+
+def _keys(partitions: list[TopicPartition]) -> list[PartitionKey]:
+    return [(tp.topic, tp.partition) for tp in partitions]
+
+
+class KafkaTelemetryConsumer:
+    def __init__(
+        self,
+        config: dict[str, Any],
+        *,
+        topic: str = TELEMETRY_TOPIC,
+        batch_size: int = 100,
+        poll_timeout_s: float = 0.5,
+        factory: AIOConsumerFactory = AIOConsumer,
+    ) -> None:
+        self._config = {**config, "error_cb": self._on_error}
+        self._topic = topic
+        self._batch_size = batch_size
+        self._poll_timeout_s = poll_timeout_s
+        self._factory = factory
+        self._consumer: Any = None
+        self._closing = False
+        self._on_assign: AssignHandler | None = None
+        self._on_revoke: RevokeHandler | None = None
+        self._fatal: KafkaError | None = None
+
+    async def start(self, on_assign: AssignHandler, on_revoke: RevokeHandler) -> None:
+        # AIOConsumer needs the running loop, so it is created here and not in __init__.
+        self._on_assign = on_assign
+        self._on_revoke = on_revoke
+        self._consumer = self._factory(self._config)
+        await self._consumer.subscribe(
+            [self._topic],
+            on_assign=self._assigned,
+            on_revoke=self._revoked,
+            on_lost=self._lost,
+        )
+        _log.info("kafka consumer subscribed", extra={"fields": {"topic": self._topic}})
+
+    async def poll_batch(self) -> list[ConsumedRecord]:
+        self._raise_if_fatal()
+        messages = await self._consumer.consume(
+            num_messages=self._batch_size, timeout=self._poll_timeout_s
+        )
+        records: list[ConsumedRecord] = []
+        for message in messages:
+            error: KafkaError | None = message.error()
+            if error is not None:
+                if error.fatal():
+                    raise KafkaConsumerError(f"fatal consumer error: {error.str()}")
+                _log.warning(
+                    "kafka consumer error",
+                    extra={"fields": {"error": error.str(), "error_code": error.name()}},
+                )
+                continue
+            records.append(
+                ConsumedRecord(
+                    topic=message.topic(),
+                    partition=message.partition(),
+                    offset=message.offset(),
+                    value=message.value(),
+                )
+            )
+        self._raise_if_fatal()
+        return records
+
+    async def commit(self, offsets: dict[PartitionKey, int]) -> None:
+        partitions = [
+            TopicPartition(topic, partition, offset)
+            for (topic, partition), offset in offsets.items()
+        ]
+        try:
+            result: list[TopicPartition] = await self._consumer.commit(
+                offsets=partitions, asynchronous=False
+            )
+        except KafkaException as error:
+            raise CommitError(f"commit failed: {error}") from error
+        failed = [f"{tp.topic}[{tp.partition}]: {tp.error}" for tp in result or [] if tp.error]
+        if failed:
+            raise CommitError(f"commit failed for {', '.join(failed)}")
+        _log.debug(
+            "offsets committed",
+            extra={"fields": {"offsets": {f"{t}[{p}]": o for (t, p), o in offsets.items()}}},
+        )
+
+    async def rewind(self, positions: dict[PartitionKey, int]) -> None:
+        """Seek owned partitions back to records fetched but not handled (batch deadline). The next
+        consume() starts there, so nothing is skipped."""
+        for (topic, partition), offset in positions.items():
+            await self._consumer.seek(TopicPartition(topic, partition, offset))
+        _log.info(
+            "partitions rewound",
+            extra={"fields": {"positions": {f"{t}[{p}]": o for (t, p), o in positions.items()}}},
+        )
+
+    async def close(self) -> None:
+        """Leave the group and free the pool. Idempotent. The reference is kept until close()
+        returns: closing fires a final revoke, whose hook may commit what is still pending (after a
+        failed shutdown commit). AIOConsumer admits that re-entrant commit while it closes."""
+        if self._consumer is None or self._closing:
+            return
+        self._closing = True
+        try:
+            await self._consumer.close()
+        finally:
+            self._consumer = None
+        _log.info("kafka consumer closed")
+
+    # --- callbacks (coroutines, run on the event loop by AIOConsumer) ----------------------------
+
+    async def _assigned(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        if self._on_assign is not None:
+            await self._on_assign(_keys(partitions))
+        _log.info(
+            "partitions assigned",
+            extra={"fields": {"partitions": [f"{t}[{p}]" for t, p in _keys(partitions)]}},
+        )
+
+    async def _revoked(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        if self._on_revoke is not None:
+            await self._on_revoke(_keys(partitions), False)
+
+    async def _lost(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        if self._on_revoke is not None:
+            await self._on_revoke(_keys(partitions), True)
+
+    async def _on_error(self, error: KafkaError) -> None:
+        # Mostly transient (broker down, all brokers down): librdkafka reconnects by itself.
+        if error.fatal():
+            self._fatal = error
+        _log.warning(
+            "kafka client error",
+            extra={
+                "fields": {"error": error.str(), "error_code": error.name(), "fatal": error.fatal()}
+            },
+        )
+
+    def _raise_if_fatal(self) -> None:
+        if self._fatal is not None:
+            raise KafkaConsumerError(f"fatal consumer error: {self._fatal.str()}")

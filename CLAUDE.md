@@ -3,7 +3,7 @@
 A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
 Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
 
-**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06), robot registry (P1-07), simulator connected to the platform (P1-09, in review). Next: the telemetry worker (P1-10).** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06), robot registry (P1-07), simulator connected to the platform (P1-09, in review), telemetry worker (P1-10, in review). Next: the live-state API (P1-11).** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
 
 ## Non-negotiable constraints
 
@@ -49,7 +49,8 @@ Setup once: `pnpm install` (also installs the lefthook git hooks), `pnpm --filte
 | `pnpm --filter @robofleet/event-contracts gen` | Regenerate the TS types and Pydantic models after a schema change; commit `gen/` with it |
 | `uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --duration-s 10 --real-time-factor 0` | Run the simulator and print its events as JSON lines |
 | `uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --sink kafka --duration-s 10 --real-time-factor 0` | Log in with the simulator service account, register the 5 robots (idempotent), then publish to `robot.telemetry.v1` (needs `pnpm infra:up`, a migrated and seeded backend running, and the `SIM_*` / `KAFKA_BOOTSTRAP_SERVERS` variables of `.env.example`) |
-| `uv run pytest -m integration` | Python Testcontainers tests (KafkaSink against `apache/kafka:4.4.0`, needs Docker). The default `pytest` run excludes them |
+| `uv run --env-file .env robofleet-telemetry-worker` | Run the telemetry worker: consume `robot.telemetry.v1` (group `telemetry-ingest`) and update the Redis `live:v1` hashes. Stop it with Ctrl+C (or SIGTERM): it commits and exits 0 (needs `pnpm infra:up`; variables in `.env.example`, see `services/telemetry-worker/README.md`) |
+| `uv run pytest -m integration` | Python Testcontainers tests (simulator KafkaSink, telemetry worker against `apache/kafka:4.4.0` and `redis:8.12.0-alpine`, needs Docker; `-k telemetry` runs the worker's only). The default `pytest` run excludes them |
 | `pnpm --filter @robofleet/backend build` then `pnpm --filter @robofleet/backend start` | Build and run the backend on 127.0.0.1:3000 with the root `.env` (needs `pnpm infra:up` for `/health/ready`) |
 | `pnpm --filter @robofleet/backend test:int` | Build the backend, migrate and seed a PostgreSQL container, then run the backend against it and Redis (Testcontainers, needs Docker) |
 | `pnpm --filter @robofleet/backend db:generate` | Generate the Prisma Client (gitignored, ADR-0014). `pnpm verify`, `build`, `typecheck` and CI run it for you |

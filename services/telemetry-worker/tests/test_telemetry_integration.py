@@ -1,0 +1,636 @@
+"""Telemetry worker against a real broker and a real Redis (Testcontainers, needs Docker).
+
+    uv run pytest -m integration -k telemetry
+
+Images match infrastructure/compose: `apache/kafka:4.4.0` (generic DockerContainer, see the
+simulator's test_kafka_integration.py and ADR-0013 finding 8) and `redis:8.12.0-alpine` with
+`--requirepass`, so password auth is exercised. Both are published on 127.0.0.1 only.
+
+Each test uses its own topic and consumer group, so tests do not see each other's records.
+"""
+
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+import redis
+from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
+from confluent_kafka.admin import AdminClient, NewTopic  # type: ignore[attr-defined]
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+from testcontainers.core.container import DockerContainer
+from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
+
+from robofleet_telemetry_worker.application import (
+    Outcome,
+    RecordProcessor,
+    StoreRejectedError,
+    StoreUnavailableError,
+    TelemetryWorker,
+    WorkerOptions,
+    WriteResult,
+)
+from robofleet_telemetry_worker.domain import LiveUpdate
+from robofleet_telemetry_worker.kafka_consumer import (
+    TELEMETRY_TOPIC,
+    KafkaTelemetryConsumer,
+    consumer_config,
+)
+from robofleet_telemetry_worker.redis_store import (
+    LAST_SEEN_KEY,
+    RedisLiveStateStore,
+    create_redis_client,
+)
+
+pytestmark = pytest.mark.integration
+
+KAFKA_IMAGE = "apache/kafka:4.4.0"  # keep in step with infrastructure/compose/compose.yaml
+REDIS_IMAGE = "redis:8.12.0-alpine"  # keep in step with infrastructure/compose/compose.yaml
+REDIS_PASSWORD = "test-only-redis-password"
+PARTITIONS = 3
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def _publish_on_loopback(container: DockerContainer, container_port: int, host_port: int) -> None:
+    # with_bind_ports() would bind 0.0.0.0; docker-py accepts a (host_ip, host_port) tuple.
+    cast(dict[str, Any], container.ports)[f"{container_port}/tcp"] = ("127.0.0.1", host_port)
+
+
+@pytest.fixture(scope="module")
+def bootstrap() -> Iterator[str]:
+    port = _free_port()
+    container = DockerContainer(KAFKA_IMAGE).with_envs(
+        KAFKA_NODE_ID="1",
+        KAFKA_PROCESS_ROLES="broker,controller",
+        KAFKA_LISTENERS=f"PLAINTEXT://:{port},CONTROLLER://:9093",
+        KAFKA_ADVERTISED_LISTENERS=f"PLAINTEXT://127.0.0.1:{port}",
+        KAFKA_LISTENER_SECURITY_PROTOCOL_MAP="CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+        KAFKA_CONTROLLER_LISTENER_NAMES="CONTROLLER",
+        KAFKA_CONTROLLER_QUORUM_VOTERS="1@localhost:9093",
+        KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR="1",
+        KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR="1",
+        KAFKA_TRANSACTION_STATE_LOG_MIN_ISR="1",
+        KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR="1",
+        KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR="1",
+        KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS="0",
+        KAFKA_AUTO_CREATE_TOPICS_ENABLE="false",
+        KAFKA_HEAP_OPTS="-Xms256m -Xmx512m",
+    )
+    _publish_on_loopback(container, port, port)
+    with container:
+        address = f"127.0.0.1:{port}"
+        admin = AdminClient({"bootstrap.servers": address})
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                admin.list_topics(timeout=2)
+                break
+            except KafkaException:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.5)
+        yield address
+
+
+@pytest.fixture(scope="module")
+def redis_url() -> Iterator[str]:
+    port = _free_port()
+    container = DockerContainer(REDIS_IMAGE).with_command(
+        ["redis-server", "--requirepass", REDIS_PASSWORD, "--save", "", "--appendonly", "no"]
+    )
+    _publish_on_loopback(container, 6379, port)
+    with container:
+        client = redis.Redis(host="127.0.0.1", port=port, password=REDIS_PASSWORD)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                client.ping()
+                break
+            except redis.RedisError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        client.close()
+        yield f"redis://127.0.0.1:{port}"
+
+
+@pytest.fixture
+def sync_redis(redis_url: str) -> Iterator["redis.Redis"]:
+    client = redis.Redis.from_url(redis_url, password=REDIS_PASSWORD, decode_responses=True)
+    client.flushall()
+    yield client
+    client.close()
+
+
+def _create_topic(bootstrap: str, name: str, partitions: int = PARTITIONS) -> None:
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    futures = admin.create_topics([NewTopic(name, num_partitions=partitions, replication_factor=1)])
+    futures[name].result(timeout=30)
+
+
+def _produce(bootstrap: str, topic: str, events: list[bytes]) -> None:
+    producer = Producer({"bootstrap.servers": bootstrap, "acks": "all", "enable.idempotence": True})
+    for value in events:
+        try:
+            key = json.loads(value)["aggregate_id"]
+        except ValueError:
+            key = "rbt-garbage"
+        producer.produce(topic, value, key)
+    assert producer.flush(30) == 0
+
+
+def _committed(bootstrap: str, group: str, topic: str, partitions: int = PARTITIONS) -> int:
+    """Sum of the committed offsets of a group over the topic's partitions (-1001 = none -> 0)."""
+    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group})
+    try:
+        offsets = consumer.committed(
+            [TopicPartition(topic, p) for p in range(partitions)], timeout=10
+        )
+    finally:
+        consumer.close()
+    return sum(max(tp.offset, 0) for tp in offsets)
+
+
+class _NeverCommits(KafkaTelemetryConsumer):
+    """Simulates a crash after the Redis writes and before any commit."""
+
+    async def commit(self, offsets: dict[tuple[str, int], int]) -> None:
+        return None
+
+
+class _RunningWorker:
+    """One worker (real adapters) running as a task; several can share one event loop."""
+
+    def __init__(
+        self, bootstrap: str, redis_url: str, *, topic: str, group: str, commit_fails: bool = False
+    ) -> None:
+        self.store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        consumer_class = _NeverCommits if commit_fails else KafkaTelemetryConsumer
+        self.consumer = consumer_class(
+            consumer_config(bootstrap, group, f"it-{uuid.uuid4().hex[:8]}"),
+            topic=topic,
+            poll_timeout_s=0.2,
+        )
+        self.stop_event = asyncio.Event()
+        # Large thresholds: the only commits are the shutdown and revoke ones, so counts are exact.
+        options = WorkerOptions(commit_every_records=10_000, commit_interval_s=3600.0)
+        self.worker = TelemetryWorker(
+            self.consumer, RecordProcessor(self.store), stop=self.stop_event, options=options
+        )
+        self.task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self.worker.run())
+
+    async def wait_until(self, condition: Callable[[], bool], timeout_s: float = 60.0) -> None:
+        assert self.task is not None
+        for _ in range(int(timeout_s / 0.1)):
+            if condition():
+                return
+            if self.task.done():
+                self.task.result()  # re-raise the worker's error
+                pytest.fail("worker stopped early")
+            await asyncio.sleep(0.1)
+        pytest.fail(f"worker did not reach the expected state: {dict(self.worker.counts)}")
+
+    async def stop(self) -> None:
+        assert self.task is not None
+        try:
+            self.stop_event.set()
+            await asyncio.wait_for(self.task, timeout=30)
+        finally:
+            await self.consumer.close()
+            await self.store.close()
+
+
+async def _run_worker(
+    bootstrap: str,
+    redis_url: str,
+    *,
+    topic: str,
+    group: str,
+    until: Callable[[TelemetryWorker], bool],
+    commit_fails: bool = False,
+) -> TelemetryWorker:
+    """Run the real adapters until `until(worker)`, then stop gracefully (final commit)."""
+    running = _RunningWorker(
+        bootstrap, redis_url, topic=topic, group=group, commit_fails=commit_fails
+    )
+    running.start()
+    try:
+        await running.wait_until(lambda: until(running.worker))
+    finally:
+        await running.stop()
+    return running.worker
+
+
+def _processed(worker: TelemetryWorker) -> int:
+    return sum(worker.counts.values())
+
+
+def _live_validator() -> Draft202012Validator:
+    schemas = EXAMPLES.parent / "schemas"
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in schemas.rglob("*.schema.json")]
+    registry: Registry[Any] = Registry().with_resources(
+        (doc["$id"], Resource.from_contents(doc)) for doc in docs
+    )
+    schema = json.loads((schemas / "read-models" / "live.v1.schema.json").read_text("utf-8"))
+    return Draft202012Validator(schema, registry=registry)
+
+
+# --- Lua script on a real Redis ----------------------------------------------------------------
+
+
+def _update(sequence: int, robot_id: str = "rbt-lua", **fields: Any) -> LiveUpdate:
+    return LiveUpdate(
+        robot_id=robot_id,
+        sequence=sequence,
+        occurred_at_ms=fields.get("at_ms", 1_000),
+        set_fields=dict(fields.get("set", {})),
+        delete_fields=tuple(fields.get("delete", ())),
+        last_seen_score_ms=fields.get("score"),
+    )
+
+
+A, S = WriteResult.APPLIED, WriteResult.STALE
+
+
+def test_lua_script_guards_the_sequence_atomically(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    big = 2**53  # beyond exact doubles: the script compares decimal strings, not Lua numbers
+
+    async def scenario() -> list[WriteResult]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            await store.check()
+            return [
+                await store.apply(_update(5, set={"x_m": "1.0", "temperature_c": "40.0"})),
+                await store.apply(_update(5, set={"x_m": "9.0"})),  # replay
+                await store.apply(_update(4, set={"x_m": "9.0"})),  # older
+                await store.apply(_update(10, set={"x_m": "2.0"}, delete=["temperature_c"])),
+                await store.apply(_update(9, set={"x_m": "9.0"})),  # "9" > "10" as text only
+                await store.apply(_update(big, score=2_000)),
+                await store.apply(_update(big + 1, score=1_000)),  # ZADD GT keeps 2000
+                await store.apply(_update(big, set={"x_m": "9.0"})),
+            ]
+        finally:
+            await store.close()
+
+    results = asyncio.run(scenario())
+    assert results == [A, S, S, A, S, A, A, S]
+    state = sync_redis.hgetall("live:v1:robot:rbt-lua")
+    # last_sequence is written by the script from the guarded value.
+    assert state == {"last_sequence": str(big + 1), "x_m": "2.0"}
+    assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-lua") == 2_000
+
+
+def test_lua_script_reports_a_stale_sequence_with_a_newer_event_time(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    async def scenario() -> list[WriteResult]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            seen = {"last_seen_at": "1970-01-01T00:00:10Z"}  # 10_000 ms
+            return [
+                await store.apply(_update(50, at_ms=10_000, set=seen)),
+                await store.apply(_update(40, at_ms=9_000)),  # out of order: plain stale
+                await store.apply(_update(3, at_ms=20_000)),  # newer event, lower sequence
+            ]
+        finally:
+            await store.close()
+
+    assert asyncio.run(scenario()) == [A, S, WriteResult.STALE_NEWER_EVENT_TIME]
+    assert sync_redis.hget("live:v1:robot:rbt-lua", "last_sequence") == "50"
+
+
+def test_lua_script_refuses_wrong_key_types_before_any_write(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    sync_redis.set("live:v1:robot:rbt-wrong", "not a hash")
+    sync_redis.set(LAST_SEEN_KEY, "not a zset")
+
+    async def scenario() -> list[str]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        errors = []
+        try:
+            for update in (
+                _update(1, robot_id="rbt-wrong", set={"x_m": "1.0"}),
+                _update(1, robot_id="rbt-fresh", set={"x_m": "1.0"}, score=5),  # heartbeat
+            ):
+                try:
+                    await store.apply(update)
+                except StoreRejectedError as error:
+                    errors.append(str(error))
+        finally:
+            await store.close()
+        return errors
+
+    errors = asyncio.run(scenario())
+    assert len(errors) == 2
+    assert all("WRONGTYPE" in error for error in errors)
+    # Nothing half-applied: the heartbeat's hash was never created.
+    assert sync_redis.exists("live:v1:robot:rbt-fresh") == 0
+    assert sync_redis.get("live:v1:robot:rbt-wrong") == "not a hash"
+
+
+def test_wrong_redis_password_fails_the_startup_check(redis_url: str) -> None:
+    async def scenario() -> None:
+        store = RedisLiveStateStore(create_redis_client(redis_url, "not-the-password"))
+        try:
+            await store.check()
+        finally:
+            await store.close()
+
+    with pytest.raises(StoreUnavailableError, match="ping"):
+        asyncio.run(scenario())
+
+
+# --- end to end: Kafka -> worker -> Redis ------------------------------------------------------
+
+
+def test_events_land_in_the_live_hash_and_offsets_are_committed(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.e2e.v1", "it-e2e"
+    _create_topic(bootstrap, topic)
+    events = [
+        telemetry_event(robot_id="rbt-it-a", sequence=1),
+        heartbeat_event(robot_id="rbt-it-a", sequence=2),
+        telemetry_event(robot_id="rbt-it-b", sequence=7, temperature_c=None),
+        b"not json",  # invalid: logged, skipped, offset still committed
+    ]
+    _produce(bootstrap, topic, events)
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap,
+            redis_url,
+            topic=topic,
+            group=group,
+            until=lambda w: _processed(w) >= len(events),
+        )
+    )
+
+    assert worker.counts[Outcome.APPLIED] == 3
+    assert worker.counts[Outcome.INVALID] == 1
+    a = sync_redis.hgetall("live:v1:robot:rbt-it-a")
+    assert a["connectivity"] == "ONLINE"
+    assert (a["x_m"], a["y_m"], a["yaw_rad"]) == ("12.4", "3.75", "1.5708")
+    assert a["last_sequence"] == "2"
+    assert a["last_seen_at"] == "2026-12-06T11:30:00.250Z"
+    b = sync_redis.hgetall("live:v1:robot:rbt-it-b")
+    assert "temperature_c" not in b
+    assert "connectivity" not in b
+    validator = _live_validator()
+    for state in (a, b):
+        assert list(validator.iter_errors(state)) == []
+    assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-it-a") is not None
+    assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-it-b") is None
+    assert _committed(bootstrap, group, topic) == len(events)
+
+
+def test_an_older_sequence_replayed_later_changes_nothing(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.replay.v1", "it-replay"
+    _create_topic(bootstrap, topic)
+    _produce(bootstrap, topic, [telemetry_event(robot_id="rbt-it-r", sequence=5)])
+    asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 1
+        )
+    )
+    before = sync_redis.hgetall("live:v1:robot:rbt-it-r")
+
+    old_pose = {"frame_id": "map", "x_m": -1.0, "y_m": -1.0, "yaw_rad": 0.0}
+    _produce(bootstrap, topic, [telemetry_event(robot_id="rbt-it-r", sequence=4, pose=old_pose)])
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 1
+        )
+    )
+
+    assert worker.counts == {Outcome.STALE: 1}
+    assert sync_redis.hgetall("live:v1:robot:rbt-it-r") == before
+
+
+def test_a_restarted_worker_resumes_from_the_committed_offset(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.restart.v1", "it-restart"
+    _create_topic(bootstrap, topic)
+    first = [telemetry_event(robot_id="rbt-it-s", sequence=n) for n in range(1, 5)]
+    _produce(bootstrap, topic, first)
+    one = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 4
+        )
+    )
+    assert one.counts == {Outcome.APPLIED: 4}
+    assert _committed(bootstrap, group, topic) == 4
+
+    second = [telemetry_event(robot_id="rbt-it-s", sequence=n) for n in range(5, 7)]
+    _produce(bootstrap, topic, second)
+    two = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) >= 2
+        )
+    )
+
+    # Exactly the new records: nothing before the committed offset was read again.
+    assert two.counts == {Outcome.APPLIED: 2}
+    assert sync_redis.hget("live:v1:robot:rbt-it-s", "last_sequence") == "6"
+    assert _committed(bootstrap, group, topic) == 6
+
+
+def test_uncommitted_records_are_redelivered_and_turn_stale(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.crash.v1", "it-crash"
+    _create_topic(bootstrap, topic)
+    _produce(
+        bootstrap, topic, [telemetry_event(robot_id="rbt-it-c", sequence=n) for n in (1, 2, 3)]
+    )
+
+    crashed = asyncio.run(
+        _run_worker(
+            bootstrap,
+            redis_url,
+            topic=topic,
+            group=group,
+            until=lambda w: _processed(w) == 3,
+            commit_fails=True,
+        )
+    )
+    assert crashed.counts == {Outcome.APPLIED: 3}
+    assert _committed(bootstrap, group, topic) == 0
+    state = sync_redis.hgetall("live:v1:robot:rbt-it-c")
+
+    again = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 3
+        )
+    )
+
+    # At-least-once: the batch comes back, and the sequence guard makes it a no-op.
+    assert again.counts == {Outcome.STALE: 3}
+    assert sync_redis.hgetall("live:v1:robot:rbt-it-c") == state
+    assert _committed(bootstrap, group, topic) == 3
+
+
+def _produce_to_partitions(bootstrap: str, topic: str, records: list[tuple[int, bytes]]) -> None:
+    producer = Producer({"bootstrap.servers": bootstrap, "acks": "all", "enable.idempotence": True})
+    for partition, value in records:
+        producer.produce(topic, value, json.loads(value)["aggregate_id"], partition=partition)
+    assert producer.flush(30) == 0
+
+
+def test_a_member_joining_mid_stream_rebalances_without_deadlock_or_redelivery(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """Two members of one group in one event loop (two AIOConsumers): the second joins while the
+    first is consuming. The first commits what it wrote in its revoke callback; nothing is lost and
+    nothing is processed twice."""
+    topic, group = "it.rebalance.v1", "it-rebalance"
+    _create_topic(bootstrap, topic, partitions=2)
+
+    def events(sequences: range) -> list[tuple[int, bytes]]:
+        return [
+            (p, telemetry_event(robot_id=f"rbt-it-rb{p}", sequence=n))
+            for n in sequences
+            for p in (0, 1)
+        ]
+
+    _produce_to_partitions(bootstrap, topic, events(range(1, 6)))  # 10 records
+
+    async def scenario() -> tuple[TelemetryWorker, TelemetryWorker, int]:
+        first = _RunningWorker(bootstrap, redis_url, topic=topic, group=group)
+        second = _RunningWorker(bootstrap, redis_url, topic=topic, group=group)
+        first.start()
+        try:
+            await first.wait_until(lambda: _processed(first.worker) == 10)
+            second.start()
+            try:
+                await second.wait_until(lambda: len(second.worker.owned) == 1)
+                await first.wait_until(lambda: len(first.worker.owned) == 1)
+                after_rebalance = await asyncio.to_thread(_committed, bootstrap, group, topic, 2)
+                await asyncio.to_thread(
+                    _produce_to_partitions, bootstrap, topic, events(range(6, 11))
+                )
+                await second.wait_until(
+                    lambda: _processed(first.worker) + _processed(second.worker) == 20
+                )
+            finally:
+                await second.stop()
+        finally:
+            await first.stop()
+        return first.worker, second.worker, after_rebalance
+
+    first, second, after_rebalance = asyncio.run(asyncio.wait_for(scenario(), timeout=180))
+
+    # The first member's revoke commit equals exactly what it had written before the rebalance.
+    assert after_rebalance == 10
+    # Each record processed once: no redelivery (no stale) and nothing missing.
+    assert first.counts[Outcome.STALE] == second.counts[Outcome.STALE] == 0
+    assert first.counts[Outcome.APPLIED] + second.counts[Outcome.APPLIED] == 20
+    assert second.counts[Outcome.APPLIED] == 5
+    assert _committed(bootstrap, group, topic, partitions=2) == 20
+    for p in (0, 1):
+        assert sync_redis.hget(f"live:v1:robot:rbt-it-rb{p}", "last_sequence") == "10"
+
+
+# --- the real process: stop signal -> final commit, exit 0 -------------------------------------
+
+
+def test_the_worker_process_stops_cleanly_on_a_stop_signal(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", tmp_path: Path
+) -> None:
+    """SIGTERM on Linux; CTRL_BREAK_EVENT (SIGBREAK) on Windows, which has no SIGTERM delivery."""
+    _create_topic(bootstrap, TELEMETRY_TOPIC)
+    group = "it-signal"
+    health = tmp_path / "worker.health"
+    env = {
+        **os.environ,
+        "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
+        "REDIS_URL": redis_url,
+        "REDIS_PASSWORD": REDIS_PASSWORD,
+        "TELEMETRY_GROUP_ID": group,
+        "WORKER_HEALTH_FILE": str(health),
+        "TELEMETRY_COMMIT_EVERY_RECORDS": "10000",
+        "TELEMETRY_COMMIT_INTERVAL_MS": "60000",
+    }
+    windows = sys.platform == "win32"
+    log_path = tmp_path / "worker.log"
+    # Windows-only constants, read with getattr so mypy on Linux (CI) accepts the module.
+    new_group: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    # sys.executable -m, not `uv run`: the signal must reach the worker, not a launcher. Logs go to
+    # a file: an unread stderr pipe could fill up and block the worker.
+    with log_path.open("w", encoding="utf-8") as log_file:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "robofleet_telemetry_worker"],
+            env=env,
+            stderr=log_file,
+            creationflags=new_group if windows else 0,
+        )
+    try:
+        _wait_for(health.exists, "health file", process, log_path)
+        _produce(bootstrap, TELEMETRY_TOPIC, [telemetry_event(robot_id="rbt-it-sig", sequence=1)])
+        _wait_for(
+            lambda: sync_redis.hget("live:v1:robot:rbt-it-sig", "last_sequence") == "1",
+            "live hash",
+            process,
+            log_path,
+        )
+        if windows:
+            os.kill(process.pid, getattr(signal, "CTRL_BREAK_EVENT"))  # noqa: B009
+        else:
+            process.send_signal(signal.SIGTERM)
+        process.wait(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    stderr = log_path.read_text(encoding="utf-8")
+
+    assert process.returncode == 0, stderr[-2000:]
+    logs = [json.loads(line) for line in stderr.splitlines() if line.startswith("{")]
+    stopped = [entry for entry in logs if entry["msg"] == "worker stopped"]
+    assert stopped
+    assert stopped[0]["records_applied"] == 1
+    assert all(entry["correlation_id"] for entry in logs)
+    assert not health.exists()
+    # The shutdown commit happened (the batch thresholds were never reached).
+    assert _committed(bootstrap, group, TELEMETRY_TOPIC) == 1
+
+
+def _wait_for(
+    condition: Callable[[], bool],
+    what: str,
+    process: "subprocess.Popen[bytes]",
+    log_path: Path,
+    timeout_s: float = 60,
+) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        if process.poll() is not None:
+            logs = log_path.read_text(encoding="utf-8")[-2000:]
+            pytest.fail(f"worker exited early ({process.returncode}): {logs}")
+        if time.monotonic() > deadline:
+            pytest.fail(f"timed out waiting for the {what}")
+        time.sleep(0.2)
