@@ -57,7 +57,7 @@ Example: [`examples/valid/robot.telemetry.received.json`](../../packages/event-c
 
 | Producer | Topics | Settings |
 |---|---|---|
-| python-simulator (MVP) → Robotics Gateway (P6) | robot.telemetry.v1 | `acks=all`, idempotence on, `linger.ms≈5–20`, compression `lz4` or `zstd` (to benchmark) |
+| python-simulator (MVP) → Robotics Gateway (P6) | robot.telemetry.v1 | `acks=all`, idempotence on, `linger.ms≈5–20`, compression `lz4` or `zstd` (to benchmark). **Implemented** (P1-09, `KafkaSink`): classic `Producer`, `acks=all`, idempotence on, `linger.ms=5`, no compression yet, key `robot_id`, headers `event_type` / `schema_version` / `correlation_id`; a run fails if any message is undelivered at close |
 | telemetry-worker | robot.lifecycle.v1, dlq.telemetry-ingest | same |
 | backend modules (P4) | mission/control/incident topics | **only through the transactional outbox relay** |
 

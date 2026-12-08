@@ -1,23 +1,43 @@
-"""Command line: run a scenario and print the events as JSON lines.
+r"""Command line: run a scenario and print its events as JSON lines, or publish them to Kafka.
 
     uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --duration-s 10
+    uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml \
+        --sink kafka
 
-Publishing to Kafka arrives with the KafkaSink (P1-09).
+--sink stdout (default): events go to stdout, the summary to stderr.
+--sink kafka: the simulator logs in with its service account (SIM_API_EMAIL, SIM_API_PASSWORD,
+SIM_API_BASE_URL), registers the scenario robots with the backend, then publishes to
+robot.telemetry.v1 on KAFKA_BOOTSTRAP_SERVERS. Logs are JSON lines on stderr. On failure it exits
+non-zero with one `robofleet-sim: error: ...` line on stderr.
+
+Exit codes: 0 success, 1 registration or Kafka failure, 2 usage or configuration error.
 """
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 from . import __version__
+from .config import ConfigError, KafkaModeConfig
 from .engine import Simulation
+from .kafka_mode import run_kafka_mode
+from .kafka_sink import KafkaSinkError
+from .logs import configure_logging
+from .registration import RegistrationError
 from .scenario import load_scenario
 from .sinks import JsonLinesSink
 
+_PROG = "robofleet-sim"
+
+
+def _error(message: object) -> None:
+    print(f"{_PROG}: error: {message}", file=sys.stderr)
+
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="robofleet-sim", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog=_PROG, description=__doc__.splitlines()[0])
     parser.add_argument("scenario", type=Path, help="scenario YAML file")
     parser.add_argument("--duration-s", type=float, default=60.0, help="simulated seconds")
     parser.add_argument(
@@ -27,19 +47,56 @@ def main(argv: list[str] | None = None) -> int:
         help="override the scenario pacing (0 = as fast as possible)",
     )
     parser.add_argument("--instance-id", default="sim-1", help="producer.instance_id")
+    parser.add_argument(
+        "--sink",
+        choices=("stdout", "kafka"),
+        default="stdout",
+        help="stdout: JSON lines (default); kafka: register the robots, then publish",
+    )
     args = parser.parse_args(argv)
+    configure_logging()
+
+    config: KafkaModeConfig | None = None
+    if args.sink == "kafka":
+        try:
+            config = KafkaModeConfig.from_env(os.environ)
+        except ConfigError as error:
+            _error(error)
+            return 2
 
     scenario = load_scenario(args.scenario)
-    simulation = Simulation(
-        scenario,
-        JsonLinesSink(sys.stdout),
-        producer_instance=args.instance_id,
-        producer_version=__version__,
-        real_time_factor=args.real_time_factor,
-    )
-    stats = asyncio.run(simulation.run(args.duration_s))
+    if config is None:
+        simulation = Simulation(
+            scenario,
+            JsonLinesSink(sys.stdout),
+            producer_instance=args.instance_id,
+            producer_version=__version__,
+            real_time_factor=args.real_time_factor,
+        )
+        stats = asyncio.run(simulation.run(args.duration_s))
+        print(
+            f"steps={stats.steps} emitted={stats.emitted} dropped={stats.dropped}",
+            file=sys.stderr,
+        )
+        return 0
+
+    try:
+        report = asyncio.run(
+            run_kafka_mode(
+                scenario,
+                config,
+                duration_s=args.duration_s,
+                real_time_factor=args.real_time_factor,
+                instance_id=args.instance_id,
+            )
+        )
+    except (RegistrationError, KafkaSinkError) as error:
+        _error(error)
+        return 1
+    stats = report.stats
     print(
-        f"steps={stats.steps} emitted={stats.emitted} dropped={stats.dropped}",
+        f"steps={stats.steps} emitted={stats.emitted} dropped={stats.dropped} "
+        f"delivered={report.delivered}",
         file=sys.stderr,
     )
     return 0

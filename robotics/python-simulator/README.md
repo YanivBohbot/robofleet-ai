@@ -1,6 +1,6 @@
 # robofleet-simulator
 
-> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The KafkaSink and backend registration are **proposed** for P1-09. The safety controller and missions are **proposed** for Phase 4. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. The safety controller and missions are **proposed** for Phase 4. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
 
 This is a Stage A simulator: a deterministic, multi-robot telemetry source that runs without hardware, ROS or a GPU. **It simulates; it is not certified functional safety.**
 
@@ -12,6 +12,34 @@ uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --dura
 
 The events go to stdout as JSON lines, and a summary (`steps= emitted= dropped=`) goes to stderr.
 
+### Publish to Kafka (`--sink kafka`)
+
+Needs `pnpm infra:up` and the backend running (see the root CLAUDE.md). uv loads the `.env` file:
+
+```bash
+uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --sink kafka
+```
+
+1. The simulator logs in **once** with its service account (ADMIN role, ADR-0011).
+2. It registers each scenario robot with `POST /api/v1/robots`. A restart creates no duplicates: the backend answers 200 for an identical robot. A 409 (same serial, different attributes) stops the run.
+3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode.
+4. At the end it flushes. If any event failed or stayed undelivered, it exits 1.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `SIM_API_PASSWORD` | (none, required) | The service account password |
+| `SIM_API_EMAIL` | `simulator@robofleet.local` | |
+| `SIM_API_BASE_URL` | `http://127.0.0.1:3000` | |
+| `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9092` | Never `localhost`: on Windows it resolves to IPv6 first (ADR-0013) |
+
+Logs are JSON lines on stderr, each with the run's `correlation_id`. The same id is in every event and in the `X-Correlation-Id` header of the registration requests. A failure ends with one `robofleet-sim: error: ...` line. Exit codes: 0 success, 1 registration or Kafka failure, 2 usage or configuration error.
+
+Retries: login is retried only on `ConnectError` and `ConnectTimeout`, where no request reached the backend. Login is throttled to 5 requests per minute per client IP. The bucket is in memory, one per backend process. On the loopback the simulator therefore shares it with every other login to the same backend from 127.0.0.1, such as the owner's own logins or a script hitting the dev backend. A separate backend process, like the one `pnpm --filter @robofleet/backend test:int` starts, has its own bucket. A login that may have reached the backend (read or write timeout, protocol error, 429, 5xx) therefore fails at once instead of spending more slots. Robot registration is retried on transport errors, 5xx and 429, with a bounded exponential backoff and a capped `Retry-After`. Other 4xx responses are not retried.
+
+`SIM_API_BASE_URL` must be a plain origin: no `user:password@`, no path, query or fragment. Plain `http` is accepted only for `127.0.0.1`, `::1` and `localhost`; any other host needs `https`, because the service-account password is in the login body. Text from the backend's error responses is untrusted: control characters are escaped and each field is capped before it is printed.
+
+The capabilities sent for every simulated robot are fixed (`SIM_CAPABILITIES` in `registration.py`). Changing them turns the next start into a 409 for each robot already registered.
+
 ## Layout
 
 | Module | Role |
@@ -22,6 +50,11 @@ The events go to stdout as JSON lines, and a summary (`steps= emitted= dropped=`
 | `events.py` | Envelopes for `robot.telemetry.received` and `robot.heartbeat.received`, with one per-robot sequence counter; canonical JSON |
 | `ids.py` | Seeded UUIDv7, exact Unix milliseconds, and RFC 3339 timestamps with millisecond precision |
 | `sinks.py` | The `TelemetrySink` port, plus `InMemorySink` (with a digest) and `JsonLinesSink` |
+| `kafka_sink.py` | `KafkaSink`: classic `confluent_kafka.Producer`, `acks=all`, idempotence, a `poll(0)` task, flush in a thread at close |
+| `registration.py` | Login and idempotent robot registration over `httpx`, with bounded retries |
+| `config.py` | Kafka-mode settings from environment variables |
+| `kafka_mode.py` | Wiring: register, then check the topic, then run on the `KafkaSink` |
+| `logs.py` | JSON log lines on stderr carrying `correlation_id` |
 | `engine.py` | The step loop: robots in scenario order, failure windows `[start, end)`, network drops |
 
 ## Determinism
@@ -34,3 +67,8 @@ The same scenario and seed always produce the same bytes. `tests/test_engine.py`
 - JSON keys are sorted.
 
 If you change a model on purpose, update `GOLDEN_SHA256` in the same PR and give the reason in the PR description.
+
+## Tests
+
+- `uv run pytest`: the unit tests. The registration tests use `httpx.MockTransport`, and the `KafkaSink` tests use a fake producer. No Docker needed.
+- `uv run pytest -m integration`: the `KafkaSink` against a real `apache/kafka:4.4.0` broker (Testcontainers, needs Docker). It checks the count, keys, headers, per-robot ordering and contract validity of the records it reads back, and that their bytes match an in-memory run. CI runs it in the Python job.

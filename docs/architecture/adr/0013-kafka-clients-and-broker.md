@@ -65,3 +65,4 @@ Setup:
    - Kafka's own Java end-to-end tool on the same broker measured **p50 3 ms**, so the broker is not the bottleneck.
    - The cause is in the client configuration and was not identified within the spike's time box.
    - This is **not** a Phase 1 blocker. It must be resolved before the Phase 3 freshness target (p95 < 500 ms browser-side) can be met.
+8. **Testcontainers (Python 4.15.0) `KafkaContainer` does not run `apache/kafka`** (found in P1-09). Its KRaft mode rejects image tags below 7.0.0 and its start script sources `/etc/confluent/docker/*`, which only Confluent images ship. The Python integration tests therefore start `apache/kafka:4.4.0` (the compose image) through a generic `DockerContainer`, configured like compose: single-node KRaft, auto-create off, topic created through `AdminClient`.

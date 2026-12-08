@@ -7,6 +7,7 @@ import {
   InvalidSeedConfigError,
   KNOWN_EXAMPLE_SEED_PASSWORDS,
   readSeedAccounts,
+  seedCandidates,
   seedUsers,
 } from './seed-accounts';
 
@@ -32,6 +33,7 @@ const GOOD = {
   SEED_ROBOTICS_ENGINEER_PASSWORD: 'robotics-password-123',
   SEED_MAINTENANCE_ENGINEER_PASSWORD: 'maintenance-password-123',
   SEED_OBSERVER_PASSWORD: 'observer-password-123',
+  SEED_SIMULATOR_PASSWORD: 'simulator-password-123',
 };
 
 function problemsOf(env: Record<string, string | undefined>): readonly string[] {
@@ -47,7 +49,7 @@ function problemsOf(env: Record<string, string | undefined>): readonly string[] 
 }
 
 describe('readSeedAccounts', () => {
-  it('returns exactly one account per role, with a stable lowercase email', () => {
+  it('returns one account per role, then the simulator service account, with stable emails', () => {
     const accounts = readSeedAccounts(GOOD);
 
     expect(accounts.map((a) => [a.email, a.role])).toEqual([
@@ -56,8 +58,52 @@ describe('readSeedAccounts', () => {
       ['robotics-engineer@robofleet.local', 'ROBOTICS_ENGINEER'],
       ['maintenance-engineer@robofleet.local', 'MAINTENANCE_ENGINEER'],
       ['observer@robofleet.local', 'OBSERVER'],
+      ['simulator@robofleet.local', 'ADMIN'],
     ]);
     expect(accounts[0]?.password).toBe('admin-password-123');
+  });
+
+  it('gives the simulator ADMIN (POST /robots) under its own email and SEED_SIMULATOR_PASSWORD', () => {
+    const simulator = readSeedAccounts(GOOD).find((a) => a.email === 'simulator@robofleet.local');
+
+    expect(simulator).toEqual({
+      email: 'simulator@robofleet.local',
+      role: 'ADMIN',
+      password: 'simulator-password-123',
+    });
+  });
+
+  it('never gives two accounts the same email (seeding is keyed by email)', () => {
+    const emails = readSeedAccounts(GOOD).map((a) => a.email);
+
+    expect(new Set(emails).size).toBe(emails.length);
+  });
+
+  it('refuses two accounts with the same email: upsert by email would let the last role win', () => {
+    const candidates = [
+      ...seedCandidates(),
+      { email: ' Admin@RoboFleet.local', role: 'OBSERVER', variable: 'SEED_EXTRA_PASSWORD' },
+    ] as const;
+
+    let problems: readonly string[] = [];
+    try {
+      readSeedAccounts({ ...GOOD, SEED_EXTRA_PASSWORD: 'extra-password-123' }, candidates);
+    } catch (error) {
+      if (!(error instanceof InvalidSeedConfigError)) {
+        throw error;
+      }
+      problems = error.problems;
+    }
+
+    expect(problems).toEqual([
+      'admin@robofleet.local is used by more than one seeded account (SEED_ADMIN_PASSWORD, SEED_EXTRA_PASSWORD)',
+    ]);
+  });
+
+  it('seeds from seedCandidates() by default', () => {
+    expect(readSeedAccounts(GOOD).map(({ email, role }) => ({ email, role }))).toEqual(
+      seedCandidates().map(({ email, role }) => ({ email, role })),
+    );
   });
 
   it.each(Object.keys(GOOD))('refuses to run when %s is missing', (key) => {
@@ -79,8 +125,20 @@ describe('readSeedAccounts', () => {
     ]);
   });
 
+  it('applies the same length rules to SEED_SIMULATOR_PASSWORD', () => {
+    expect(problemsOf({ ...GOOD, SEED_SIMULATOR_PASSWORD: 'short-pw-11' })).toEqual([
+      'SEED_SIMULATOR_PASSWORD must be at least 12 characters',
+    ]);
+    expect(problemsOf({ ...GOOD, SEED_SIMULATOR_PASSWORD: 'x'.repeat(257) })).toEqual([
+      'SEED_SIMULATOR_PASSWORD must be at most 256 characters',
+    ]);
+  });
+
   it('accepts exactly 12 characters', () => {
     expect(() => readSeedAccounts({ ...GOOD, SEED_ADMIN_PASSWORD: '123456789012' })).not.toThrow();
+    expect(() =>
+      readSeedAccounts({ ...GOOD, SEED_SIMULATOR_PASSWORD: '123456789012' }),
+    ).not.toThrow();
   });
 
   it('lists every problem at once and never echoes a password', () => {
@@ -94,7 +152,7 @@ describe('readSeedAccounts', () => {
     })();
 
     expect(error).toBeInstanceOf(InvalidSeedConfigError);
-    expect((error as InvalidSeedConfigError).problems).toHaveLength(5);
+    expect((error as InvalidSeedConfigError).problems).toHaveLength(6);
     expect(error?.message).not.toContain('hunter2');
   });
 });
@@ -102,7 +160,7 @@ describe('readSeedAccounts', () => {
 describe('readSeedAccounts with the published example passwords', () => {
   const examples = exampleSeedPasswords();
 
-  it('.env.example publishes one password per role, all in KNOWN_EXAMPLE_SEED_PASSWORDS', () => {
+  it('.env.example publishes one password per seeded account, all in KNOWN_EXAMPLE_SEED_PASSWORDS', () => {
     expect(Object.keys(examples).sort()).toEqual(Object.keys(GOOD).sort());
     for (const value of Object.values(examples)) {
       expect(KNOWN_EXAMPLE_SEED_PASSWORDS).toContain(value);
@@ -137,8 +195,26 @@ describe('readSeedAccounts with the published example passwords', () => {
     ]);
   });
 
+  it('refuses the published simulator password alone outside development', () => {
+    const problems = problemsOf({
+      ...GOOD,
+      SEED_SIMULATOR_PASSWORD: examples.SEED_SIMULATOR_PASSWORD,
+      NODE_ENV: 'production',
+    });
+
+    expect(problems).toEqual([
+      'SEED_SIMULATOR_PASSWORD is a published example value: set your own password outside development',
+    ]);
+  });
+
   it('accepts them when NODE_ENV is explicitly development (local dev with the copied .env)', () => {
-    expect(readSeedAccounts({ ...examples, NODE_ENV: 'development' })).toHaveLength(5);
+    const accounts = readSeedAccounts({ ...examples, NODE_ENV: 'development' });
+
+    expect(accounts).toHaveLength(6);
+    expect(accounts.find((a) => a.email === 'simulator@robofleet.local')).toMatchObject({
+      role: 'ADMIN',
+      password: 'dev-only-simulator-pw',
+    });
   });
 });
 
@@ -175,11 +251,15 @@ describe('seedUsers', () => {
       hasher,
     );
 
-    expect(repository.rows.size).toBe(5);
+    expect(repository.rows.size).toBe(6);
     expect([...repository.rows.values()].map((u) => u.id)).toEqual(firstIds);
     expect(repository.rows.get('admin@robofleet.local')).toMatchObject({
       role: 'ADMIN',
       passwordHash: 'hashed(rotated-admin-pw)',
+    });
+    expect(repository.rows.get('simulator@robofleet.local')).toMatchObject({
+      role: 'ADMIN',
+      passwordHash: 'hashed(simulator-password-123)',
     });
   });
 });

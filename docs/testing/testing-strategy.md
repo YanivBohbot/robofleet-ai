@@ -30,6 +30,15 @@ flowchart BT
 | E2E in-process (`test/*.e2e-spec.ts`) | same command | nothing: PostgreSQL, Redis and the repositories are replaced by fakes (`test/fakes`) | The real `AppModule` + `configureApp`: health live/ready/503/timeout, correlation id echo and log lines, RFC 9457 errors (404, 400 with `errors: [{ field, message }]`, 500 without internals), credential redaction, login/401/403/429, the public-route inventory, and every `/api/v1/robots` status (201 + Location, 200, 409, 400, 401, 403, 404) with keyset pagination |
 | Integration (`test/*.int-spec.ts`) | `pnpm --filter @robofleet/backend test:int` (CI step "Backend integration tests") | Docker | The **built** `dist/main.js` as a child process against real PostgreSQL 18.7 and Redis 8.12 containers: committed migrations (`identity` + `fleet`) with a drift check, idempotent seed, login with seeded users, robot registry over HTTP (the 5 simulator robots get `rbt-sim-amr-000N`, re-registration 200, case-variant 409, concurrent duplicate POSTs → one 201 + one 200, keyset pages, OBSERVER 403), the Prisma robot repository's unique-violation mapping, readiness, JSON-only stdout, Redis loss → 503 while the process stays alive, SIGTERM shutdown (Linux only), fail-fast exit code 1 |
 
+### Simulator (implemented: core P1-08, simulator connected to the platform P1-09)
+
+| Suite | Command | Needs | What it covers |
+|---|---|---|---|
+| Unit | `uv run pytest` (also part of `pnpm verify`) | nothing | Determinism golden hash, models, CLI; `KafkaSink` with a fake producer (key, headers, `BufferError` retry, delivery-error accounting, flush failure); registration with `httpx.MockTransport` (201, 200, 409 stop, robot_id mismatch, 5xx/429 retry, single login, no secret in logs) |
+| Integration (`@pytest.mark.integration`) | `uv run pytest -m integration` (CI step "Python integration tests") | Docker | `KafkaSink` against a real `apache/kafka:4.4.0` (single-node KRaft, generic `DockerContainer`: testcontainers' `KafkaContainer` only supports Confluent images): count, keys, headers and byte-identical values read back |
+
+The `integration` marker is excluded by default (`addopts = -m 'not integration'`), so `pnpm verify` works without Docker.
+
 Jest runs with `node --experimental-vm-modules` because NestJS 12 is ESM-only ([ADR-0014](../architecture/adr/0014-toolchain-version-pins.md)).
 
 ## 2. Determinism (simulation tests)

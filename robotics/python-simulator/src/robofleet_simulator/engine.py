@@ -22,6 +22,15 @@ _PHYSICS, _IDS = 0, 1
 _RUN_STREAM = 0xC0FFEE
 
 
+def run_correlation_id(scenario: Scenario) -> str:
+    """The correlation_id of every event of a run: seeded, so a run is reproducible. Exposed so the
+    startup registration and the logs can carry the same id before the run starts."""
+    run_rng = np.random.Generator(
+        np.random.PCG64(np.random.SeedSequence([scenario.seed, _RUN_STREAM]))
+    )
+    return uuid7(unix_ms(scenario.epoch), run_rng)
+
+
 @dataclass(frozen=True)
 class RunStats:
     steps: int
@@ -43,14 +52,11 @@ class Simulation:
         self.sink = sink
         rtf = scenario.real_time_factor if real_time_factor is None else real_time_factor
         self.clock = SimClock(dt_ms=scenario.dt_ms, real_time_factor=rtf)
-        run_rng = np.random.Generator(
-            np.random.PCG64(np.random.SeedSequence([scenario.seed, _RUN_STREAM]))
-        )
         self.events = EventFactory(
             epoch=scenario.epoch,
             producer_instance=producer_instance,
             producer_version=producer_version,
-            correlation_id=uuid7(unix_ms(scenario.epoch), run_rng),
+            correlation_id=run_correlation_id(scenario),
         )
         self.robots: list[Robot] = []
         self._id_rngs: list[np.random.Generator] = []
