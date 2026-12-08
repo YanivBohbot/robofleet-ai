@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -269,7 +270,10 @@ def test_the_unreachable_error_never_shows_userinfo() -> None:
         _register(backend, base_url="http://someone:url-secret@backend.test")
     assert "url-secret" not in str(caught.value)
     assert "someone" not in str(caught.value)
-    assert "http://backend.test" in str(caught.value)
+    # Compare the printed origin exactly (a substring check would also accept a longer URL).
+    origin = re.search(r"unreachable at (\S+) after", str(caught.value))
+    assert origin is not None
+    assert origin.group(1) == "http://backend.test"
 
 
 def test_problem_details_are_neutralised_and_capped() -> None:
