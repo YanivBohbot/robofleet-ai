@@ -12,7 +12,7 @@ The project is built continuously, in small slices, by one developer working wit
 
 1. **Public GitHub repository, trunk-based development.**
    - `main` is always releasable.
-   - Work happens on short-lived branches (`feat/p1-04-contracts-codegen`, `fix/...`), one slice or story per pull request.
+   - Work happens on short-lived branches named after the feature (`feat/robot-registry`, `fix/...`), one slice or story per pull request. Branch names and PR titles carry the feature name, not the backlog ID (owner decision, 2026-12-07; earlier branches such as `feat/p1-04-contracts-codegen` predate it).
    - PRs are **squash-merged**. The PR title follows Conventional Commits (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`), so the history drives versioning.
    - The **owner reviews and merges** every PR. The assistant commits, pushes and opens PRs only with explicit approval, and never merges.
    - No commit or PR carries AI attribution.
