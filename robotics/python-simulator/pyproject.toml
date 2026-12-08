@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "RoboFleet AI Stage A simulator: deterministic multi-robot telemetry (ADR-0009)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  "confluent-kafka==2.16.2",
+  "httpx==0.29.0",
   "numpy==2.5.5",
   "pydantic==2.14.4",
   "pyyaml==6.0.4",

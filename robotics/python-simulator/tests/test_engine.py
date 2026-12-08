@@ -16,7 +16,7 @@ from referencing import Registry, Resource
 
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
-from robofleet_simulator.engine import Simulation
+from robofleet_simulator.engine import Simulation, run_correlation_id
 from robofleet_simulator.ids import unix_ms
 from robofleet_simulator.scenario import Scenario, load_scenario
 from robofleet_simulator.sinks import InMemorySink
@@ -179,3 +179,9 @@ def test_robots_move_and_stay_on_the_map() -> None:
 @pytest.mark.parametrize("duration_s", [0.0, 0.04])
 def test_runs_shorter_than_one_period_emit_nothing(duration_s: float) -> None:
     assert _run(load_scenario(SCENARIO), duration_s).messages == []
+
+
+def test_run_correlation_id_is_the_one_every_event_carries() -> None:
+    # Used before the run (registration requests, logs), so it must match the events exactly.
+    scenario = load_scenario(SCENARIO)
+    assert {e["correlation_id"] for e in _events(_golden())} == {run_correlation_id(scenario)}

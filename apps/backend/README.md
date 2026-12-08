@@ -9,7 +9,7 @@ NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-m
 ```bash
 pnpm infra:up                                   # PostgreSQL + Redis (and Kafka) on 127.0.0.1
 pnpm --filter @robofleet/backend db:migrate     # apply prisma/migrations (identity and fleet schemas)
-pnpm --filter @robofleet/backend db:seed        # one dev user per role, SEED_*_PASSWORD from .env
+pnpm --filter @robofleet/backend db:seed        # one dev user per role + the simulator service account, SEED_*_PASSWORD from .env
 pnpm --filter @robofleet/backend build          # runs prisma generate, then tsc
 pnpm --filter @robofleet/backend start          # reads the root .env (see .env.example)
 curl -i http://127.0.0.1:3000/health/ready
@@ -18,7 +18,7 @@ curl -i -X POST http://127.0.0.1:3000/api/v1/robots   -H "authorization: Bearer 
 curl -i 'http://127.0.0.1:3000/api/v1/robots?limit=2' -H "authorization: Bearer $TOKEN"
 ```
 
-The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` and the five `SEED_*_PASSWORD`. Prisma 7 does not read `.env` by itself; `prisma.config.ts` loads the root one when `DATABASE_URL` is not already set.
+The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` and the six `SEED_*_PASSWORD` (one per role, plus `SEED_SIMULATOR_PASSWORD` for the simulator's service account). Prisma 7 does not read `.env` by itself; `prisma.config.ts` loads the root one when `DATABASE_URL` is not already set.
 
 ## Layout and boundaries
 

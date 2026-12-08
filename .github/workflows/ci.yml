@@ -138,6 +138,10 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest
+      # Testcontainers (apache/kafka, same image as infrastructure/compose). The runner has Docker;
+      # the default run above excludes these, so `pnpm verify` works without Docker.
+      - name: Python integration tests
+        run: uv run pytest -m integration
 
   infra:
     name: Infrastructure (compose up + smoke test)

@@ -1,8 +1,10 @@
-// Development seed: one user per role (`pnpm --filter @robofleet/backend db:seed`).
+// Development seed: one user per role, plus the simulator's service account
+// simulator@robofleet.local (ADMIN) (`pnpm --filter @robofleet/backend db:seed`).
 // Composition root outside Nest: it wires the auth module's own adapters, so the auth module stays
-// the only writer of the `identity` schema. Passwords come from SEED_<ROLE>_PASSWORD; nothing is
-// seeded unless all five are set (12+ characters), and the published .env.example values are refused
-// unless NODE_ENV=development. Idempotent: a re-run updates the hashes.
+// the only writer of the `identity` schema. Passwords come from SEED_<ROLE>_PASSWORD and
+// SEED_SIMULATOR_PASSWORD; nothing is seeded unless all six are set (12+ characters), and the
+// published .env.example values are refused unless NODE_ENV=development. Idempotent: keyed by
+// email, a re-run updates the hashes.
 import { createPrismaClient } from './infrastructure/prisma/prisma.module';
 import { Argon2PasswordHasher } from './modules/auth/adapters/argon2-password-hasher';
 import { PrismaUserRepository } from './modules/auth/adapters/prisma-user.repository';

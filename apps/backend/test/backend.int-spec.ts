@@ -33,6 +33,7 @@ const SEED_PASSWORDS = {
   SEED_ROBOTICS_ENGINEER_PASSWORD: 'int-robotics-password',
   SEED_MAINTENANCE_ENGINEER_PASSWORD: 'int-maintenance-password',
   SEED_OBSERVER_PASSWORD: 'int-observer-password',
+  SEED_SIMULATOR_PASSWORD: 'int-simulator-password',
 };
 
 type LogLine = Record<string, unknown>;
@@ -256,15 +257,17 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
       });
     });
 
-    it('seeded exactly one user per role, idempotently, with argon2id hashes', async () => {
+    it('seeded one user per role plus the simulator account, idempotently, with argon2id hashes', async () => {
       const client = new Client({ connectionString: databaseUrl });
       await client.connect();
       try {
         const { rows } = await client.query<{ email: string; role: string; password_hash: string }>(
-          'SELECT email, role, password_hash FROM identity.users ORDER BY role',
+          // role is an enum (declaration order); email breaks the tie between the two ADMINs.
+          'SELECT email, role, password_hash FROM identity.users ORDER BY role, email',
         );
         expect(rows.map((r) => [r.email, r.role])).toEqual([
           ['admin@robofleet.local', 'ADMIN'],
+          ['simulator@robofleet.local', 'ADMIN'],
           ['fleet-operator@robofleet.local', 'FLEET_OPERATOR'],
           ['robotics-engineer@robofleet.local', 'ROBOTICS_ENGINEER'],
           ['maintenance-engineer@robofleet.local', 'MAINTENANCE_ENGINEER'],
@@ -277,7 +280,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         await client.end();
       }
       // The seed reports users and roles, never a password.
-      expect(seedOutput).toContain('Seeded 5 users');
+      expect(seedOutput).toContain('Seeded 6 users');
       for (const password of Object.values(SEED_PASSWORDS)) {
         expect(seedOutput).not.toContain(password);
       }
@@ -288,12 +291,14 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         DATABASE_URL: databaseUrl,
         ...SEED_PASSWORDS,
         SEED_OBSERVER_PASSWORD: undefined,
+        SEED_SIMULATOR_PASSWORD: undefined,
         SEED_ADMIN_PASSWORD: 'too-short',
       });
 
       expect(result.code).toBe(1);
       expect(result.stdout).toBe('');
       expect(result.stderr).toContain('SEED_OBSERVER_PASSWORD is missing');
+      expect(result.stderr).toContain('SEED_SIMULATOR_PASSWORD is missing');
       expect(result.stderr).toContain('SEED_ADMIN_PASSWORD must be at least 12 characters');
       expect(result.stderr).not.toContain('too-short');
     });
@@ -357,9 +362,11 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
   describe('robot registry', () => {
     const SIM_ROBOT = { model: 'sim-amr-v1', site_id: 'warehouse-1', capabilities: ['navigate'] };
     const SIM_SERIALS = [1, 2, 3, 4, 5].map((n) => `SIM-AMR-000${String(n)}`);
-    // The login throttle (5 per minute per IP) spans this file: log in once per role, here.
+    // The login throttle (5 per minute per IP) spans this file: log in once per account, here.
+    // Budget: 2 logins above + admin, observer and simulator here = 5 of 5. Do not add a sixth.
     let admin = '';
     let observer = '';
+    let simulator = '';
 
     async function tokenOf(email: string, password: string): Promise<string> {
       const res = await fetch(`${backend.baseUrl}/api/v1/auth/login`, {
@@ -385,11 +392,18 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
     beforeAll(async () => {
       admin = await tokenOf('admin@robofleet.local', SEED_PASSWORDS.SEED_ADMIN_PASSWORD);
       observer = await tokenOf('observer@robofleet.local', SEED_PASSWORDS.SEED_OBSERVER_PASSWORD);
+      simulator = await tokenOf(
+        'simulator@robofleet.local',
+        SEED_PASSWORDS.SEED_SIMULATOR_PASSWORD,
+      );
     });
 
-    it('registers the 5 simulator robots with the scenario robot_ids (rbt-sim-amr-000N)', async () => {
+    it('lets the simulator service account register its 5 robots (rbt-sim-amr-000N)', async () => {
       for (const serial of SIM_SERIALS) {
-        const res = await call('POST', '/robots', admin, { ...SIM_ROBOT, serial_number: serial });
+        const res = await call('POST', '/robots', simulator, {
+          ...SIM_ROBOT,
+          serial_number: serial,
+        });
         const robotId = `rbt-${serial.toLowerCase()}`;
 
         expect(res.status).toBe(201);

@@ -31,6 +31,7 @@
 - **Implemented:** passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane: the OWASP profile). The password length is checked (8 to 256 characters) before any hashing. An unknown email and a wrong password get the same 401, and an unknown email still runs one verification against a dummy hash, so timing does not reveal which emails exist.
 - **Implemented:** the login route is limited to 5 requests per 60 s per client IP (`@nestjs/throttler`, in-memory); the 6th gets 429 problem details with `Retry-After`.
 - **Implemented:** seeded dev users, one per role (`<role>@robofleet.local`), passwords from `SEED_<ROLE>_PASSWORD`. The seed refuses to run if one is missing or shorter than 12 characters. The code has no default password, but `.env.example` publishes dev-only values; the seed refuses them unless `NODE_ENV` is explicitly `development`, because the emails are public and a re-run overwrites existing hashes.
+- **Implemented** (simulator connected to the platform, P1-09): a seeded **service account** for the simulator, `simulator@robofleet.local`, role ADMIN, password from `SEED_SIMULATOR_PASSWORD`, under the same seed rules. The simulator logs in once and calls `POST /api/v1/robots` (ADMIN only). ADMIN is broader than registration needs. Today it adds no exposure: `POST /api/v1/robots` is the only ADMIN-only route. **Trigger to narrow it** (a registrar role or scope, and a simulator env file that holds only `SIM_*` and `KAFKA_BOOTSTRAP_SERVERS` instead of the whole `.env` with `JWT_SECRET`): before the next ADMIN-only capability lands (user management, Phase 4 commands, E-stop and leases, approval of AI proposals).
 - **Implemented:** startup refuses a published example `JWT_SECRET` (the `.env.example` value) unless `NODE_ENV` is explicitly `development`. An unset `NODE_ENV` does not count as development here.
 - **Implemented:** two global guards, in this order:
   1. `JwtAuthGuard` requires a valid Bearer token, else 401 with `WWW-Authenticate: Bearer`.
@@ -39,7 +40,6 @@
   Only `@Public()` routes skip both: `/health/*` and login.
 - **Fail-closed rule (implemented):** every non-public route must declare `@Roles(...)`. A route without it is denied to **every** role, `ADMIN` included (403, and a warning in the logs). A forgotten decorator therefore closes a route instead of opening it. `@Roles(...ALL_ROLES)` is the explicit way to say "any authenticated role". `@Roles()` with an empty list denies everyone.
 - **Not yet:** WebSocket connections authenticate in the handshake (Phase 3).
-- **Not yet:** the simulator's admin-scoped service account (P1-09).
 
 **Known Phase 1 limitations** (accepted for a localhost-only MVP; revisit before any non-local exposure):
 - **Login throttle is per client IP only.** Behind a reverse proxy every client shares the proxy's IP, so one attacker can lock everyone out, and distributed guessing is not limited. Before any non-local exposure: set Express `trust proxy` to the exact hop count and add a per-account limit stored in Redis.
@@ -57,7 +57,7 @@
 
 | Phase | Mechanism |
 |---|---|
-| MVP | Shared trust boundary: the Docker network plus localhost-bound ports. The simulator registers robots with an admin-scoped **service token** from env. |
+| MVP | Shared trust boundary: the Docker network plus localhost-bound ports. The simulator registers robots with an ADMIN **service account** (password login, credentials from env; P1-09). |
 | P5 | Client-credentials JWT per service (OIDC) and mTLS between services (evaluate a service mesh vs app-level TLS) |
 | P8 | Kafka SASL_SSL (SCRAM or mTLS) with an ACL per principal, e.g. `telemetry-worker` can read `robot.telemetry.v1` and write `robot.lifecycle.v1` |
 

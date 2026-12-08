@@ -3,7 +3,7 @@
 A simulation-first robot fleet management, teleoperation and analytics platform. It is a portfolio project.
 Product: [docs/product/PRD.md](docs/product/PRD.md). Architecture: [docs/architecture/system-design.md](docs/architecture/system-design.md). Decisions: [docs/architecture/adr/](docs/architecture/adr/README.md).
 
-**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06), robot registry (P1-07). Next: simulator → Kafka (P1-09) and the worker.** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
+**Current phase: 1 (Foundation) in progress, per the approved [Phase 1 plan](docs/roadmap/phase-1-plan.md). Done so far: spike, monorepo tooling, CI, local infra (compose), contract codegen, simulator core (P1-08), backend skeleton (P1-05), user login and roles (P1-06), robot registry (P1-07), simulator connected to the platform (P1-09, in review). Next: the telemetry worker (P1-10).** Check [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md) before starting work.
 
 ## Non-negotiable constraints
 
@@ -47,12 +47,14 @@ Setup once: `pnpm install` (also installs the lefthook git hooks), `pnpm --filte
 | `pnpm infra:up` / `pnpm infra:down` | Start Kafka 4.4.0, PostgreSQL 18.7 and Redis 8.12 (profile `infra`) and wait until healthy and topics exist / stop them. Needs a `.env` (copy `.env.example`) |
 | `bash infrastructure/compose/smoke.sh` | Checks the running infra: topics, Redis auth, Postgres access, ports bound to 127.0.0.1 only |
 | `pnpm --filter @robofleet/event-contracts gen` | Regenerate the TS types and Pydantic models after a schema change; commit `gen/` with it |
-| `uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --duration-s 10 --real-time-factor 0` | Run the simulator and print its events as JSON lines (Kafka output arrives in P1-09) |
+| `uv run robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --duration-s 10 --real-time-factor 0` | Run the simulator and print its events as JSON lines |
+| `uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --sink kafka --duration-s 10 --real-time-factor 0` | Log in with the simulator service account, register the 5 robots (idempotent), then publish to `robot.telemetry.v1` (needs `pnpm infra:up`, a migrated and seeded backend running, and the `SIM_*` / `KAFKA_BOOTSTRAP_SERVERS` variables of `.env.example`) |
+| `uv run pytest -m integration` | Python Testcontainers tests (KafkaSink against `apache/kafka:4.4.0`, needs Docker). The default `pytest` run excludes them |
 | `pnpm --filter @robofleet/backend build` then `pnpm --filter @robofleet/backend start` | Build and run the backend on 127.0.0.1:3000 with the root `.env` (needs `pnpm infra:up` for `/health/ready`) |
 | `pnpm --filter @robofleet/backend test:int` | Build the backend, migrate and seed a PostgreSQL container, then run the backend against it and Redis (Testcontainers, needs Docker) |
 | `pnpm --filter @robofleet/backend db:generate` | Generate the Prisma Client (gitignored, ADR-0014). `pnpm verify`, `build`, `typecheck` and CI run it for you |
 | `pnpm --filter @robofleet/backend db:migrate` | Apply the committed Prisma migrations (`prisma migrate deploy`) to the `DATABASE_URL` of the root `.env` (needs `pnpm infra:up`) |
-| `pnpm --filter @robofleet/backend db:seed` | Build, then create or update one dev user per role from the `SEED_*_PASSWORD` variables (refuses to run if one is missing or under 12 characters) |
+| `pnpm --filter @robofleet/backend db:seed` | Build, then create or update one dev user per role, plus the simulator's service account, from the `SEED_*_PASSWORD` variables (refuses to run if one is missing or under 12 characters) |
 
 Workflow (ADR-0015): short-lived branch → PR with a Conventional Commits title → `ci-ok` green → the owner merges. Never push to `main`.
 
