@@ -1,0 +1,328 @@
+// One command that starts the whole RoboFleet AI demo on this machine: `pnpm demo`.
+//
+// Scope decision of 2026-12-09 (docs/roadmap/implementation-roadmap.md): there are no app images
+// yet, so the infrastructure runs in Docker and the apps run on the host, as in development.
+//
+//   1. setup:  infra up (Kafka, PostgreSQL, Redis), migrations, seed (builds the backend)
+//   2. start:  backend and telemetry worker; wait until the worker has consumed the backlog of
+//              earlier runs (otherwise it would rewrite old sequences after the reset)
+//   3. reset:  delete the Redis `live:v1:*` keys (known limitation P2-09: a restarted simulator
+//              starts its sequence at 0, and the worker would ignore it until it passed the old one)
+//   4. start:  AI assistant, dashboard, simulator (real time)
+//
+// Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.
+// Ctrl+C stops the apps (the infrastructure keeps running: `pnpm infra:down` stops it).
+//
+// Options: --skip-setup (no infra up, migrate or seed), --keep-live-state (no reset),
+//          --no-sim (do not start the simulator), --no-assistant (do not start the AI assistant).
+
+import { spawn, spawnSync } from 'node:child_process';
+import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const LOG_DIR = path.join(ROOT, '.demo-logs');
+const IS_WINDOWS = process.platform === 'win32';
+const options = new Set(process.argv.slice(2));
+for (const option of options) {
+  if (
+    !['--skip-setup', '--keep-live-state', '--no-sim', '--no-assistant', '--help'].includes(option)
+  ) {
+    fail(`Unknown option ${option}. Run with --help.`);
+  }
+}
+if (options.has('--help')) {
+  console.log(
+    readFileSync(fileURLToPath(import.meta.url), 'utf8')
+      .split('\n')
+      .filter((line) => line.startsWith('//'))
+      .map((line) => line.slice(3))
+      .join('\n'),
+  );
+  process.exit(0);
+}
+
+const COMPOSE = [
+  'compose',
+  '--env-file',
+  '.env',
+  '-f',
+  'infrastructure/compose/compose.yaml',
+  '--profile',
+  'infra',
+];
+const SCENARIO = 'robotics/python-simulator/scenarios/warehouse-1.yaml';
+
+/** Long-running apps, in start order. `ready` is polled until it answers 2xx. */
+const APPS = [
+  {
+    name: 'backend',
+    command: 'pnpm --filter @robofleet/backend start',
+    port: 3000,
+    ready: 'http://127.0.0.1:3000/health/ready',
+  },
+  { name: 'worker', command: 'uv run --env-file .env robofleet-telemetry-worker' },
+  {
+    name: 'assistant',
+    command: 'uv run --env-file .env robofleet-ai-assistant',
+    port: 8100,
+    ready: 'http://127.0.0.1:8100/health',
+    skip: options.has('--no-assistant'),
+  },
+  {
+    name: 'dashboard',
+    command: 'pnpm --filter @robofleet/frontend dev',
+    port: 5173,
+    ready: 'http://127.0.0.1:5173/',
+  },
+  {
+    name: 'simulator',
+    // 24 simulated hours in real time: long enough for any demo.
+    command: `uv run --env-file .env robofleet-sim ${SCENARIO} --sink kafka --duration-s 86400 --real-time-factor 1`,
+    skip: options.has('--no-sim'),
+  },
+];
+
+/** @type {{ name: string, child: import('node:child_process').ChildProcess }[]} */
+const running = [];
+let stopping = false;
+
+function log(message) {
+  console.log(`[demo] ${message}`);
+}
+
+function fail(message) {
+  console.error(`[demo] ERROR: ${message}`);
+  process.exit(1);
+}
+
+/** Runs a setup step to completion, output to its log file. Fails the demo on a non-zero exit. */
+function runStep(name, command, args) {
+  log(`${name}...`);
+  // Windows runs pnpm through its .cmd shim, so through a shell. The arguments are constants of
+  // this file, never user input, so joining them into one command line is safe.
+  const useShell = IS_WINDOWS && command !== 'docker';
+  const result = useShell
+    ? spawnSync([command, ...args].join(' '), { cwd: ROOT, encoding: 'utf8', shell: true })
+    : spawnSync(command, args, { cwd: ROOT, encoding: 'utf8' });
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  if (result.status !== 0) {
+    console.error(output.split('\n').slice(-15).join('\n'));
+    fail(`${name} failed (exit ${String(result.status)}).`);
+  }
+  return output;
+}
+
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      resolve(false);
+    });
+  });
+}
+
+/** Sum of the telemetry-ingest consumer group's lag, or null when it cannot be read yet. */
+function workerLag() {
+  const result = spawnSync(
+    'docker',
+    [
+      ...COMPOSE,
+      'exec',
+      '-T',
+      'kafka',
+      '/opt/kafka/bin/kafka-consumer-groups.sh',
+      '--bootstrap-server',
+      'localhost:9092',
+      '--describe',
+      '--group',
+      'telemetry-ingest',
+    ],
+    { cwd: ROOT, encoding: 'utf8' },
+  );
+  if (result.status !== 0) {
+    return null;
+  }
+  const rows = result.stdout
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter((cells) => cells[0] === 'telemetry-ingest');
+  if (rows.length === 0) {
+    return null;
+  }
+  // Columns: GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG ...; '-' = nothing to read.
+  return rows.reduce((sum, cells) => sum + (cells[5] === '-' ? 0 : Number(cells[5])), 0);
+}
+
+async function waitWorkerCaughtUp(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const lag = workerLag();
+    if (lag === 0) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  return false;
+}
+
+async function waitReady(url, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+      if (response.ok) {
+        return true;
+      }
+    } catch {
+      // not listening yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
+}
+
+function start(app) {
+  const logFile = path.join(LOG_DIR, `${app.name}.log`);
+  const out = createWriteStream(logFile, { flags: 'w' });
+  // shell: Windows needs it for pnpm.cmd; detached (POSIX only): its own process group, so
+  // stopping it also stops the processes it started.
+  const child = spawn(app.command, {
+    cwd: ROOT,
+    shell: true,
+    detached: !IS_WINDOWS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.pipe(out);
+  child.stderr.pipe(out);
+  child.once('exit', (code) => {
+    if (!stopping) {
+      log(
+        `${app.name} exited (code ${String(code)}). Logs: ${path.relative(ROOT, logFile)}` +
+          (app.name === 'simulator' ? '' : '. Press Ctrl+C to stop the demo.'),
+      );
+    }
+  });
+  running.push({ name: app.name, child });
+  return logFile;
+}
+
+function kill(child) {
+  if (child.exitCode !== null || child.pid === undefined) {
+    return;
+  }
+  if (IS_WINDOWS) {
+    // The whole tree (cmd.exe -> pnpm/uv -> node/python).
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      // already gone
+    }
+  }
+}
+
+async function stopAll() {
+  if (stopping) {
+    return;
+  }
+  stopping = true;
+  log('Stopping the apps...');
+  // Ctrl+C also reached the apps in this console; give them a moment to exit cleanly
+  // (the telemetry worker commits its offsets), then stop whatever is left.
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && running.some(({ child }) => child.exitCode === null)) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  for (const { child } of [...running].reverse()) {
+    kill(child);
+  }
+  log('Apps stopped. The infrastructure is still running: `pnpm infra:down` stops it.');
+  process.exit(0);
+}
+
+function resetLiveState() {
+  // REDISCLI_AUTH is set in the Redis container, so redis-cli authenticates by itself.
+  const output = runStep('Resetting the live robot state (Redis live:v1 keys)', 'docker', [
+    ...COMPOSE,
+    'exec',
+    '-T',
+    'redis',
+    'sh',
+    '-c',
+    "redis-cli --scan --pattern 'live:v1:*' | xargs -r redis-cli DEL",
+  ]);
+  const deleted = output.trim() === '' ? '0' : output.trim();
+  log(`Live state reset (${deleted} keys deleted).`);
+}
+
+async function main() {
+  if (!existsSync(path.join(ROOT, '.env'))) {
+    fail('No .env at the repository root. Copy .env.example to .env and fill it in first.');
+  }
+  for (const app of APPS) {
+    if (!app.skip && app.port !== undefined && (await portInUse(app.port))) {
+      fail(
+        `Port ${String(app.port)} (${app.name}) is already in use. Stop the running ${app.name} first.`,
+      );
+    }
+  }
+  mkdirSync(LOG_DIR, { recursive: true });
+
+  if (!options.has('--skip-setup')) {
+    runStep('Starting the infrastructure (Kafka, PostgreSQL, Redis)', 'pnpm', ['infra:up']);
+    runStep('Applying the database migrations', 'pnpm', [
+      '--filter',
+      '@robofleet/backend',
+      'db:migrate',
+    ]);
+    runStep('Building the backend and seeding the users', 'pnpm', [
+      '--filter',
+      '@robofleet/backend',
+      'db:seed',
+    ]);
+  }
+
+  process.on('SIGINT', () => void stopAll());
+  process.on('SIGTERM', () => void stopAll());
+
+  for (const app of APPS) {
+    if (app.skip) {
+      log(`${app.name}: skipped.`);
+      continue;
+    }
+    const logFile = start(app);
+    if (app.ready !== undefined) {
+      const ready = await waitReady(app.ready, 90_000);
+      if (!ready) {
+        log(`${app.name} did not become ready. Logs: ${path.relative(ROOT, logFile)}`);
+        await stopAll();
+        return;
+      }
+      log(`${app.name} ready on ${new URL(app.ready).origin}`);
+    } else {
+      log(`${app.name} started.`);
+    }
+    if (app.name === 'worker' && !options.has('--keep-live-state')) {
+      log('Waiting for the worker to consume the backlog of earlier runs...');
+      if (!(await waitWorkerCaughtUp(120_000))) {
+        log('The worker did not catch up within 2 minutes; resetting the live state anyway.');
+      }
+      resetLiveState();
+    }
+  }
+
+  log('');
+  log('Demo running. Open http://127.0.0.1:5173');
+  log('Log in as observer@robofleet.local with the SEED_OBSERVER_PASSWORD of your .env.');
+  log(`App logs: ${path.relative(ROOT, LOG_DIR)}${path.sep}. Ctrl+C stops the demo.`);
+}
+
+await main();

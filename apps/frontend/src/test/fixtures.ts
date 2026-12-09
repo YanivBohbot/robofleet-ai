@@ -1,0 +1,95 @@
+import { vi } from 'vitest';
+
+import type { LiveSnapshot, RobotLiveState } from '../api/types';
+
+/** A snapshot shaped like the warehouse-1 scenario: 5 robots, one 8 s behind, one never seen. */
+export function snapshotFixture(): LiveSnapshot {
+  const base: Omit<RobotLiveState, 'robot_id'> = {
+    connectivity: 'ONLINE',
+    operational_status: 'MOVING',
+    pose: { frame_id: 'map', x_m: 10, y_m: 5, yaw_rad: 0 },
+    battery_percentage: 87.4,
+    charging: false,
+    temperature_c: 31.26,
+    mission_id: null,
+    mission_progress_percent: null,
+    last_seen_at: '2026-01-01T08:02:10.000Z',
+  };
+  return {
+    generated_at: '2026-12-09T10:00:00.000Z',
+    items: [
+      { ...base, robot_id: 'rbt-sim-amr-0001' },
+      {
+        ...base,
+        robot_id: 'rbt-sim-amr-0002',
+        operational_status: 'CHARGING',
+        battery_percentage: 12,
+        charging: true,
+        temperature_c: null,
+        last_seen_at: '2026-01-01T08:02:07.500Z',
+      },
+      {
+        ...base,
+        robot_id: 'rbt-sim-amr-0003',
+        operational_status: 'IDLE',
+        last_seen_at: '2026-01-01T08:02:02.000Z',
+      },
+      {
+        ...base,
+        robot_id: 'rbt-sim-amr-0004',
+        operational_status: 'EXECUTING_MISSION',
+        mission_id: 'msn-0042',
+        mission_progress_percent: 45,
+      },
+      {
+        robot_id: 'rbt-sim-amr-0005',
+        connectivity: 'UNKNOWN',
+        operational_status: null,
+        pose: null,
+        battery_percentage: null,
+        charging: null,
+        temperature_c: null,
+        mission_id: null,
+        mission_progress_percent: null,
+        last_seen_at: null,
+      },
+    ],
+  };
+}
+
+export function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': status >= 400 ? 'application/problem+json' : 'application/json',
+    },
+  });
+}
+
+export function problem(status: number, title: string, detail?: string): Response {
+  return jsonResponse(status, { type: 'about:blank', title, status, detail });
+}
+
+type Handler = (url: string, init: RequestInit | undefined) => Response | Promise<Response>;
+
+/** Stubs global fetch with a router; returns the mock to inspect calls. */
+export function stubFetch(handler: Handler) {
+  const mock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    return Promise.resolve(handler(url, init));
+  });
+  vi.stubGlobal('fetch', mock);
+  return mock;
+}
+
+export const LOGIN_OK = {
+  access_token: 'test-token',
+  token_type: 'Bearer',
+  expires_in_s: 900,
+  role: 'OBSERVER',
+};
+
+/** The JSON body a mocked fetch call was made with (requestJson always sends a string). */
+export function jsonBody(init: RequestInit | undefined): unknown {
+  return typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+}

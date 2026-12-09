@@ -1,0 +1,21 @@
+[project]
+name = "robofleet-ai-assistant"
+version = "0.1.0"
+description = "RoboFleet AI read-only fleet assistant: one LangChain agent, three GET-only tools (Phase 7, compact scope)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi==0.165.2",
+  "httpx==0.29.0",
+  "langchain==1.5.2",
+  "langchain-openai==1.8.8",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.4",
+  "uvicorn==0.56.0",
+]
+
+[project.scripts]
+robofleet-ai-assistant = "robofleet_ai_assistant.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"

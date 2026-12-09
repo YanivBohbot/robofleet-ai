@@ -1,7 +1,7 @@
 # Agentic AI Architecture
 
-> **Status:** Proposed (Phase 0). Implementation is in **Phase 7**. Nothing in the MVP depends on an LLM. Last updated 2026-12-06.
-> APIs and library versions (LangChain, LangGraph, vector store) are checked against official docs when Phase 7 starts.
+> **Status:** Mostly **Proposed**. A compact subset is **Implemented** (owner decision, 2026-12-09, deadline scope): one read-only **fleet agent** with three GET tools (`get_fleet_live_state`, `get_robot_live_state`, `list_registered_robots`), in [`services/ai-assistant`](../../services/ai-assistant/README.md). It has no supervisor, no RAG, no MCP and no proposals, and it refuses every control request. Everything else below is still Proposed. Nothing in the MVP depends on an LLM. Last updated 2026-12-09.
+> Versions checked against the official docs on 2026-12-09: `langchain` 1.5.2 (`create_agent`, `ToolStrategy`, `ModelCallLimitMiddleware`), `langchain-openai` 1.8.8, `langgraph` 1.2.25 (transitive).
 
 ## 1. Principles
 
@@ -62,4 +62,5 @@ Custom **Robotics MCP server** and **Monitoring MCP server** expose narrow tools
 
 ## 7. Open decisions (Phase 7)
 
-LLM provider and model, the local vs hosted embedding model, the vector store, and the tracing backend. All are decided at the start of Phase 7, with cost estimates.
+- **Decided:** the LLM provider is **OpenAI**, model `gpt-6-luna` by default, configurable with `OPENAI_MODEL` ([ADR-0016](adr/0016-llm-provider-openai.md), owner decision on 2026-12-09).
+- **Still open:** the local vs hosted embedding model, the vector store and the tracing backend. They are decided, with cost estimates, if and when RAG and tracing are built.

@@ -1,6 +1,6 @@
 # System Design
 
-> **Status:** Proposed (Phase 0), partly implemented in Phase 1: the backend modules auth, fleet, live-state and health ([apps/backend](../../apps/backend/README.md)), the simulator and the telemetry worker. The realtime module, WebSocket gateway and everything after Phase 1 are still proposed. Sections are tagged by the phase that implements them. Last updated 2026-12-09.
+> **Status:** Proposed (Phase 0), partly implemented in Phase 1: the backend modules auth, fleet, live-state and health ([apps/backend](../../apps/backend/README.md)), the simulator and the telemetry worker. A thin Phase 3 dashboard is implemented ([apps/frontend](../../apps/frontend/README.md)): login, fleet table, SVG map and robot detail, which poll the REST API every second, plus an assistant chat panel tested against a mocked API only (not yet run against the real assistant service). The realtime module, the WebSocket gateway, teleop and everything else after Phase 1 are still proposed. Sections are tagged by the phase that implements them. Last updated 2026-12-09.
 
 ## 1. System context
 

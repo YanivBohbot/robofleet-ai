@@ -15,6 +15,9 @@ export default defineConfig(
       '**/node_modules/**',
       '**/dist/**',
       '**/coverage/**',
+      // Playwright output (apps/frontend e2e), gitignored
+      '**/test-results/**',
+      '**/playwright-report/**',
       '**/gen/**',
       // Prisma Client, generated and gitignored (`db:generate`)
       'apps/backend/src/infrastructure/prisma/generated/**',
@@ -39,6 +42,21 @@ export default defineConfig(
     rules: {
       // CLAUDE.md: no `any` without a justification comment.
       '@typescript-eslint/no-explicit-any': 'error',
+    },
+  },
+  {
+    // Plain Node scripts (scripts/demo.mjs): no tsconfig covers them, so no type-aware rules.
+    files: ['scripts/**/*.mjs'],
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      globals: {
+        AbortSignal: 'readonly',
+        URL: 'readonly',
+        console: 'readonly',
+        fetch: 'readonly',
+        process: 'readonly',
+        setTimeout: 'readonly',
+      },
     },
   },
   {

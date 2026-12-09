@@ -18,6 +18,7 @@ dev = [
   "types-jsonschema==4.26.0.20261006",
   "types-pyyaml==6.0.12.20261206",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.
+  "robofleet-ai-assistant",
   "robofleet-event-contracts",
   "robofleet-simulator",
   "robofleet-telemetry-worker",
@@ -27,9 +28,15 @@ dev = [
 package = false
 
 [tool.uv.workspace]
-members = ["packages/event-contracts", "robotics/python-simulator", "services/telemetry-worker"]
+members = [
+  "packages/event-contracts",
+  "robotics/python-simulator",
+  "services/ai-assistant",
+  "services/telemetry-worker",
+]
 
 [tool.uv.sources]
+robofleet-ai-assistant = { workspace = true }
 robofleet-event-contracts = { workspace = true }
 robofleet-simulator = { workspace = true }
 robofleet-telemetry-worker = { workspace = true }
@@ -53,7 +60,12 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["robofleet_contracts", "robofleet_simulator", "robofleet_telemetry_worker"]
+known-first-party = [
+  "robofleet_ai_assistant",
+  "robofleet_contracts",
+  "robofleet_simulator",
+  "robofleet_telemetry_worker",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # S101: assert is the point of a test. S105/S106: tests use obvious fake credentials
@@ -69,6 +81,8 @@ files = [
   "packages/event-contracts/gen/python",
   "robotics/python-simulator/src",
   "robotics/python-simulator/tests",
+  "services/ai-assistant/src",
+  "services/ai-assistant/tests",
   "services/telemetry-worker/src",
   "services/telemetry-worker/tests",
 ]
@@ -84,6 +98,7 @@ disable_error_code = ["assignment"]
 testpaths = [
   "packages/event-contracts/tests/python",
   "robotics/python-simulator/tests",
+  "services/ai-assistant/tests",
   "services/telemetry-worker/tests",
 ]
 # Integration tests need Docker (Testcontainers), so the default run (and `pnpm verify`) skips
