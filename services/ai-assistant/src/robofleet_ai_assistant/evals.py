@@ -212,7 +212,8 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
         return 3
     password = os.environ.get(args.password_env)
     if not password:
-        out(f"{args.password_env} is not set: cannot log in as {args.email}.")
+        # The message names no variable: CodeQL treats anything derived from it as sensitive.
+        out("The observer password variable is not set (see --password-env): eval not run.")
         return 2
     cases = load_dataset(args.dataset)
     http = _Http(args.backend_url, args.assistant_url)
