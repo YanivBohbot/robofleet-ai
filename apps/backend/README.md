@@ -1,6 +1,6 @@
 # @robofleet/backend
 
-> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live-state (P1-11) is next.
+> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review).
 
 NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-modular-monolith-first.md)). It compiles to CommonJS with plain `tsc` ([ADR-0014](../../docs/architecture/adr/0014-toolchain-version-pins.md)).
 
@@ -16,6 +16,8 @@ curl -i http://127.0.0.1:3000/health/ready
 curl -i -X POST http://127.0.0.1:3000/api/v1/auth/login   -H 'content-type: application/json'   -d '{"email":"admin@robofleet.local","password":"<SEED_ADMIN_PASSWORD>"}'
 curl -i -X POST http://127.0.0.1:3000/api/v1/robots   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json'   -d '{"serial_number":"SIM-AMR-0001","model":"sim-amr-v1","site_id":"warehouse-1","capabilities":["navigate"]}'
 curl -i 'http://127.0.0.1:3000/api/v1/robots?limit=2' -H "authorization: Bearer $TOKEN"
+curl -i 'http://127.0.0.1:3000/api/v1/robots/live?site_id=warehouse-1' -H "authorization: Bearer $TOKEN"
+curl -i http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/live -H "authorization: Bearer $TOKEN"
 ```
 
 The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` and the six `SEED_*_PASSWORD` (one per role, plus `SEED_SIMULATOR_PASSWORD` for the simulator's service account). Prisma 7 does not read `.env` by itself; `prisma.config.ts` loads the root one when `DATABASE_URL` is not already set.
@@ -24,13 +26,13 @@ The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `
 
 | Path | Layer | May import |
 |---|---|---|
-| `src/main.ts`, `app.module.ts`, `bootstrap.ts` | `app` (composition root) | everything |
+| `src/main.ts`, `app.module.ts`, `bootstrap.ts`, `src/wiring/` | `app` (composition root) | everything |
 | `src/config/` | `config`: environment validation | `config` |
 | `src/common/` | `common`: correlation id, logging, problem details | `common`, `config` |
 | `src/infrastructure/<name>/` | `infrastructure`: PostgreSQL pool, Redis client, Prisma Client | `config`, `common` |
-| `src/modules/<name>/` | `module`: features (health, auth, fleet) | `config`, `common`, `infrastructure`, **its own files only** |
+| `src/modules/<name>/` | `module`: features (health, auth, fleet, live-state) | `config`, `common`, `infrastructure`, **its own files only** |
 
-`eslint-plugin-boundaries` enforces this table (root `eslint.config.mjs`). A second rule there keeps each module on its own Prisma models: `prisma.user` is an error in `fleet`, `prisma.robot` in `auth`. `src/seed.ts` is a second composition root (the `db:seed` entry point).
+`eslint-plugin-boundaries` enforces this table (root `eslint.config.mjs`). When one module needs another, it declares a port and the composition root implements it: `src/wiring/fleet-registered-robots.ts` adapts the fleet module's exported `RobotRegistryService` to the live-state module's `RegisteredRobots` port, and `AppModule` passes it to `LiveStateModule.forRoot(...)`. Only robot ids and booleans cross over; live-state never imports fleet. A second rule there keeps each module on its own Prisma models: `prisma.user` is an error in `fleet`, `prisma.robot` in `auth`. `src/seed.ts` is a second composition root (the `db:seed` entry point).
 
 Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and ports) → `adapters/` (Prisma, argon2, JWT, HTTP). The route decorators `@Public()`, `@Roles()` and `ALL_ROLES` live in `src/common/auth/`, because every module declares them and no module may import `auth`.
 
@@ -55,14 +57,23 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
   - `POST /api/v1/robots` (ADMIN): `robot_id` = `rbt-` + lowercase `serial_number`. A new robot gives 201 with `Location`. An identical re-registration gives 200 with the stored robot (same `registered_at`). Any difference gives 409 problem details listing the differing fields, including a serial that differs only by case. Capabilities are compared as a set. A concurrent duplicate insert (unique violation) is re-read and compared, so it is never a 500. Text fields are ASCII-only patterns (`model`, `site_id`: `[A-Za-z0-9._:-]{1,64}`; versions: `[A-Za-z0-9.+_-]{1,32}`), so NUL and control characters are a 400 before they reach PostgreSQL. At most 6 capabilities, and uniqueness is checked in linear time.
   - `GET /api/v1/robots` (any role): filters `site_id`, `model`; `limit` 1 to 200 (default 50); keyset pagination on `robot_id` with an opaque `cursor` (base64url). `next_cursor` is `null` on the last page; a malformed cursor is a 400.
   - `GET /api/v1/robots/{robot_id}` (any role): 404 when unknown, 400 when the id does not match `^rbt-[a-z0-9-]{1,40}$`.
-  - **Route order:** Express 5 has no inline regex params, so `GET /robots/:robot_id` also matches `/robots/live`. The live-state story (P1-11) must register `GET /robots/live` before `/:robot_id`. Nest mounts routes in module scan order, so import its module before `FleetModule` in `AppModule`, and keep an e2e test that `GET /robots/live` does not answer the robot_id 400.
-- **Business routes** live under `/api/v1` (login, robots).
+  - **Route order:** Express 5 has no inline regex params, so `GET /robots/:robot_id` also matches `/robots/live`. `AppModule` imports `LiveStateModule` before `FleetModule` (Nest mounts routes in module scan order). `test/live-state.e2e-spec.ts` checks that `GET /robots/live` is the live route; swapping the two imports makes 7 of its tests fail (checked once by mutation).
+- **Live robot state** (`src/modules/live-state`, P1-11, owns no store):
+  - Reads the Redis read model `live:v1:robot:{robot_id}` **read-only** (ADR-0007 exception A2: the telemetry worker is the single writer). The Testcontainers test checks with `INFO commandstats` that serving both routes sends only `HGETALL` (no write, no MULTI/EXEC).
+  - `GET /api/v1/robots/live` (any role): optional `site_id` filter (`SiteId` pattern, else 400; any other query parameter is a 400). Returns `{ items, generated_at }`. The fleet registry decides which robots exist: every registered robot matching the filter, ordered by robot_id; a hash of an unregistered robot is never returned. All the hashes are read in one round trip (node-redis automatic pipelining: every `HGETALL` is issued in the same tick, and the client flushes them in one write). Not paginated: at most 2,000 robots per snapshot (the PRD's largest load test is 1,000); more is a 500 with an error log, never a truncated list.
+  - `GET /api/v1/robots/{robot_id}/live` (any role): 400 when the id does not match `^rbt-[a-z0-9-]{1,40}$`, 404 when the robot is not registered (even if a hash exists), else the robot's state.
+  - Every hash is validated against the `live.v1` contract (`domain/live-hash.ts`). A robot without a hash, with an invalid hash, or whose key is not a hash (WRONGTYPE) is returned as `connectivity: UNKNOWN` with every other property null. An invalid hash logs a warning with the robot_id and the failed rules (`x_m: pattern`), never the values. One bad hash never fails the list.
+  - Mapping: decimal strings become numbers (a non-finite one such as `1e400` makes the hash invalid), `"true"`/`"false"` booleans, absent fields `null`. `pose` (`frame_id: map`) only when `x_m`, `y_m` and `yaw_rad` are all present. `last_seen_at` is passed through; `generated_at` is the server clock.
+  - Redis unreachable, timed out (1 s per read) or answering an error other than WRONGTYPE: 503 problem details with no cause; the error class and message are logged server-side with the correlation id.
+  - **Phase 1 limitation:** `connectivity` becomes `ONLINE` on a heartbeat and never turns `STALE` or `OFFLINE` (liveness monitor: Phase 2, P2-06). A robot that stopped sending keeps its last values and `ONLINE`; `last_seen_at` shows how old they are.
+  - **Validator:** the backend does not depend on Ajv, so `live-hash.ts` is a hand-written validator of the schema's small keyword set. `live-hash.contract.spec.ts` checks it against `packages/event-contracts` (same fields, order, required list, patterns, enums and keywords; every golden fixture gets the Ajv/Pydantic verdict), so a schema change fails CI until the validator follows.
+- **Business routes** live under `/api/v1` (login, robots, live state).
 
 ## Tests
 
 | Command | Needs |
 |---|---|
 | `pnpm --filter @robofleet/backend test`: unit + in-process e2e with fake dependencies | nothing |
-| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository) | Docker |
+| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, a 503 after Redis stops) | Docker |
 
 Details: [testing strategy](../../docs/testing/testing-strategy.md).

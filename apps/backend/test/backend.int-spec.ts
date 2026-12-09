@@ -14,6 +14,7 @@ import { createInterface } from 'node:readline';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
 import { Client } from 'pg';
+import { createClient } from 'redis';
 
 import { createPrismaClient } from '../src/infrastructure/prisma/prisma.module';
 import { PrismaRobotRepository } from '../src/modules/fleet/adapters/prisma-robot.repository';
@@ -190,6 +191,8 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
   let backend: RunningBackend;
   let databaseUrl: string;
   let seedOutput: string;
+  /** An OBSERVER token from the registry tests (the login throttle allows 5 logins per minute). */
+  let liveToken = '';
 
   beforeAll(async () => {
     [postgres, redis] = await Promise.all([
@@ -392,6 +395,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
     beforeAll(async () => {
       admin = await tokenOf('admin@robofleet.local', SEED_PASSWORDS.SEED_ADMIN_PASSWORD);
       observer = await tokenOf('observer@robofleet.local', SEED_PASSWORDS.SEED_OBSERVER_PASSWORD);
+      liveToken = observer;
       simulator = await tokenOf(
         'simulator@robofleet.local',
         SEED_PASSWORDS.SEED_SIMULATOR_PASSWORD,
@@ -565,6 +569,161 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         },
       );
     });
+
+    describe('live robot state (the test plays the telemetry worker, the single writer)', () => {
+      // A separate client for the test: the backend itself only reads live:v1:* (ADR-0007 A2).
+      let worker: ReturnType<typeof createClient>;
+      const SITE_IDS = SIM_SERIALS.map((s) => `rbt-${s.toLowerCase()}`);
+      const HASH = {
+        connectivity: 'ONLINE',
+        operational_status: 'MOVING',
+        x_m: '12.4',
+        y_m: '3.75',
+        yaw_rad: '-1.2e-05',
+        battery_percentage: '76.5',
+        charging: 'false',
+        temperature_c: '41.2',
+        last_seen_at: '2026-12-09T09:59:59.250Z',
+        last_sequence: '1842',
+        updated_at: '2026-12-09T09:59:59.262Z',
+      };
+      type LiveItem = Record<string, unknown> & { robot_id: string; connectivity: string };
+
+      beforeAll(async () => {
+        worker = createClient({
+          url: `redis://${ipv4(redis.getHost())}:${String(redis.getPort())}`,
+          password: REDIS_PASSWORD,
+        });
+        await worker.connect();
+        await worker.hSet('live:v1:robot:rbt-sim-amr-0001', HASH);
+        // A hash for a robot the registry does not know: never returned.
+        await worker.hSet('live:v1:robot:rbt-ghost-0001', HASH);
+      });
+
+      afterAll(() => {
+        worker.destroy();
+      });
+
+      it('lists every registered robot of the site, UNKNOWN without a hash, never an unregistered one', async () => {
+        const res = await call('GET', '/robots/live?site_id=warehouse-1', observer);
+
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { items: LiveItem[]; generated_at: string };
+        expect(body.items.map((i) => i.robot_id)).toEqual(SITE_IDS);
+        expect(Math.abs(Date.now() - Date.parse(body.generated_at))).toBeLessThan(60_000);
+        expect(body.items[0]).toEqual({
+          robot_id: 'rbt-sim-amr-0001',
+          connectivity: 'ONLINE',
+          operational_status: 'MOVING',
+          pose: { frame_id: 'map', x_m: 12.4, y_m: 3.75, yaw_rad: -0.000012 },
+          battery_percentage: 76.5,
+          charging: false,
+          temperature_c: 41.2,
+          mission_id: null,
+          mission_progress_percent: null,
+          last_seen_at: '2026-12-09T09:59:59.250Z',
+        });
+        expect(body.items.slice(1).map((i) => [i.connectivity, i.last_seen_at, i.pose])).toEqual(
+          SITE_IDS.slice(1).map(() => ['UNKNOWN', null, null]),
+        );
+        // Without a filter: every registered robot (other sites too), still no ghost.
+        const all = (await (await call('GET', '/robots/live', observer)).json()) as {
+          items: LiveItem[];
+        };
+        expect(all.items.map((i) => i.robot_id)).toEqual(expect.arrayContaining(SITE_IDS));
+        expect(all.items.map((i) => i.robot_id)).not.toContain('rbt-ghost-0001');
+      });
+
+      it('returns new values after the worker writes again (values change between two calls)', async () => {
+        const before = await call('GET', '/robots/rbt-sim-amr-0001/live', observer);
+        expect(before.status).toBe(200);
+        expect(await before.json()).toMatchObject({
+          pose: { x_m: 12.4 },
+          battery_percentage: 76.5,
+        });
+
+        await worker.hSet('live:v1:robot:rbt-sim-amr-0001', {
+          x_m: '13.1',
+          battery_percentage: '76.4',
+          last_seen_at: '2026-12-09T10:00:00.250Z',
+          last_sequence: '1843',
+          updated_at: '2026-12-09T10:00:00.262Z',
+        });
+        // A faulted sensor: the worker deletes the field, so it becomes unknown (null).
+        await worker.hDel('live:v1:robot:rbt-sim-amr-0001', 'temperature_c');
+
+        const after = await call('GET', '/robots/rbt-sim-amr-0001/live', observer);
+        expect(await after.json()).toMatchObject({
+          pose: { frame_id: 'map', x_m: 13.1, y_m: 3.75 },
+          battery_percentage: 76.4,
+          temperature_c: null,
+          last_seen_at: '2026-12-09T10:00:00.250Z',
+        });
+      });
+
+      it('answers UNKNOWN for a registered robot without a hash, 404 for an unregistered one, 400 for a bad id', async () => {
+        const unknown = await call('GET', '/robots/rbt-sim-amr-0002/live', observer);
+        expect(unknown.status).toBe(200);
+        expect(await unknown.json()).toMatchObject({
+          robot_id: 'rbt-sim-amr-0002',
+          connectivity: 'UNKNOWN',
+          last_seen_at: null,
+        });
+
+        const ghost = await call('GET', '/robots/rbt-ghost-0001/live', observer);
+        expect(ghost.status).toBe(404);
+        expect(ghost.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+
+        expect((await call('GET', '/robots/RBT-1/live', observer)).status).toBe(400);
+        expect((await call('GET', '/robots/live?site_id=%00', observer)).status).toBe(400);
+      });
+
+      it('reports an invalid hash or a key of the wrong type as UNKNOWN, logging robot and rules only', async () => {
+        await worker.hSet('live:v1:robot:rbt-sim-amr-0004', {
+          ...HASH,
+          charging: 'leaked-value',
+        });
+        await worker.set('live:v1:robot:rbt-sim-amr-0005', 'not-a-hash');
+
+        const res = await call('GET', '/robots/live?site_id=warehouse-1', observer);
+
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { items: LiveItem[] };
+        expect(body.items.map((i) => [i.robot_id, i.connectivity])).toEqual([
+          ['rbt-sim-amr-0001', 'ONLINE'],
+          ['rbt-sim-amr-0002', 'UNKNOWN'],
+          ['rbt-sim-amr-0003', 'UNKNOWN'],
+          ['rbt-sim-amr-0004', 'UNKNOWN'],
+          ['rbt-sim-amr-0005', 'UNKNOWN'],
+        ]);
+        const invalid = await waitForLog(backend.logs, (l) => l.robot_id === 'rbt-sim-amr-0004');
+        expect(invalid).toMatchObject({ level: 40, problems: ['charging: enum'] });
+        expect(typeof invalid.correlation_id).toBe('string');
+        const wrongType = await waitForLog(backend.logs, (l) => l.robot_id === 'rbt-sim-amr-0005');
+        expect(wrongType).toMatchObject({ level: 40, problems: ['(key): WRONGTYPE'] });
+        expect(JSON.stringify(backend.logs)).not.toContain('leaked-value');
+      });
+
+      it('only reads: no write and no MULTI/EXEC reaches Redis while the live routes are served', async () => {
+        await worker.configResetStat();
+
+        expect((await call('GET', '/robots/live', observer)).status).toBe(200);
+        expect((await call('GET', '/robots/rbt-sim-amr-0001/live', observer)).status).toBe(200);
+
+        const stats = await worker.info('commandstats');
+        const commands = [...stats.matchAll(/^cmdstat_([a-z|_-]+):calls=(\d+)/gm)].map(
+          ([, name]) => name,
+        );
+        expect(commands).toContain('hgetall');
+        // Only the read commands of the routes, plus what this test sent (CONFIG RESETSTAT, INFO)
+        // and possibly a readiness PING.
+        expect(
+          commands.filter(
+            (c) => !['hgetall', 'info', 'config|resetstat', 'ping'].includes(c ?? ''),
+          ),
+        ).toEqual([]);
+      });
+    });
   });
 
   it('writes only JSON lines, and request lines carry the correlation id', async () => {
@@ -593,6 +752,21 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
       checks: { postgres: { status: 'up' }, redis: { status: 'down' } },
     });
     expect((await fetch(`${backend.baseUrl}/health/live`)).status).toBe(200);
+    // The live routes answer 503 problem details, without the driver error.
+    const live = await fetch(`${backend.baseUrl}/api/v1/robots/live`, {
+      headers: { authorization: `Bearer ${liveToken}` },
+    });
+    expect(live.status).toBe(503);
+    expect(live.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+    const problem = (await live.json()) as Record<string, unknown>;
+    expect(Object.keys(problem).sort()).toEqual([
+      'correlation_id',
+      'instance',
+      'status',
+      'title',
+      'type',
+    ]);
+    await waitForLog(backend.logs, (l) => l.msg === 'Live state store unavailable');
     expect(backend.child.exitCode).toBeNull();
     // The cause is in the logs (JSON, with the request's correlation id), not in the response.
     await waitForLog(backend.logs, (l) => String(l.msg).includes('Redis readiness check failed'));

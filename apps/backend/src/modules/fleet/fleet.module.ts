@@ -10,6 +10,9 @@ import { RobotRegistryService } from './application/robot-registry.service';
  * The robot registry (P1-07): register, list and get robots. Owns the `fleet` schema (single
  * writer). It does not import the auth module: routes declare their roles with the shared
  * decorators, and the global guards installed by AuthModule enforce them.
+ *
+ * Exports RobotRegistryService, its public API for other features: the composition root
+ * (src/wiring) adapts it to the live-state module's RegisteredRobots port (P1-11).
  */
 @Module({
   imports: [PrismaModule],
@@ -29,5 +32,6 @@ import { RobotRegistryService } from './application/robot-registry.service';
         new RobotRegistryService(robots, clock),
     },
   ],
+  exports: [RobotRegistryService],
 })
 export class FleetModule {}

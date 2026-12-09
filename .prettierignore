@@ -12,3 +12,6 @@ apps/backend/src/infrastructure/prisma/generated/**
 
 # Contract specs are hand-formatted and validated by their own tooling
 docs/contracts/*.yaml
+
+# Local editor settings (not committed)
+.vscode/

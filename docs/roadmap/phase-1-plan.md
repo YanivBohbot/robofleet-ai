@@ -1,6 +1,7 @@
 # Phase 1 Plan: Foundation (thin telemetry path)
 
 > **Status:** Approved by the owner on 2026-12-06, with CI/CD brought forward ([ADR-0015](../architecture/adr/0015-ci-cd-and-delivery-workflow.md)). Nothing is implemented yet. No dependency has been installed.
+> **Update 2026-12-09: scope cut (owner decision, see the [roadmap](implementation-roadmap.md)).** Slice 4 shrinks to a demo launch script and a README. The Dockerfiles, the compose `app` profile, the `stack-smoke` CI job, `cd.yml` with GHCR, and release-please are cut. So E8 is not met, and E3 was checked by a manual run instead of a CI job. E7 (a deliberately red PR shown to be blocked) is still to be shown.
 > Scope source: [implementation roadmap](implementation-roadmap.md) Phase 1 and [backlog](backlog.md) P1-01 to P1-12. Decisions it implements: ADR-0001 to ADR-0007, ADR-0009, ADR-0011 to ADR-0013, ADR-0015.
 
 ## 1. Objective
