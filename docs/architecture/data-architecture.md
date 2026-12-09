@@ -1,6 +1,6 @@
 # Data Architecture
 
-> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), and the telemetry worker writes the Redis `live:v1` keys (P1-10). MongoDB comes in Phase 2. Last updated 2026-12-08. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
+> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), the telemetry worker writes the Redis `live:v1` keys (P1-10), and the backend reads them read-only (P1-11). MongoDB comes in Phase 2. Last updated 2026-12-09. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
 
 ## 1. Ownership: one writer per store
 
@@ -105,7 +105,7 @@ To verify in Phase 2 against the MongoDB docs:
 
 | Key | Type | Fields / members | Writer |
 |---|---|---|---|
-| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, updated_at` | worker (**implemented**, P1-10) |
+| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, updated_at` | worker (**implemented**, P1-10); read-only reader: backend live-state module (**implemented**, P1-11) |
 | `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms), only ever raised (`ZADD GT`) | worker (**implemented**, P1-10) |
 | `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker (proposed, Phase 2) |
 
@@ -118,6 +118,8 @@ The key prefix carries a version (`v1`). A breaking change writes `v2` keys in p
 - `connectivity` becomes `ONLINE` on a heartbeat.
 
 Still proposed for Phase 2: the dedupe key, TTLs on the live keys, STALE and OFFLINE, and a fix for producer sequence resets (backlog P2-09).
+
+**Reader (Implemented in P1-11, [`apps/backend` live-state module](../../apps/backend/README.md)).** The backend only runs `HGETALL` on these keys (checked with `INFO commandstats` in its Testcontainers test). It validates every hash against `live.v1` and treats a hash that fails, or a key of another type, as unknown for that robot only (`connectivity: UNKNOWN`, a warning in the logs). The fleet registry, not Redis, decides which robots are listed. It does not read `live:v1:last_seen`.
 
 **Hash encoding (Implemented as a contract in P1-04).** The hash is contract-tested in both languages: [`read-models/live.v1.schema.json`](../../packages/event-contracts/schemas/read-models/live.v1.schema.json) describes the `HGETALL` result, with golden fixtures, a generated TS type and a generated Pydantic model. Redis hashes hold only strings and cannot hold `null`, so:
 

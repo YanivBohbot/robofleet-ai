@@ -6,6 +6,8 @@ info:
   description: |
     **Status: Proposed (Phase 0).** Endpoints are implemented in Phase 1 (auth, fleet, live state, health)
     and Phase 2 (lifecycle history). Missions, control and incidents are added in Phase 4.
+    Implemented so far: login (P1-06), the robot registry (P1-07), the live robot state (P1-11) and health
+    (P1-05). The lifecycle history is still proposed.
 
     Conventions:
     - Base path `/api/v1`. JSON only. Timestamps RFC 3339 UTC. SI units with suffixes (`_m`, `_rad`, `_c`).
@@ -118,8 +120,15 @@ paths:
       tags: [live-state]
       operationId: listLiveStates
       summary: Latest live state of every robot (initial snapshot for the dashboard).
+      description: |
+        Any authenticated role. The fleet registry decides which robots exist: every registered robot
+        matching the filter is returned, ordered by robot_id, and a live hash of an unregistered robot
+        never is. A registered robot without a usable live hash (none yet, or one that fails the
+        `live.v1` contract) has `connectivity: UNKNOWN` and every other property null.
+        Not paginated: one snapshot holds at most 2,000 robots; more is a 500, never a truncated list.
+        Phase 1: `connectivity` becomes ONLINE on a heartbeat and never STALE or OFFLINE (Phase 2, P2-06).
       parameters:
-        - { name: site_id, in: query, schema: { type: string } }
+        - { name: site_id, in: query, schema: { $ref: '#/components/schemas/SiteId' } }
       responses:
         '200':
           description: Live states (eventually consistent, read from the Redis read model).
@@ -131,7 +140,9 @@ paths:
                 properties:
                   items: { type: array, items: { $ref: '#/components/schemas/RobotLiveState' } }
                   generated_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/robots/{robot_id}:
     parameters:
@@ -156,14 +167,20 @@ paths:
     get:
       tags: [live-state]
       operationId: getRobotLiveState
+      description: |
+        Any authenticated role. 404 when the robot is not registered (even if a live hash exists for
+        it). A registered robot without a usable live hash is `connectivity: UNKNOWN`. A robot_id that
+        does not match the pattern is a 400.
       responses:
         '200':
           description: Latest live state.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RobotLiveState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/robots/{robot_id}/lifecycle-events:
     parameters:
@@ -340,4 +357,7 @@ components:
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     TooManyRequests:
       description: Rate limit exceeded.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    ServiceUnavailable:
+      description: A dependency (e.g. the Redis read model) is unreachable. The problem carries no cause.
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }

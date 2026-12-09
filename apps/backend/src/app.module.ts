@@ -12,6 +12,8 @@ import { validateEnv } from './config/env.validation';
 import { AuthModule } from './modules/auth/auth.module';
 import { FleetModule } from './modules/fleet/fleet.module';
 import { HealthModule } from './modules/health/health.module';
+import { LiveStateModule } from './modules/live-state/live-state.module';
+import { liveStateWiring } from './wiring/fleet-registered-robots';
 
 export interface AppModuleOptions {
   /** Log sink. stdout when omitted; tests pass an in-memory stream to assert on log lines. */
@@ -43,6 +45,9 @@ export class AppModule {
             buildLoggerParams(config.get('LOG_LEVEL', { infer: true }), options.logDestination),
         }),
         AuthModule,
+        // Before FleetModule: Nest mounts routes in module order, and the fleet route
+        // GET /robots/:robot_id would otherwise answer GET /robots/live (robot_id "live" -> 400).
+        LiveStateModule.forRoot(liveStateWiring),
         FleetModule,
         HealthModule,
       ],

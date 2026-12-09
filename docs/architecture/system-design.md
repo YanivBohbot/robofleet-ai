@@ -1,6 +1,6 @@
 # System Design
 
-> **Status:** Proposed (Phase 0). Nothing is implemented yet. Sections are tagged by the phase that implements them. Last updated 2026-12-06.
+> **Status:** Proposed (Phase 0), partly implemented in Phase 1: the backend modules auth, fleet, live-state and health ([apps/backend](../../apps/backend/README.md)), the simulator and the telemetry worker. The realtime module, WebSocket gateway and everything after Phase 1 are still proposed. Sections are tagged by the phase that implements them. Last updated 2026-12-09.
 
 ## 1. System context
 
@@ -95,6 +95,7 @@ flowchart TB
   API --> AUTHM & FLM & LSM & RTM
   FLM --> INFRA
   LSM --> INFRA
+  LSM -. "RegisteredRobots port, wired by the composition root (P1-11)" .-> FLM
   RTM --> INFRA
 ```
 
