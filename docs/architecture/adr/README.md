@@ -20,6 +20,7 @@
 | [0013](0013-kafka-clients-and-broker.md) | Kafka broker and client libraries | Accepted; confirmed by the Phase 1 spike (2026-12-06) | Phase 1 |
 | [0014](0014-toolchain-version-pins.md) | Toolchain pins: TypeScript 6.0.3, Prisma 7.10.1 (and its NestJS settings) | Accepted | Phase 1 |
 | [0015](0015-ci-cd-and-delivery-workflow.md) | CI/CD: trunk-based PRs, protected `main`, CI gates, images to GHCR, release automation | Accepted | Phase 1 |
+| [0016](0016-llm-provider-openai.md) | LLM provider for the fleet assistant: OpenAI (`gpt-6-luna` by default) | Accepted (owner, 2026-12-09) | Phase 7 (compact scope) |
 
 ## Template
 

@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest';
+
+import { snapshotFixture } from '../test/fixtures';
+import {
+  formatPercent,
+  formatSimTime,
+  formatTemperature,
+  formatYaw,
+  shortRobotId,
+  statusLabel,
+} from './format';
+import {
+  POSSIBLY_STALE_AFTER_S,
+  formatLag,
+  isPossiblyStale,
+  lagSeconds,
+  newestSeenAtMs,
+} from './freshness';
+
+describe('relative age on the simulated clock', () => {
+  const { items } = snapshotFixture();
+  const newest = newestSeenAtMs(items);
+
+  it('takes the newest last_seen_at of the snapshot, ignoring robots never seen', () => {
+    expect(newest).toBe(Date.parse('2026-01-01T08:02:10.000Z'));
+  });
+
+  it('measures each robot against the newest one, not against the wall clock', () => {
+    const lags = items.map((robot) => lagSeconds(robot, newest));
+    expect(lags).toEqual([0, 2.5, 8, 0, null]);
+  });
+
+  it('is null for an empty snapshot', () => {
+    expect(newestSeenAtMs([])).toBeNull();
+  });
+
+  it('flags a robot as possibly stale only beyond 5 s', () => {
+    expect(POSSIBLY_STALE_AFTER_S).toBe(5);
+    expect(isPossiblyStale(5)).toBe(false);
+    expect(isPossiblyStale(5.1)).toBe(true);
+    expect(isPossiblyStale(null)).toBe(false);
+  });
+
+  it('formats the lag', () => {
+    expect(formatLag(0)).toBe('newest');
+    expect(formatLag(2.5)).toBe('2.5 s behind');
+    expect(formatLag(72)).toBe('1 min 12 s behind');
+    expect(formatLag(null)).toBe('no data');
+  });
+});
+
+describe('display formatting', () => {
+  it('formats the simulated time of day in UTC, without the scenario date', () => {
+    expect(formatSimTime('2026-01-01T08:02:07.500Z')).toBe('08:02:07.5');
+    expect(formatSimTime(null)).toBe('—');
+    expect(formatSimTime('not a date')).toBe('—');
+  });
+
+  it('formats SI values with their units', () => {
+    expect(formatPercent(87.4)).toBe('87 %');
+    expect(formatPercent(87.44, 1)).toBe('87.4 %');
+    expect(formatPercent(null)).toBe('—');
+    expect(formatTemperature(31.26)).toBe('31.3 °C');
+    expect(formatTemperature(null)).toBe('—');
+    expect(formatYaw(Math.PI / 2)).toBe('1.571 rad (90°)');
+  });
+
+  it('shortens robot ids for the map labels', () => {
+    expect(shortRobotId('rbt-sim-amr-0003')).toBe('03');
+    expect(shortRobotId('rbt-sim-amr-0120')).toBe('120');
+    expect(shortRobotId('rbt-alpha')).toBe('lpha');
+  });
+
+  it('labels statuses in plain words', () => {
+    expect(statusLabel('EXECUTING_MISSION')).toBe('On mission');
+    expect(statusLabel('EMERGENCY_STOPPED')).toBe('E-stopped');
+    expect(statusLabel(null)).toBe('Unknown');
+  });
+});

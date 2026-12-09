@@ -17,6 +17,7 @@
     "py:typecheck": "uv run mypy",
     "py:test": "uv run pytest",
     "verify": "pnpm --filter @robofleet/backend db:generate && pnpm lint && pnpm typecheck && pnpm test && pnpm py:lint && pnpm py:typecheck && pnpm py:test",
+    "demo": "node scripts/demo.mjs",
     "infra:up": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra up -d --wait && docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra wait kafka-init",
     "infra:down": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra down",
     "infra:ps": "docker compose --env-file .env -f infrastructure/compose/compose.yaml --profile infra ps",
