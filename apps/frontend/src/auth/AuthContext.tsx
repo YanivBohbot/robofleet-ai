@@ -1,7 +1,21 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
-import { isUnauthorized, requestJson, type RequestOptions } from '../api/http';
+import {
+  isUnauthorized,
+  requestJson,
+  requestJsonWithStatus,
+  type JsonResponse,
+  type RequestOptions,
+} from '../api/http';
 import { parseLoginResponse } from '../api/types';
 
 /**
@@ -17,6 +31,10 @@ export interface Session {
 }
 
 type AuthedRequest = (path: string, options?: Omit<RequestOptions, 'token'>) => Promise<unknown>;
+type AuthedRequestWithStatus = (
+  path: string,
+  options?: Omit<RequestOptions, 'token'>,
+) => Promise<JsonResponse>;
 
 interface AuthContextValue {
   session: Session | null;
@@ -24,6 +42,11 @@ interface AuthContextValue {
   notice: string | null;
   login: (email: string, password: string) => Promise<void>;
   logout: (notice?: string) => void;
+  /**
+   * Ends the session after a 401, but only if `token` is still the current session's token: a slow
+   * request from a session that already ended must not log out the next user.
+   */
+  expireSession: (token: string | null) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -34,15 +57,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [session, setSession] = useState<Session | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The current token, read by expireSession without re-creating every request function. */
+  const currentToken = useRef<string | null>(null);
 
   const logout = useCallback(
     (reason?: string) => {
+      currentToken.current = null;
       setSession(null);
       setNotice(reason ?? null);
       // Drop every cached response, so nothing from this session shows after the next login.
       queryClient.clear();
     },
     [queryClient],
+  );
+
+  const expireSession = useCallback(
+    (token: string | null) => {
+      if (token !== null && token === currentToken.current) {
+        logout(SESSION_EXPIRED_NOTICE);
+      }
+    },
+    [logout],
   );
 
   const login = useCallback(async (email: string, password: string) => {
@@ -52,12 +87,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     const response = parseLoginResponse(body);
     setNotice(null);
+    currentToken.current = response.access_token;
     setSession({ token: response.access_token, role: response.role, email });
   }, []);
 
   const value = useMemo(
-    () => ({ session, notice, login, logout }),
-    [session, notice, login, logout],
+    () => ({ session, notice, login, logout, expireSession }),
+    [session, notice, login, logout, expireSession],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -75,7 +111,7 @@ export function useAuth(): AuthContextValue {
  * session (back to the login screen) before the error reaches the caller.
  */
 export function useAuthedRequest(): AuthedRequest {
-  const { session, logout } = useAuth();
+  const { session, expireSession } = useAuth();
   const token = session?.token ?? null;
   return useCallback(
     async (path, options = {}) => {
@@ -83,11 +119,30 @@ export function useAuthedRequest(): AuthedRequest {
         return await requestJson(path, { ...options, token });
       } catch (error) {
         if (isUnauthorized(error)) {
-          logout(SESSION_EXPIRED_NOTICE);
+          expireSession(token);
         }
         throw error;
       }
     },
-    [token, logout],
+    [token, expireSession],
+  );
+}
+
+/** Same as useAuthedRequest, but also resolves with the 2xx status (201 vs 200). */
+export function useAuthedRequestWithStatus(): AuthedRequestWithStatus {
+  const { session, expireSession } = useAuth();
+  const token = session?.token ?? null;
+  return useCallback(
+    async (path, options = {}) => {
+      try {
+        return await requestJsonWithStatus(path, { ...options, token });
+      } catch (error) {
+        if (isUnauthorized(error)) {
+          expireSession(token);
+        }
+        throw error;
+      }
+    },
+    [token, expireSession],
   );
 }
