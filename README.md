@@ -17,6 +17,10 @@ RoboFleet AI is a centralized operations platform for fleets of autonomous mobil
 
 ![Dashboard: warehouse map, fleet table, robot detail and assistant](docs/assets/dashboard.png)
 
+The same floor in the 3D view, the default when the browser has WebGL. The 3D code is a separate chunk, so the 2D map does not download it. A click on a robot in the scene selects it:
+
+![Dashboard in the 3D view: robots on the warehouse floor, robot 02 selected](docs/assets/dashboard-3d.png)
+
 The five simulated robots move on the map, and the dashboard polls the live state every second. The assistant answers fleet questions from read-only data. It refuses any request to control a robot:
 
 ![Assistant: an answer from live data, and a refused control request](docs/assets/assistant.png)

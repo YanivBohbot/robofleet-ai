@@ -85,3 +85,40 @@ These parts have their full design in the docs and ADRs. None of their code exis
 - [ADR-0008](../architecture/adr/0008-control-plane-and-safety-controller.md): Kafka never in the motion-control loop.
 - [ADR-0013](../architecture/adr/0013-kafka-clients-and-broker.md): Kafka client choice, based on the spike.
 - [ADR-0016](../architecture/adr/0016-llm-provider-openai.md): OpenAI as the LLM provider.
+
+## 6. Extension after the cut (2026-12-10): 3D fleet view
+
+**Implemented** (in review), on the `feat/3d-fleet-view` branch. The dashboard gets a 2D / 3D toggle for the floor map. 3D is the default when the browser has WebGL (owner decision, 2026-12-10); without WebGL the dashboard opens on the 2D map.
+
+The 3D view draws the same live snapshot as the 2D map:
+
+- the floor, the 1 m grid, the docks and the A-B-C-D loop;
+- one stylised robot per known pose, in the status colours, with labels 01 to 05;
+- possibly stale robots (more than 5 s behind) as translucent;
+- robot selection by click, shared with the table.
+
+The view is built with three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9. The owner approved these dependencies on 2026-12-10.
+
+- **Frame.** REP-103 map poses (x, y, yaw) map to the y-up scene as (x, 0, -y), with yaw as the same angle about +y. Unit tests check the sign against three.js.
+- **Motion.** Robots glide between polls (exponential smoothing, shortest-arc yaw). They snap on a jump over 5 m, and on every update with `prefers-reduced-motion`.
+- **Cost.** The 3D code is a lazy chunk. Rendering is on demand, and measured at 0 frames when no pose changes.
+
+Measured on 2026-12-10:
+
+| Check | Result |
+|---|---|
+| Vitest (frontend) | 88 tests passed, 8 files. 32 are new: 28 geometry tests and 4 toggle tests |
+| Playwright against the running stack | 2 passed: the smoke test, and the 3D test (render, click to select, screenshot) |
+| `pnpm lint`, `typecheck`, `build` | Pass |
+| Initial bundle | 283.77 kB (87.79 kB gzip), with no three.js |
+| 3D chunk, loaded when the 3D view is shown | 947.36 kB (251.80 kB gzip) |
+| Frames drawn, headless Chromium on SwiftShader (software WebGL) | 16.4/s while robots glide, 2/s with reduced motion, 0 when no pose changes, 0 in 2D |
+
+Limits:
+
+- The view is visual only. The fleet table stays the keyboard path.
+- Robots closer than about 2 m can take each other's clicks.
+- It was tested in Chromium only.
+
+Details: [apps/frontend/README.md](../../apps/frontend/README.md#3d-floor-view).
+

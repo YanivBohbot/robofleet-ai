@@ -4,12 +4,13 @@ import { ApiError, NetworkError } from '../api/http';
 import { ContractError } from '../api/types';
 import { AssistantPanel } from '../assistant/AssistantPanel';
 import { useAuth } from '../auth/AuthContext';
+import { hasWebGL } from '../fleet3d/webgl';
 import { FleetTable } from './FleetTable';
+import { FloorView, FloorViewToggle, type FloorViewMode } from './FloorView';
 import { formatSimTime } from './format';
 import { newestSeenAtMs } from './freshness';
 import { RobotDetail } from './RobotDetail';
 import { useLiveSnapshot, useNow } from './useLiveSnapshot';
-import { WarehouseMap } from './WarehouseMap';
 
 function roleLabel(role: string): string {
   return role
@@ -49,6 +50,9 @@ export function Dashboard() {
   const live = useLiveSnapshot();
   const now = useNow(1000);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // 3D is the default when the browser has WebGL (the probe does not download three.js);
+  // otherwise the 2D map. The 3D chunk loads when the 3D view is first rendered.
+  const [floorView, setFloorView] = useState<FloorViewMode>(() => (hasWebGL() ? '3d' : '2d'));
 
   const items = live.data?.items ?? [];
   const newestMs = newestSeenAtMs(items);
@@ -109,11 +113,15 @@ export function Dashboard() {
       <main className="layout">
         <div className="layout__main">
           <section className="panel" aria-labelledby="map-title">
-            <h2 id="map-title" className="panel__title">
-              Floor map
-            </h2>
+            <div className="panel__head">
+              <h2 id="map-title" className="panel__title">
+                Floor map
+              </h2>
+              <FloorViewToggle mode={floorView} onChange={setFloorView} />
+            </div>
             {hasData ? (
-              <WarehouseMap
+              <FloorView
+                mode={floorView}
                 items={items}
                 newestMs={newestMs}
                 selectedId={selectedId}
