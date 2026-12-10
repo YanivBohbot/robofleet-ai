@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). The chat panel is coded against the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`: same route, port and fields) and tested with a mocked API only; it has not yet run against the real service. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10 (in review). The chat panel follows the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`). It is unit-tested with a mocked API, and on 2026-12-10 it was run once against the real service with a real model key (the README screenshot). The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -37,24 +37,79 @@ The proxy exists only in `vite dev`. A production deployment needs a reverse pro
 
 ## What it shows
 
+![Dashboard, light theme, 1440 x 900](../../docs/assets/dashboard.png)
+
+### Layout
+
+At 1100 px wide and 700 px tall or more, the dashboard is one screen and the page does not scroll:
+
+```
++-- top bar: brand, site, "Simulated fleet", feed state + snapshot age, sim clock, role, Log out --+
++-- KPI strip: Online | Moving | Charging | In error | Average battery | Lowest battery | Stale ----+
++-- Floor map (2D / 3D), legend on the right -----------+  +-- Robot detail ---------------------+
+|  takes the height that is left                         |  +-- Assistant (fills the column) ----+
++-- Fleet table (5 rows) -------------------------------+  |  conversation scrolls inside       |
++-------------------------------------------------------+  +------------------------------------+
+  Simulation-only footer
+```
+
+- The floor view gets whatever height remains after the KPI strip and the fleet table. The 2D SVG and the 3D canvas share that one box, and the canvas resizes with it.
+- Measured with Playwright on 2026-12-10: the last table row ends at 856 px in a 900 px window (1440 x 900), and at 1036 px in a 1080 px window (1920 x 1080). The document never scrolls.
+- From 820 px of panel width (a CSS container query), the legend moves beside the view.
+- Below these sizes, the page goes back to one scrolling column, and the floor view has a fixed height of `clamp(260px, 56vw, 460px)`.
+- The 3D camera frames the floor when the view mounts and on "Reset view". If the window is resized afterwards, it keeps your view, as before.
+- Styling is plain CSS with light and dark token pairs (`light-dark()`).
+  - Radii follow the hierarchy: 12 px for cards, 8 px for inner surfaces, 6 px for controls.
+  - Light mode has one faint shadow. Dark mode relies on borders.
+- **One ambient motion.** The dot of a "Moving" status chip pulses. With `prefers-reduced-motion` the pulse is off, and so are the typing dots.
+
+### Panels
+
 - **Login.** `POST /api/v1/auth/login`. The 401 and 429 answers get readable messages.
-- **Header.** The role, how long ago the last snapshot arrived (your clock against your clock), and the simulated clock of the newest robot.
+- **Header.**
+  - The role, and the feed state: *Live* (snapshot under 3 s old), *Delayed*, or *Not updating* (the last poll failed). The state is a word, with a coloured dot next to it.
+  - How long ago the last snapshot arrived (your clock against your clock), and the simulated clock of the newest robot.
+- **KPI strip.** It is computed from the polled snapshot only, by the pure function `computeFleetKpis` in `src/fleet/kpis.ts`. There is no extra request.
+  - Online, Moving (`MOVING` or `EXECUTING_MISSION`), Charging, and In error or E-stopped (`ERROR` or `EMERGENCY_STOPPED`). The groups are the legend's.
+  - Each count shows "n of N" and one pip per robot (up to 12 robots).
+  - Average battery covers the robots that report a value, and says how many do.
+  - Lowest battery names the robot. Ties go to the smallest id. A click selects it.
+  - Possibly stale counts robots more than 5 s behind the newest one. Robots that never reported are counted apart, as "no data".
+  - A non-zero error or stale count, and a lowest battery under 20 %, get a tinted cell with a top rule.
+  - The strip re-renders every second, so it has no live region. Screen readers read it on demand.
 - **Floor map.** An SVG of the 40 x 25 m floor from [warehouse-1.yaml](../../robotics/python-simulator/scenarios/warehouse-1.yaml). The constants are copied in `src/fleet/mapGeometry.ts`.
   - Map frame REP-103: x east, y north. The y axis is flipped for SVG, and a heading arrow is drawn from `yaw_rad`.
   - Robots are coloured by operational status. A text legend is always shown, plus a dashed outline when a robot is possibly stale.
   - A robot can be selected by click or with Enter or Space.
 - **3D floor view.** A "2D map / 3D view" button group (`aria-pressed`) sits next to the panel title. 3D is the default when the browser has WebGL; without it the dashboard opens on the 2D map. See [3D floor view](#3d-floor-view).
-- **Fleet table.** Connectivity, status, battery, temperature, mission progress, and last seen on the sim clock.
+- **Fleet table.** Connectivity, status as a tinted chip, battery as a bar, temperature, mission progress, and last seen on the sim clock. The selected row has an accent rule.
 - **Robot detail.** The selected robot's full live state, read from the same snapshot. Units are labelled (m, rad, °C, %).
-- **Assistant.** `POST /assistant/v1/chat` with the same bearer token.
-  - It sends the last 10 turns as history.
-  - Refused answers have their own style and label. `tools_used` is shown under each answer.
-  - The 429 and 502/503/504 answers get friendly messages.
-  - Answers are always rendered as plain text.
+- **Assistant.** `POST /assistant/v1/chat` with the same bearer token. The request and the response are unchanged.
+  - **Conversation.** User messages appear as accent bubbles on the right, answers as bubbles on the left with a small robot mark.
+    - The history lives in component state for the session only. It is never persisted.
+    - The last 10 turns are sent as history.
+    - "New conversation" clears it.
+  - **Suggested questions.** While the conversation is empty, it offers "Which robot has the lowest battery?", "Which robots are moving?" and "Is any robot in error?". A click sends the question at once.
+  - **Waiting.** While an answer is pending, three typing dots and "Reading the fleet data…" are shown, the log is `aria-busy`, and Ask is disabled.
+  - **Scrolling.** The conversation scrolls inside the panel and jumps to the latest message.
+  - **Composer.**
+    - Enter sends and Shift+Enter adds a line. The Enter handler is IME-safe: `isComposing`, plus a 50 ms window after `compositionend` for Safari.
+    - The field grows with its text where `field-sizing: content` is supported, between 2 and 6 lines.
+    - The character counter appears from 800 characters.
+  - **Refusals** have a red-tinted bubble, a red rule and the label "Refused: the assistant cannot control robots". `tools_used` is shown under each answer as "Data used".
+  - **Errors** appear in one `role="alert"` line above the composer, and the question goes back into the field:
+    - 429: wait, then ask again.
+    - 503: the service has no model API key, or the model or the fleet backend is down. The service sends no detail for 5xx answers, so the page names every cause.
+    - 502, 504 or a network error: the service cannot be reached.
+    - 400 and 422 show the service's detail as text.
+  - **Plain text only.** Answers are always rendered as text, never as HTML.
+  - **aria-live.** Only the conversation log is `aria-live="polite"`.
+
+![Assistant: an answer from live data, and a refused control request](../../docs/assets/assistant.png)
 
 ## 3D floor view
 
-![3D floor view, robot 02 selected](../../docs/assets/dashboard-3d.png)
+![3D floor view, a robot selected in the scene](../../docs/assets/dashboard-3d.png)
 
 The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor with a 1 m grid (5 m major lines), the two docks, the A-B-C-D loop as dashed floor tape, waypoints A to E, and one stylised robot per known pose. The code is in `src/fleet3d/`.
 
@@ -81,12 +136,13 @@ The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor w
 
 ### Lazy loading
 
-`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-10:
+`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-10, after the visual refresh. Before it, the entry chunk was 283.77 kB (87.79 kB gzip):
 
 | Chunk | Size | gzip |
 |---|---|---|
-| `index-*.js` (initial) | 283.77 kB | 87.79 kB |
-| `Warehouse3D-*.js` (on first 3D use) | 947.36 kB | 251.80 kB |
+| `index-*.js` (initial) | 290.53 kB | 89.64 kB |
+| `index-*.css` | 21.16 kB | 4.95 kB |
+| `Warehouse3D-*.js` (on first 3D use) | 947.39 kB | 251.81 kB |
 
 Vite warns that the 3D chunk is over 500 kB. The warning is left on, because that chunk is separate: it is fetched only when the 3D view is shown, and never without WebGL.
 
@@ -150,7 +206,14 @@ The unit and component tests cover:
 - login error handling;
 - 401 → back to login;
 - the 503 banner;
-- the chat panel: the refused style, `tools_used`, the 429/503 messages, an answer that contains `<img onerror>` rendered as text, and the history limit.
+- the KPI strip: `computeFleetKpis` on the fixture, with ties, no battery data and an empty snapshot (`kpis.test.ts`); the strip in the dashboard (counts, the lowest-battery click that selects the robot, no live region); and the feed state;
+- the chat panel:
+  - the conversation order and bubbles, and a suggested question that sends itself;
+  - the thinking indicator and `aria-busy`, Enter versus Shift+Enter, and "New conversation";
+  - the refused style and `tools_used`;
+  - 429, 503 (which names the missing key), 502/504 and network errors, and the 422 detail;
+  - an answer that contains `<img onerror>`, rendered as text;
+  - the history limit.
 
 The Playwright smoke test logs in through the UI, expects 5 robots in the table and on the map, and expects a value to change within 5 s. It needs the full stack and the simulator running, and it reads credentials from the environment only. It is skipped when they are absent:
 

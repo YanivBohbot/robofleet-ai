@@ -51,8 +51,15 @@ export async function sendChat(
 }
 
 export const TOO_MANY_QUESTIONS = 'Too many questions. Wait a moment, then ask again.';
+/**
+ * 503. The service answers 503 without a detail for every server-side cause (no OpenAI key, model
+ * provider down, fleet backend down), so the page cannot tell them apart and names them all.
+ */
 export const ASSISTANT_UNAVAILABLE =
-  'The assistant is unavailable right now. The fleet view still works; try again in a minute.';
+  'The assistant is unavailable: no model API key is configured on the server, or the model or the fleet backend is down. The fleet view still works.';
+/** No answer at all: network error, or the dev proxy's 502/504 when the service is not running. */
+export const ASSISTANT_UNREACHABLE =
+  'The assistant service cannot be reached. The fleet view still works; try again in a minute.';
 
 /** A readable message for a failed chat call. 401 never gets here: the session has ended. */
 export function chatErrorMessage(error: unknown): string {
@@ -66,13 +73,16 @@ export function chatErrorMessage(error: unknown): string {
         ? 'The assistant could not accept this question. Rephrase it and try again.'
         : `The assistant could not accept this question: ${detail}`;
     }
-    if (error.status === 502 || error.status === 503 || error.status === 504) {
+    if (error.status === 503) {
       return ASSISTANT_UNAVAILABLE;
+    }
+    if (error.status === 502 || error.status === 504) {
+      return ASSISTANT_UNREACHABLE;
     }
     return `The assistant request failed (HTTP ${String(error.status)}).`;
   }
   if (error instanceof NetworkError) {
-    return ASSISTANT_UNAVAILABLE;
+    return ASSISTANT_UNREACHABLE;
   }
   if (error instanceof ContractError) {
     return 'The assistant sent an answer this page does not understand.';

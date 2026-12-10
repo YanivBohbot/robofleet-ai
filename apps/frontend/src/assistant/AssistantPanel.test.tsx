@@ -1,9 +1,16 @@
 import { fireEvent, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { jsonBody, jsonResponse, problem } from '../test/fixtures';
 import { backend, renderLoggedIn } from '../test/renderApp';
-import { ASSISTANT_UNAVAILABLE, HISTORY_LIMIT, TOO_MANY_QUESTIONS, toHistory } from './chatApi';
+import { SUGGESTED_QUESTIONS } from './AssistantPanel';
+import {
+  ASSISTANT_UNAVAILABLE,
+  ASSISTANT_UNREACHABLE,
+  HISTORY_LIMIT,
+  TOO_MANY_QUESTIONS,
+  toHistory,
+} from './chatApi';
 import type { ChatTurn } from './chatApi';
 
 type ChatReply = (body: { message: string; history: unknown[] }) => Response;
@@ -107,15 +114,31 @@ describe('assistant panel', () => {
     expect(input.value).toBe('Battery of robot 1?');
   });
 
-  it.each([502, 503, 504])(
-    'shows a friendly message when the assistant is down (%i)',
-    async (status) => {
-      await renderLoggedIn(assistantBackend(() => problem(status, 'Unavailable')));
-      const panel = ask('Anything wrong?');
-      const alert = await within(panel).findByRole('alert');
-      expect(alert.textContent).toBe(ASSISTANT_UNAVAILABLE);
-    },
-  );
+  it('names the server-side causes on 503 (no API key, model or backend down)', async () => {
+    await renderLoggedIn(assistantBackend(() => problem(503, 'Service Unavailable')));
+    const panel = ask('Anything wrong?');
+    const alert = await within(panel).findByRole('alert');
+    expect(alert.textContent).toBe(ASSISTANT_UNAVAILABLE);
+    expect(alert.textContent).toContain('no model API key');
+  });
+
+  it.each([502, 504])('says the service cannot be reached on %i (dev proxy)', async (status) => {
+    await renderLoggedIn(assistantBackend(() => problem(status, 'Bad Gateway')));
+    const panel = ask('Anything wrong?');
+    const alert = await within(panel).findByRole('alert');
+    expect(alert.textContent).toBe(ASSISTANT_UNREACHABLE);
+  });
+
+  it('says the service cannot be reached on a network error', async () => {
+    await renderLoggedIn(
+      assistantBackend(() => {
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    const panel = ask('Anything wrong?');
+    const alert = await within(panel).findByRole('alert');
+    expect(alert.textContent).toBe(ASSISTANT_UNREACHABLE);
+  });
 
   it('shows the problem detail of a rejected question (422) as text', async () => {
     await renderLoggedIn(
@@ -133,6 +156,106 @@ describe('assistant panel', () => {
     ask('Who am I?');
     await screen.findByText('Your session ended. Log in again to continue.');
     screen.getByRole('button', { name: 'Log in' });
+  });
+
+  it('sends a suggested question when it is clicked', async () => {
+    const bodies: { message: string }[] = [];
+    await renderLoggedIn(
+      assistantBackend((body) => {
+        bodies.push(body);
+        return answer('rbt-sim-amr-0002, at 12 %.');
+      }),
+    );
+    const panel = screen.getByRole('region', { name: 'Assistant' });
+    const question = SUGGESTED_QUESTIONS[0];
+    fireEvent.click(within(panel).getByRole('button', { name: question }));
+    await within(panel).findByText('rbt-sim-amr-0002, at 12 %.');
+    expect(bodies).toEqual([{ message: question, history: [] }]);
+    // The suggestions make way for the conversation.
+    expect(within(panel).queryByRole('button', { name: question })).toBeNull();
+  });
+
+  it('keeps the whole conversation as user and assistant bubbles, in order', async () => {
+    let count = 0;
+    await renderLoggedIn(
+      assistantBackend(() => {
+        count += 1;
+        return answer(`answer ${String(count)}`);
+      }),
+    );
+    const panel = ask('first question');
+    await within(panel).findByText('answer 1');
+    ask('second question');
+    await within(panel).findByText('answer 2');
+    const log = within(panel).getByRole('list', { name: 'Conversation' });
+    const turns = within(log).getAllByRole('listitem');
+    expect(turns.map((turn) => turn.className.includes('chat__turn--user'))).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    expect(turns.map((turn) => turn.querySelector('.chat__text')?.textContent)).toEqual([
+      'first question',
+      'answer 1',
+      'second question',
+      'answer 2',
+    ]);
+    expect(log.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('shows a thinking indicator while waiting, then the answer', async () => {
+    let release: (response: Response) => void = () => undefined;
+    await renderLoggedIn(backend());
+    // Swap fetch for one whose chat answer we release by hand.
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const original = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      input === '/assistant/v1/chat' ? pending : original(input, init),
+    );
+    const panel = ask('Which robots are moving?');
+    const log = within(panel).getByRole('list', { name: 'Conversation' });
+    await within(panel).findByText('Reading the fleet data…');
+    expect(log.getAttribute('aria-busy')).toBe('true');
+    expect(within(panel).getByRole<HTMLButtonElement>('button', { name: 'Ask' }).disabled).toBe(
+      true,
+    );
+    release(answer('Robots 01 and 04 are moving.'));
+    await within(panel).findByText('Robots 01 and 04 are moving.');
+    expect(within(panel).queryByText('Reading the fleet data…')).toBeNull();
+    expect(log.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('sends on Enter and adds a line on Shift+Enter', async () => {
+    const bodies: { message: string }[] = [];
+    await renderLoggedIn(
+      assistantBackend((body) => {
+        bodies.push(body);
+        return answer('ok');
+      }),
+    );
+    const panel = screen.getByRole('region', { name: 'Assistant' });
+    const input = within(panel).getByLabelText<HTMLTextAreaElement>('Your question');
+    fireEvent.change(input, { target: { value: 'line one' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    // Enter that confirms an IME candidate never sends.
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(bodies).toHaveLength(0);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await within(panel).findByText('ok');
+    expect(bodies.map((body) => body.message)).toEqual(['line one']);
+    expect(input.value).toBe('');
+  });
+
+  it('starts a new conversation on request', async () => {
+    await renderLoggedIn(assistantBackend(() => answer('first answer')));
+    const panel = ask('first question');
+    await within(panel).findByText('first answer');
+    fireEvent.click(within(panel).getByRole('button', { name: 'New conversation' }));
+    expect(within(panel).queryByText('first answer')).toBeNull();
+    within(panel).getByRole('button', { name: SUGGESTED_QUESTIONS[1] });
   });
 
   it('blocks questions over 1000 characters', async () => {
