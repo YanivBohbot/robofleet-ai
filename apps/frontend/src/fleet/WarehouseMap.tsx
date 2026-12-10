@@ -3,8 +3,11 @@ import type { KeyboardEvent } from 'react';
 import type { RobotLiveState } from '../api/types';
 import { formatPercent, shortRobotId, statusLabel, statusTone } from './format';
 import { isPossiblyStale, lagSeconds } from './freshness';
+import { MapLegend } from './MapLegend';
 import {
   DEFAULT_VIEWPORT,
+  DOCK_SIZE_M,
+  ROUTE_LOOP,
   WAREHOUSE,
   clampToFloor,
   headingTip,
@@ -14,7 +17,7 @@ import {
   worldToSvg,
 } from './mapGeometry';
 
-interface WarehouseMapProps {
+export interface WarehouseMapProps {
   items: readonly RobotLiveState[];
   newestMs: number | null;
   selectedId: string | null;
@@ -26,9 +29,6 @@ const SIZE = viewBoxSize(VIEWPORT);
 /** Marker radius on screen (SVG units): readable at any zoom, about 0.55 m at 20 px/m. */
 const ROBOT_RADIUS = 11;
 const HEADING_LENGTH_M = 1.1;
-const DOCK_SIZE_M = 1.4;
-
-const LOOP = ['A', 'B', 'C', 'D'] as const;
 
 function GridLines() {
   const lines = [];
@@ -64,7 +64,7 @@ function GridLines() {
 }
 
 function FloorMarkings() {
-  const loop = LOOP.map((name) => {
+  const loop = ROUTE_LOOP.map((name) => {
     const [x, y] = WAREHOUSE.waypoints[name];
     const p = worldToSvg(x, y, VIEWPORT);
     return `${String(p.x)},${String(p.y)}`;
@@ -207,14 +207,6 @@ function RobotMarker({ robot, stale, selected, onSelect }: RobotMarkerProps) {
   );
 }
 
-const LEGEND = [
-  { tone: 'active', label: 'Moving or on mission' },
-  { tone: 'ok', label: 'Charging' },
-  { tone: 'neutral', label: 'Idle or unknown' },
-  { tone: 'warn', label: 'Maintenance' },
-  { tone: 'critical', label: 'Error or E-stopped' },
-] as const;
-
 export function WarehouseMap({ items, newestMs, selectedId, onSelect }: WarehouseMapProps) {
   const placed = items.filter((robot): robot is RobotMarkerProps['robot'] => robot.pose !== null);
   const unplaced = items.length - placed.length;
@@ -261,25 +253,11 @@ export function WarehouseMap({ items, newestMs, selectedId, onSelect }: Warehous
           />
         ))}
       </svg>
-      <figcaption className="map__legend">
-        <ul className="legend">
-          {LEGEND.map((entry) => (
-            <li key={entry.tone} className="legend__item">
-              <span className={`legend__swatch legend__swatch--${entry.tone}`} aria-hidden="true" />
-              {entry.label}
-            </li>
-          ))}
-          <li className="legend__item">
-            <span className="legend__swatch legend__swatch--stale" aria-hidden="true" />
-            Dashed: possibly stale
-          </li>
-        </ul>
-        <p className="map__hint">
-          Grid 1 m. Arrows show heading.
-          {unplaced > 0 &&
-            ` ${String(unplaced)} robot${unplaced === 1 ? '' : 's'} without a known position ${unplaced === 1 ? 'is' : 'are'} not drawn.`}
-        </p>
-      </figcaption>
+      <MapLegend
+        staleLabel="Dashed: possibly stale"
+        hint="Grid 1 m. Arrows show heading."
+        unplaced={unplaced}
+      />
     </figure>
   );
 }

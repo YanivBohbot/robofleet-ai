@@ -1,8 +1,8 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. The chat panel is coded against the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`: same route, port and fields) and tested with a mocked API only; it has not yet run against the real service. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). The chat panel is coded against the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`: same route, port and fields) and tested with a mocked API only; it has not yet run against the real service. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
-A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit.
+A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
 ## Run
 
@@ -43,6 +43,7 @@ The proxy exists only in `vite dev`. A production deployment needs a reverse pro
   - Map frame REP-103: x east, y north. The y axis is flipped for SVG, and a heading arrow is drawn from `yaw_rad`.
   - Robots are coloured by operational status. A text legend is always shown, plus a dashed outline when a robot is possibly stale.
   - A robot can be selected by click or with Enter or Space.
+- **3D floor view.** A "2D map / 3D view" button group (`aria-pressed`) sits next to the panel title. 3D is the default when the browser has WebGL; without it the dashboard opens on the 2D map. See [3D floor view](#3d-floor-view).
 - **Fleet table.** Connectivity, status, battery, temperature, mission progress, and last seen on the sim clock.
 - **Robot detail.** The selected robot's full live state, read from the same snapshot. Units are labelled (m, rad, °C, %).
 - **Assistant.** `POST /assistant/v1/chat` with the same bearer token.
@@ -50,6 +51,80 @@ The proxy exists only in `vite dev`. A production deployment needs a reverse pro
   - Refused answers have their own style and label. `tools_used` is shown under each answer.
   - The 429 and 502/503/504 answers get friendly messages.
   - Answers are always rendered as plain text.
+
+## 3D floor view
+
+![3D floor view, robot 02 selected](../../docs/assets/dashboard-3d.png)
+
+The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor with a 1 m grid (5 m major lines), the two docks, the A-B-C-D loop as dashed floor tape, waypoints A to E, and one stylised robot per known pose. The code is in `src/fleet3d/`.
+
+- **Frame transform.** The API sends REP-103 poses in the `map` frame (x east, y north, yaw counter-clockwise about +z). three.js is y-up, so `sceneGeometry.ts` maps (x, y) to scene (x, 0, -y). That transform is a proper rotation (-90° about +x), so the yaw becomes the same angle about scene +y. The tests check this against three.js itself: yaw 0 faces +x, and yaw +π/2 faces map north, which is scene -z.
+- **Same constants as the 2D map.** The floor size, docks, waypoints and the route (`ROUTE_LOOP`) come from `src/fleet/mapGeometry.ts`. The status colours, the legend and the 5 s staleness rule are the 2D map's.
+  - The colours are read at runtime from the CSS tokens of `styles.css`, through a probe element, so nothing is copied.
+  - They follow the light or dark theme, and `flat` turns off tone mapping, so the colours match the legend.
+- **Robots.**
+  - A chassis in the status colour, a deck, a lidar puck, wheels, a nose wedge and a heading arrow on the floor. They are built in code, with no downloaded models.
+  - They are drawn about 1.3 times the size of a compact AMR so they stay readable. The table has the exact poses.
+  - A label (01 to 05) floats above each robot. A robot more than 5 s behind the newest one becomes translucent. A robot with no pose is not drawn, and the legend counts it.
+- **Selection.** Clicking a robot selects it, through the same state as the table and the 2D map. The selected robot gets a floor ring and an outlined label.
+  - Each robot has one invisible 10-sided cylinder as its click target. Only these cylinders are raycast, so pointer events stay cheap.
+  - The labels never take pointer events.
+- **Motion.** Each poll gives a new target pose. The robot glides to it with frame-rate-independent exponential smoothing (time constant 0.25 s), so about 98 % of the gap is closed after 1 s.
+  - Yaw takes the shortest arc: +179° to -179° turns 2°.
+  - A jump of more than 5 m snaps, and so does the first frame.
+  - With `prefers-reduced-motion`, every update snaps, and orbit damping is off.
+- **Camera.**
+  - The opening view shows the whole floor from the south, with north at the top and east to the right, like the 2D map. `frameFloor` computes the closest distance that keeps all four corners in view.
+  - OrbitControls: drag to orbit, right-drag to pan, scroll to zoom. The camera cannot go below the floor (polar angle under 90°). Panning stays on the floor plane.
+  - "Reset view" goes back to the opening view.
+- **Labels.** The labels are plain DOM spans over the canvas, in the main React tree. Each rendered frame moves them to their projected position. drei's `<Html>` was tried first and dropped: it creates one React root per label, and under `StrictMode`'s double mount in dev one label could end up empty.
+
+### Lazy loading
+
+`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-10:
+
+| Chunk | Size | gzip |
+|---|---|---|
+| `index-*.js` (initial) | 283.77 kB | 87.79 kB |
+| `Warehouse3D-*.js` (on first 3D use) | 947.36 kB | 251.80 kB |
+
+Vite warns that the 3D chunk is over 500 kB. The warning is left on, because that chunk is separate: it is fetched only when the 3D view is shown, and never without WebGL.
+
+### Rendering cost
+
+The canvas uses `frameloop="demand"`. A frame is drawn only when the camera moves, a new pose arrives, or a robot is still gliding toward its pose.
+
+Frames that reach the screen were counted on 2026-12-10, with `gl.clear` calls on the default framebuffer. The run used headless Chromium on SwiftShader (software WebGL, no GPU), with the simulator running in real time, over 5 s per case:
+
+| Case | Frames per second |
+|---|---|
+| 3D, robots moving, glide on | 16.4 |
+| 3D, robots moving, reduced motion | 2 |
+| 3D, polls continue but no pose changes (snapshot frozen with `page.route`) | 0 |
+| 2D view | 0 |
+
+The frozen case also shows that the dashboard's 1 s clock re-render does not trigger frames.
+
+While robots move, the glide keeps the loop running at whatever rate the machine can draw. That cost buys the smooth motion; on SwiftShader the limit is the software renderer. Reduced motion brings it down to about one frame per poll.
+
+In the same run, the browser console showed:
+
+- one `THREE.Clock` deprecation warning, from inside @react-three/fiber 9.8.2, not from our code;
+- SwiftShader's "GPU stall due to ReadPixels" driver message.
+
+### Fallbacks and accessibility
+
+- **Visual only.** The canvas wrapper is `role="img"`. Its label says the 3D view is visual only and points to the fleet table, which stays on screen and is the keyboard path to select a robot.
+- **No WebGL.** The view is probed before the chunk is downloaded. Without WebGL, a notice is shown and the 2D map stays usable. An error boundary covers a chunk that fails to load or a context that cannot be created. Fiber's own `fallback` is the last layer.
+- **Robot ids are rendered as React text**, never as HTML.
+
+### Limits
+
+- Fixed to warehouse-1, like the 2D map. There are no shelves or walls, because the scenario has none.
+- The drawn pose lags the data by about the glide time constant. The table and the detail panel always show the raw values.
+- The click target is larger than the robot, so robots closer than about 2 m apart (for example two on one dock) can take each other's clicks. The table is exact.
+- No keyboard orbit controls. Use the table, or the 2D map, which is keyboard-selectable.
+- Tested in Chromium only: headless with software WebGL, plus a visual check of light and dark.
 
 ## Tests
 
@@ -60,6 +135,15 @@ pnpm --filter @robofleet/frontend test       # Vitest + Testing Library, mocked 
 The unit and component tests cover:
 
 - the map transform (y flip, bounds, heading);
+- the 3D geometry (`sceneGeometry.test.ts`):
+  - the map-to-scene transform and the yaw sign, checked with three.js;
+  - the angle wrap and the glide: frame-rate independence, the shortest arc, the snap on a far jump or with reduced motion, and settling;
+  - the camera framing (every corner in view at 4 aspect ratios), the dashed route and the label projection;
+- the 2D / 3D toggle in the dashboard, with the 3D chunk and the WebGL probe mocked (jsdom has no WebGL):
+  - 3D is the default when WebGL is available;
+  - switching to 2D and back to 3D;
+  - a robot picked in 3D stays selected in 2D;
+  - without WebGL, the dashboard opens on the 2D map; asking for 3D shows the notice and the 2D map stays usable;
 - formatting and the relative age;
 - the table rendered from a snapshot fixture;
 - the response parsers;
@@ -74,6 +158,15 @@ The Playwright smoke test logs in through the UI, expects 5 robots in the table 
 pnpm --filter @robofleet/frontend exec playwright install chromium   # once
 E2E_EMAIL=observer@robofleet.local E2E_PASSWORD=... pnpm --filter @robofleet/frontend test:e2e
 ```
+
+A second Playwright test (`e2e/floor-3d.spec.ts`) runs in the light theme at 1440 x 1000:
+
+- It switches to 3D and checks that WebGL drew a real frame (more than 20 distinct colours in the canvas pixels, with the DOM overlays hidden).
+- It clicks the robot whose label is farthest from the others, and expects that robot's detail panel and its outlined label.
+- It writes `docs/assets/dashboard-3d.png`, overwriting the committed screenshot on every run. Revert the file if you don't want a new picture.
+- It emulates reduced motion, so robots snap and the click lands where the label is.
+
+The first switch to 3D after installing the dependencies makes the Vite dev server optimize them and reload the page, which logs you out. Run the test again after that.
 
 Playwright starts the Vite dev server itself, or reuses one already running. It has no retries, because login is rate-limited to 5 attempts per minute per IP. Traces and videos are off, so the typed password is never recorded.
 
