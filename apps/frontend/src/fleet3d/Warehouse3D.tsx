@@ -329,6 +329,9 @@ function Robot({ robot, stale, selected, colors, reducedMotion, labels, onSelect
   );
 }
 
+/** Room around the floor when framing (frameFloor's default is 1.08). */
+const FRAME_MARGIN = 1.16;
+
 /** Frames the whole floor on mount and on "Reset view". Resizing keeps the user's view. */
 function FrameCamera({
   controls,
@@ -342,7 +345,15 @@ function FrameCamera({
   const invalidate = useThree((state) => state.invalidate);
   useLayoutEffect(() => {
     const { width, height } = get().size;
-    const framing = frameFloor(W, H, height > 0 ? width / height : 1.8);
+    // A wider margin than the default keeps the dock labels west of the floor inside the canvas.
+    const framing = frameFloor(
+      W,
+      H,
+      height > 0 ? width / height : 1.8,
+      undefined,
+      undefined,
+      FRAME_MARGIN,
+    );
     camera.position.set(...framing.position);
     const orbit = controls.current;
     if (orbit === null) {

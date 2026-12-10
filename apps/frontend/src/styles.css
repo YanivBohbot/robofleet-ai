@@ -1,44 +1,57 @@
 /*
  * RoboFleet AI console. Plain CSS, one file. Colours are light/dark token pairs (light-dark(),
  * Baseline widely available) and follow the system preference. Status colours are reserved for
- * status and always sit next to a text label. The floor-tape amber is used only on the map.
+ * status and always sit next to a text label. The floor-tape amber is used only on the map and on
+ * the "Simulated fleet" tag, which is the same warning.
+ *
+ * The 3D view reads some tokens at runtime (src/fleet3d/themeColors.ts): --panel, --map-*, --ink,
+ * --ink-muted, --focus and --tone-*. Keep those names.
  */
 
 :root {
   color-scheme: light dark;
 
-  --floor: light-dark(#edf0ef, #121719);
-  --panel: light-dark(#fafbfa, #1a2124);
-  --panel-2: light-dark(#f1f4f3, #20282c);
-  --ink: light-dark(#172126, #e2e8ea);
-  --ink-muted: light-dark(#4f5d64, #9cabb1);
-  --line: light-dark(#d2d9da, #2c373b);
-  --accent: light-dark(#1b5ea6, #78aeea);
-  --accent-tint: light-dark(#e3edf8, #1f3247);
-  --on-accent: light-dark(#ffffff, #0f1a24);
+  --floor: light-dark(#eceff0, #0f1416);
+  --panel: light-dark(#ffffff, #182023);
+  --panel-2: light-dark(#f3f5f6, #1f292d);
+  --panel-3: light-dark(#e8ecee, #263237);
+  --ink: light-dark(#152027, #e4eaec);
+  --ink-muted: light-dark(#4d5b62, #9eadb3);
+  --line: light-dark(#dde3e5, #2a363b);
+  --line-strong: light-dark(#c5cdd0, #3a484e);
+  --accent: light-dark(#1b5ea6, #7fb2ec);
+  --accent-tint: light-dark(#e6eef8, #1d3146);
+  --on-accent: light-dark(#ffffff, #0d1822);
   --focus: light-dark(#1b5ea6, #9cc6f2);
 
   /* Status tones (text labels always accompany them). */
-  --tone-active: light-dark(#1b5ea6, #78aeea);
+  --tone-active: light-dark(#1b5ea6, #7fb2ec);
   --tone-ok: light-dark(#1f7a4a, #57c08a);
   --tone-warn: light-dark(#9a5b00, #e0a84a);
   --tone-critical: light-dark(#b3261e, #f08378);
   --tone-neutral: light-dark(#69777e, #8e9da4);
   --on-tone: light-dark(#ffffff, #10161a);
-  --warn-tint: light-dark(#fbf0dc, #33280f);
-  --critical-tint: light-dark(#fbe7e5, #3a1c1a);
+  --warn-tint: light-dark(#fbf1df, #33280f);
+  --critical-tint: light-dark(#fcebe9, #3a1c1a);
 
   /* Map */
-  --map-floor: light-dark(#f4f6f3, #161d20);
-  --map-grid: light-dark(#e3e8e5, #20292d);
+  --map-floor: light-dark(#f4f6f4, #141b1e);
+  --map-grid: light-dark(#e3e8e5, #1f282c);
   --map-grid-major: light-dark(#c8d0cf, #303c41);
   --map-tape: light-dark(#c28f1f, #a88330);
   --map-mark: light-dark(#5b686e, #8e9da4);
 
-  --radius-s: 4px;
-  --radius-m: 6px;
+  /* Radii follow hierarchy: cards, then inner surfaces, then controls; pills are round. */
+  --radius-l: 12px;
+  --radius-m: 8px;
+  --radius-s: 6px;
+  --shadow: light-dark(0 1px 2px rgb(21 32 39 / 0.06), 0 0 0 transparent);
+  --gap: 14px;
   --font:
     'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial,
+    sans-serif;
+  --font-display:
+    'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial,
     sans-serif;
 
   font-family: var(--font);
@@ -90,14 +103,25 @@ figure {
   border: 0;
 }
 
+.icon {
+  width: 16px;
+  height: 16px;
+  fill: currentcolor;
+  flex: none;
+}
+
 /* Controls */
 
 .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font: inherit;
   font-weight: 600;
   padding: 6px 14px;
   border-radius: var(--radius-s);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
   color: var(--ink);
   cursor: pointer;
@@ -109,7 +133,7 @@ figure {
 
 .button:disabled {
   cursor: not-allowed;
-  opacity: 0.55;
+  opacity: 0.5;
 }
 
 .button--primary {
@@ -121,6 +145,22 @@ figure {
 .button--primary:hover:not(:disabled) {
   background: var(--accent);
   filter: brightness(1.08);
+}
+
+.button--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.button--quiet:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--panel-2);
+}
+
+.button--small {
+  font-size: 12px;
+  padding: 3px 10px;
 }
 
 .field {
@@ -138,7 +178,7 @@ figure {
   font: inherit;
   padding: 7px 10px;
   border-radius: var(--radius-s);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   background: var(--panel);
   color: var(--ink);
 }
@@ -155,10 +195,32 @@ figure {
 }
 
 .notice {
-  padding: 8px 10px;
-  border-radius: var(--radius-s);
+  padding: 8px 12px;
   border-left: 3px solid var(--tone-warn);
+  border-radius: var(--radius-s);
   background: var(--warn-tint);
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* Same amber as the floor tape: this is a simulation, not the real floor. */
+.tag--sim::before {
+  content: '';
+  width: 10px;
+  height: 4px;
+  border-radius: 1px;
+  background: repeating-linear-gradient(90deg, var(--map-tape) 0 3px, transparent 3px 5px);
 }
 
 /* Login */
@@ -177,10 +239,12 @@ figure {
   padding: 28px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: var(--radius-m);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
 }
 
 .login__title {
+  font-family: var(--font-display);
   font-size: 22px;
   letter-spacing: -0.01em;
 }
@@ -211,38 +275,49 @@ figure {
   display: flex;
   align-items: center;
   gap: 24px;
-  padding: 10px 20px;
+  min-height: 56px;
+  padding: 8px 20px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
 
-.topbar__brand {
+.brand {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
 }
 
-.topbar__name {
+.brand__mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+
+.brand__tile {
+  fill: var(--accent);
+}
+
+.brand__robot {
+  fill: var(--on-accent);
+}
+
+.brand__name {
+  font-family: var(--font-display);
   font-size: 16px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
-.topbar__site {
+.brand__site {
+  padding-left: 10px;
+  border-left: 1px solid var(--line-strong);
   color: var(--ink-muted);
-}
-
-.tag {
-  font-size: 12px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  color: var(--ink-muted);
+  font-weight: 600;
 }
 
 .topbar__freshness {
   display: flex;
-  gap: 20px;
+  gap: 22px;
   margin-left: auto;
   font-size: 12px;
 }
@@ -253,15 +328,43 @@ figure {
 
 .topbar__freshness dd {
   font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Feed state: the dot carries the tone, the word carries the meaning. */
+.feed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  --tone: var(--tone-neutral);
+}
+
+.feed::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.feed--ok {
+  --tone: var(--tone-ok);
+}
+.feed--warn {
+  --tone: var(--tone-warn);
+}
+.feed--critical {
+  --tone: var(--tone-critical);
 }
 
 .topbar__user {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
 
 .topbar__role {
+  font-size: 13px;
   font-weight: 600;
   padding: 2px 10px;
   border-radius: 999px;
@@ -271,7 +374,7 @@ figure {
 .banner {
   margin: 12px 20px 0;
   padding: 10px 14px;
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
 }
 
 .banner--error {
@@ -279,66 +382,191 @@ figure {
   background: var(--critical-tint);
 }
 
+/* KPI strip: one card, cells split by hairlines. Pips are one robot each. */
+
+.kpis {
+  margin: var(--gap) 20px 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.kpis--empty {
+  padding: 14px 16px;
+}
+
+.kpis__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.kpi {
+  --tone: var(--tone-neutral);
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  padding: 10px 16px 11px;
+  border-left: 1px solid var(--line);
+  margin-left: -1px;
+  min-width: 0;
+}
+
+.kpi--alert {
+  background: color-mix(in srgb, var(--tone) 9%, var(--panel));
+  box-shadow: inset 0 2px 0 var(--tone);
+}
+
+.kpi--warn {
+  --tone: var(--tone-warn);
+}
+.kpi--critical {
+  --tone: var(--tone-critical);
+}
+
+.kpi__label {
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi--alert .kpi__label {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.kpi__value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
+.kpi__number {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.kpi__unit {
+  margin-left: -4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.kpi__of,
+.kpi__note {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.kpi__robot {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.kpi__robot:hover {
+  border-color: var(--accent);
+}
+
+.pips {
+  display: inline-flex;
+  gap: 3px;
+  align-self: center;
+  margin-left: 2px;
+  --tone: var(--tone-neutral);
+}
+
+.pips--active {
+  --tone: var(--tone-active);
+}
+.pips--ok {
+  --tone: var(--tone-ok);
+}
+.pips--warn {
+  --tone: var(--tone-warn);
+}
+.pips--critical {
+  --tone: var(--tone-critical);
+}
+
+.pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--panel-3);
+}
+
+.pip.is-on {
+  background: var(--tone);
+}
+
+/* Main layout: floor and fleet on the left, detail and assistant on the right. */
+
 .layout {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
-  gap: 16px;
-  padding: 16px 20px;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  gap: var(--gap);
+  padding: var(--gap) 20px;
   width: 100%;
-  max-width: 1640px;
-  margin: 0 auto;
   align-items: start;
 }
 
 .layout__main,
 .layout__side {
   display: grid;
-  gap: 16px;
+  gap: var(--gap);
   min-width: 0;
-}
-
-.layout__side {
-  position: sticky;
-  top: 16px;
-}
-
-@media (max-width: 1060px) {
-  .layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .layout__side {
-    position: static;
-  }
-
-  .topbar {
-    flex-wrap: wrap;
-  }
-
-  .topbar__freshness {
-    margin-left: 0;
-  }
 }
 
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: var(--radius-m);
-  padding: 14px 16px 16px;
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow);
+  padding: 12px 16px 14px;
   display: grid;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 
+.panel__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-height: 28px;
+}
+
+.panel__head > .segmented,
+.panel__head-end {
+  margin-left: auto;
+}
+
 .panel__title {
+  font-family: var(--font-display);
   font-size: 15px;
   font-weight: 650;
+  letter-spacing: -0.005em;
 }
 
 .panel__count {
   margin-left: 4px;
-  font-weight: 400;
+  font-weight: 500;
   color: var(--ink-muted);
 }
 
@@ -347,12 +575,113 @@ figure {
 }
 
 .footer {
-  padding: 8px 20px 16px;
+  padding: 0 20px 12px;
   font-size: 12px;
   color: var(--ink-muted);
 }
 
-/* Status marks: a coloured dot or border carries the tone; the text stays in ink. */
+/* The floor views share one box. Its height comes from the viewport (app shell below) or from
+   --stage-h on small screens; the 3D canvas fills it and resizes with it. */
+.panel--floor {
+  --stage-h: clamp(260px, 56vw, 460px);
+  container-type: inline-size;
+}
+
+.floor-empty,
+.scene-loading {
+  min-height: var(--stage-h);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-m);
+  background: var(--map-floor);
+}
+
+@media (min-width: 1100px) and (min-height: 700px) {
+  /* App shell: the page itself never scrolls; each column does if it must. */
+  .app {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .layout {
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  .layout__main,
+  .layout__side {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .panel--floor {
+    flex: 1 1 0;
+    min-height: 300px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .panel--floor > .map,
+  .panel--floor > .floor-empty,
+  .panel--floor > .scene-loading {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .panel--floor .map {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .panel--floor .map__svg,
+  .panel--floor .scene-frame {
+    height: 100%;
+  }
+
+  .panel--fleet,
+  .detail {
+    flex: none;
+  }
+
+  .assistant {
+    flex: 1 1 0;
+    min-height: 330px;
+  }
+}
+
+@media (min-width: 1700px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr) 440px;
+  }
+}
+
+@media (max-width: 1099px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+  }
+
+  .topbar__freshness {
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .topbar__user {
+    margin-left: auto;
+  }
+
+  .assistant .chat-body {
+    max-height: 420px;
+  }
+}
+
+/* Status marks: a coloured dot carries the tone; the text stays in ink. */
 
 .badge,
 .status {
@@ -376,6 +705,15 @@ figure {
   border-radius: 2px;
 }
 
+/* Status chips: a tinted pill, so moving and failing robots stand out in the table. */
+.status {
+  padding: 1px 9px 1px 7px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--tone, var(--tone-neutral)) 14%, transparent);
+}
+
 .badge--active,
 .status--active {
   --tone: var(--tone-active);
@@ -397,13 +735,29 @@ figure {
   --tone: var(--tone-neutral);
 }
 
+/* The one ambient motion: a moving robot's dot pulses. Off with reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .status--active::before {
+    animation: pulse 1.6s ease-out infinite;
+  }
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 0%, transparent);
+  }
+}
+
 .flag {
   display: inline-block;
   margin-left: 8px;
-  padding: 0 6px;
+  padding: 0 7px;
   font-size: 12px;
   font-weight: 600;
-  border-radius: var(--radius-s);
+  border-radius: 999px;
   white-space: nowrap;
 }
 
@@ -416,6 +770,7 @@ figure {
 
 .table-wrap {
   overflow-x: auto;
+  margin: 0 -16px -14px;
 }
 
 .fleet-table {
@@ -427,16 +782,27 @@ figure {
 .fleet-table th,
 .fleet-table td {
   text-align: left;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--line);
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
   vertical-align: middle;
+}
+
+.fleet-table th:first-child,
+.fleet-table td:first-child {
+  padding-left: 16px;
+}
+
+.fleet-table th:last-child,
+.fleet-table td:last-child {
+  padding-right: 16px;
 }
 
 .fleet-table thead th {
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-muted);
-  border-bottom-color: var(--map-grid-major);
+  background: var(--panel-2);
+  white-space: nowrap;
 }
 
 .fleet-table tbody tr:hover {
@@ -460,6 +826,7 @@ figure {
   background: none;
   color: var(--accent);
   cursor: pointer;
+  white-space: nowrap;
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
   text-underline-offset: 3px;
@@ -476,10 +843,10 @@ figure {
 }
 
 .battery__bar {
-  width: 44px;
+  width: 56px;
   height: 6px;
   border-radius: 3px;
-  background: var(--line);
+  background: var(--panel-3);
   overflow: hidden;
   --fill: var(--tone-ok);
 }
@@ -491,6 +858,7 @@ figure {
 .battery__fill {
   display: block;
   height: 100%;
+  border-radius: 3px;
   background: var(--fill);
 }
 
@@ -519,6 +887,7 @@ figure {
 }
 
 .table-note {
+  margin-left: auto;
   font-size: 12px;
   color: var(--ink-muted);
 }
@@ -527,14 +896,17 @@ figure {
 
 .map {
   display: grid;
-  gap: 10px;
+  gap: 8px;
 }
 
 .map__svg {
   width: 100%;
-  height: auto;
+  height: var(--stage-h, auto);
   display: block;
   font-family: var(--font);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--map-floor);
 }
 
 .map__floor {
@@ -668,7 +1040,8 @@ figure {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px 20px;
+  align-items: baseline;
+  gap: 4px 20px;
   font-size: 12px;
   color: var(--ink-muted);
 }
@@ -676,7 +1049,7 @@ figure {
 .legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: 4px 14px;
   padding: 0;
   list-style: none;
 }
@@ -692,6 +1065,7 @@ figure {
   height: 10px;
   border-radius: 50%;
   background: var(--tone);
+  flex: none;
 }
 
 .legend__swatch--active {
@@ -714,22 +1088,41 @@ figure {
   border: 1.5px dashed var(--ink-muted);
 }
 
-/* Floor view toggle and 3D view */
+/* On a wide floor panel the legend moves beside the view, so the view keeps its height. */
+@container (min-width: 820px) {
+  .panel--floor .map {
+    grid-template-columns: minmax(0, 1fr) 13rem;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 16px;
+  }
 
-.panel__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  .panel--floor .map__legend {
+    flex-direction: column;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 14px;
+    padding-top: 2px;
+  }
+
+  .panel--floor .legend {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .panel--floor .map__hint {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
 }
+
+/* Floor view toggle and 3D view */
 
 .segmented {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   background: var(--panel-2);
 }
 
@@ -737,9 +1130,9 @@ figure {
   font: inherit;
   font-size: 12px;
   font-weight: 600;
-  padding: 3px 10px;
+  padding: 3px 12px;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--radius-s);
   background: transparent;
   color: var(--ink-muted);
   cursor: pointer;
@@ -752,35 +1145,30 @@ figure {
 .segmented__button[aria-pressed='true'] {
   background: var(--panel);
   color: var(--ink);
-  box-shadow: 0 0 0 1px var(--line);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    0 1px 2px rgb(0 0 0 / 0.06);
 }
 
 .scene-frame {
   position: relative;
-}
-
-.scene,
-.scene-loading {
-  width: 100%;
-  /* Wider than the 2D map: a perspective view of the 40 x 25 m floor is wide and shallow. */
-  aspect-ratio: 16 / 9;
-  border-radius: var(--radius-s);
-  background: var(--map-floor);
+  height: var(--stage-h);
+  min-height: 0;
 }
 
 .scene {
   position: relative;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--map-floor);
 }
 
 .scene canvas {
   display: block;
   touch-action: none;
-}
-
-.scene-loading {
-  display: grid;
-  place-items: center;
 }
 
 .scene__reset {
@@ -866,24 +1254,17 @@ figure {
   color: var(--ink-muted);
 }
 
-.notice {
-  padding: 8px 12px;
-  border-left: 3px solid var(--tone-warn);
-  border-radius: var(--radius-s);
-  background: var(--warn-tint);
-}
-
 /* Robot detail */
 
 .detail__list {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px 16px;
+  gap: 8px 16px;
 }
 
 .detail__list div {
   display: grid;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 
@@ -899,51 +1280,132 @@ figure {
 
 /* Assistant */
 
-.assistant__scope {
-  font-size: 12px;
+.assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-body {
+  flex: 1 1 auto;
+  min-height: 140px;
+  overflow-y: auto;
+  margin: 0 -16px;
+  padding: 4px 16px;
+  border-block: 1px solid var(--line);
+  background: var(--panel-2);
+  overscroll-behavior: contain;
+}
+
+.chat-intro {
+  display: grid;
+  gap: 10px;
+  padding: 10px 0 6px;
+}
+
+.chat-intro__lead {
   color: var(--ink-muted);
+  max-width: 60ch;
+}
+
+.chat-intro__label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.suggestion {
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.suggestion:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .chat {
   display: grid;
   gap: 10px;
   align-content: start;
-  max-height: 360px;
-  min-height: 120px;
-  overflow-y: auto;
-  padding: 2px;
+  padding: 8px 0;
   list-style: none;
 }
 
-.chat__empty {
-  color: var(--ink-muted);
+.chat:empty {
+  display: none;
 }
 
 .chat__turn {
-  display: grid;
-  gap: 4px;
-  padding: 8px 10px;
-  border-radius: var(--radius-m);
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
   max-width: 92%;
+  min-width: 0;
 }
 
 .chat__turn--user {
   justify-self: end;
-  background: var(--accent-tint);
+  padding: 7px 12px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
 .chat__turn--assistant {
   justify-self: start;
-  background: var(--panel-2);
 }
 
-.chat__turn--refused {
+.chat__avatar {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  margin-top: 2px;
+}
+
+.chat__avatar-disc {
+  fill: var(--panel);
+  stroke: var(--line-strong);
+}
+
+.chat__avatar-mark,
+.chat__avatar-nose {
+  fill: var(--accent);
+}
+
+.chat__bubble {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 7px 12px;
+  border-radius: 4px 14px 14px 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.chat__turn--refused .chat__bubble {
+  border-color: color-mix(in srgb, var(--tone-critical) 45%, var(--line));
   background: var(--critical-tint);
   box-shadow: inset 3px 0 0 var(--tone-critical);
 }
 
-.chat__turn--pending {
-  color: var(--ink-muted);
+.chat__turn--refused .chat__avatar-mark,
+.chat__turn--refused .chat__avatar-nose {
+  fill: var(--tone-critical);
 }
 
 .chat__text {
@@ -961,31 +1423,127 @@ figure {
   color: var(--ink-muted);
 }
 
-.chat-form {
-  display: grid;
-  gap: 6px;
-}
-
-.chat-form__input {
-  resize: vertical;
-  min-height: 56px;
-}
-
-.chat-form__row {
+.chat__turn--pending .chat__bubble {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
-.chat-form__count {
+.chat__thinking {
   font-size: 12px;
   color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
 }
 
-.chat-form__count.is-over {
+.typing {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.typing > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .typing > span {
+    animation: typing 1.2s ease-in-out infinite;
+  }
+
+  .typing > span:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+
+  .typing > span:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+}
+
+@keyframes typing {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+.chat-error {
+  padding: 8px 12px;
+  border-radius: var(--radius-m);
+  border-left: 3px solid var(--tone-critical);
+  background: var(--critical-tint);
+  font-size: 13px;
+}
+
+.composer {
+  display: grid;
+  gap: 4px;
+}
+
+.composer__box {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--panel);
+}
+
+.composer__box:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.composer__box.is-over {
+  border-color: var(--tone-critical);
+}
+
+.composer__input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
   color: var(--ink);
+  resize: none;
+  /* Grows with the text where field-sizing is supported; a fixed 2 lines elsewhere. */
+  min-height: 2lh;
+  max-height: 6lh;
+  field-sizing: content;
+}
+
+/* The box shows the focus ring for the field. */
+.composer__input:focus-visible {
+  outline: none;
+}
+
+.composer__input::placeholder {
+  color: var(--ink-muted);
+}
+
+.composer__send {
+  padding: 6px 12px;
+}
+
+.composer__hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.composer__count.is-over {
+  color: var(--tone-critical);
   font-weight: 700;
 }
 
@@ -995,7 +1553,13 @@ figure {
   .badge::before,
   .status::before,
   .battery__fill,
-  .scene__tag::before {
+  .scene__tag::before,
+  .pip,
+  .feed::before {
     forced-color-adjust: none;
+  }
+
+  .composer__input:focus-visible {
+    outline: 2px solid CanvasText;
   }
 }
