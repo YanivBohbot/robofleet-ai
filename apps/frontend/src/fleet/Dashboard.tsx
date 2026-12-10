@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
 import { ApiError, NetworkError } from '../api/http';
 import { ContractError } from '../api/types';
-import { AssistantPanel } from '../assistant/AssistantPanel';
+import { panelId, tabId, ViewTabs } from '../app/ViewTabs';
+import { homeView, isReadOnlyRole, visibleViews, type ViewId } from '../app/views';
 import { useAuth } from '../auth/AuthContext';
-import { hasWebGL } from '../fleet3d/webgl';
-import { FleetTable } from './FleetTable';
-import { FloorView, FloorViewToggle, type FloorViewMode } from './FloorView';
+import { DiagnosticsView } from '../views/DiagnosticsView';
+import { MaintenanceView } from '../views/MaintenanceView';
+import { OperationsView } from '../views/OperationsView';
+import { RegistryView } from '../views/RegistryView';
 import { formatSimTime } from './format';
-import { computeFleetKpis } from './kpis';
-import { KpiStrip } from './KpiStrip';
 import { newestSeenAtMs } from './freshness';
-import { RobotDetail } from './RobotDetail';
+import { OverviewView, type FleetViewProps } from './OverviewView';
 import { useLiveSnapshot, useNow } from './useLiveSnapshot';
 
 function roleLabel(role: string): string {
@@ -60,23 +60,55 @@ function formatAge(ms: number): string {
   return seconds < 60 ? `${seconds.toFixed(0)} s ago` : `${(seconds / 60).toFixed(0)} min ago`;
 }
 
+interface ViewPanelProps {
+  view: ViewId;
+  /** False when the role has a single view: no tablist, so no tabpanel role either. */
+  tabbed: boolean;
+  hidden?: boolean;
+  className: string;
+  children: ReactNode;
+}
+
+function ViewPanel({ view, tabbed, hidden = false, className, children }: ViewPanelProps) {
+  if (!tabbed) {
+    return <div className={className}>{children}</div>;
+  }
+  return (
+    <div
+      id={panelId(view)}
+      role="tabpanel"
+      aria-labelledby={tabId(view)}
+      className={className}
+      hidden={hidden}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * The app shell: top bar (freshness, role, view tabs), the live-state error banner and the view of
+ * the selected tab. The live snapshot is polled once here and shared by every view. Which tabs a
+ * role sees is presentation only (src/app/views.ts): the backend's RBAC is the real enforcement.
+ */
 export function Dashboard() {
   const { session, logout } = useAuth();
+  const role = session?.role ?? '';
   const live = useLiveSnapshot();
   const now = useNow(1000);
+  const views = useMemo(() => visibleViews(role), [role]);
+  const [selectedView, setView] = useState<ViewId>(() => homeView(role));
+  // Never show a view the role does not have, whatever the state says.
+  const view: ViewId = views.some((entry) => entry.id === selectedView) ? selectedView : 'overview';
+  // Shared by every view: a robot picked in the overview is the one shown in diagnostics.
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // 3D is the default when the browser has WebGL (the probe does not download three.js);
-  // otherwise the 2D map. The 3D chunk loads when the 3D view is first rendered.
-  const [floorView, setFloorView] = useState<FloorViewMode>(() => (hasWebGL() ? '3d' : '2d'));
 
   const items = useMemo(() => live.data?.items ?? [], [live.data]);
   const newestMs = newestSeenAtMs(items);
-  const selected = items.find((robot) => robot.robot_id === selectedId) ?? null;
   const hasData = live.data !== undefined;
-  const kpis = useMemo(
-    () => (hasData ? computeFleetKpis(items, newestMs) : null),
-    [hasData, items, newestMs],
-  );
+  const tabbed = views.length > 1;
+  const readOnly = isReadOnlyRole(role);
+  const mountedPanels: ViewId[] = view === 'overview' ? ['overview'] : ['overview', view];
 
   const ageMs = now - live.dataUpdatedAt;
   const feed: { tone: 'ok' | 'warn' | 'critical' | 'neutral'; label: string } = !hasData
@@ -87,52 +119,78 @@ export function Dashboard() {
         ? { tone: 'warn', label: 'Delayed' }
         : { tone: 'ok', label: 'Live' };
 
+  const fleet: FleetViewProps = {
+    items,
+    newestMs,
+    hasData,
+    isError: live.isError,
+    selectedId,
+    onSelect: setSelectedId,
+  };
+
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          <BrandMark />
-          <span className="brand__name">RoboFleet AI</span>
-          <span className="brand__site" title="Site">
-            warehouse-1
-          </span>
-          <span className="tag tag--sim">Simulated fleet</span>
-        </div>
-        <dl className="topbar__freshness" aria-label="Data freshness">
-          <div>
-            <dt>Snapshot received</dt>
-            <dd>
-              <span className={`feed feed--${feed.tone}`}>{feed.label}</span>{' '}
-              <span className="num">{hasData ? formatAge(ageMs) : '—'}</span>
-            </dd>
-          </div>
-          <div>
-            <dt>Sim clock (UTC)</dt>
-            <dd className="num">
-              {newestMs === null ? '—' : formatSimTime(new Date(newestMs).toISOString())}
-            </dd>
-          </div>
-          <div>
-            <dt>Polling</dt>
-            <dd>every 1 s, paused in background tabs</dd>
-          </div>
-        </dl>
-        <div className="topbar__user">
-          {session !== null && (
-            <span className="topbar__role" title={session.email}>
-              {roleLabel(session.role)}
+        <div className="topbar__row">
+          <div className="brand">
+            <BrandMark />
+            <span className="brand__name">RoboFleet AI</span>
+            <span className="brand__site" title="Site">
+              warehouse-1
             </span>
-          )}
-          <button
-            className="button button--quiet"
-            type="button"
-            onClick={() => {
-              logout();
-            }}
-          >
-            Log out
-          </button>
+            <span className="tag tag--sim">Simulated fleet</span>
+          </div>
+          <dl className="topbar__freshness" aria-label="Data freshness">
+            <div>
+              <dt>Snapshot received</dt>
+              <dd>
+                <span className={`feed feed--${feed.tone}`}>{feed.label}</span>{' '}
+                <span className="num">{hasData ? formatAge(ageMs) : '—'}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Sim clock (UTC)</dt>
+              <dd className="num">
+                {newestMs === null ? '—' : formatSimTime(new Date(newestMs).toISOString())}
+              </dd>
+            </div>
+            <div>
+              <dt>Polling</dt>
+              <dd>every 1 s, paused in background tabs</dd>
+            </div>
+          </dl>
+          <div className="topbar__user">
+            {session !== null && (
+              <span className="topbar__role" title={session.email}>
+                {roleLabel(session.role)}
+              </span>
+            )}
+            {readOnly && (
+              <span className="tag" title="This role can view the fleet but not change anything.">
+                Read-only access
+              </span>
+            )}
+            <button
+              className="button button--quiet"
+              type="button"
+              onClick={() => {
+                logout();
+              }}
+            >
+              Log out
+            </button>
+          </div>
         </div>
+        {tabbed && (
+          <div className="topbar__nav">
+            <ViewTabs
+              views={views}
+              active={view}
+              onChange={setView}
+              mountedPanels={mountedPanels}
+            />
+          </div>
+        )}
       </header>
 
       {live.isError && (
@@ -144,61 +202,23 @@ export function Dashboard() {
         </p>
       )}
 
-      <KpiStrip kpis={kpis} onSelect={setSelectedId} />
+      <ViewPanel
+        view="overview"
+        tabbed={tabbed}
+        hidden={view !== 'overview'}
+        className="view view--overview"
+      >
+        <OverviewView {...fleet} active={view === 'overview'} />
+      </ViewPanel>
+      {view !== 'overview' && (
+        <ViewPanel view={view} tabbed className="view view--page">
+          {view === 'operations' && <OperationsView {...fleet} />}
+          {view === 'maintenance' && <MaintenanceView {...fleet} />}
+          {view === 'diagnostics' && <DiagnosticsView {...fleet} />}
+          {view === 'registry' && <RegistryView />}
+        </ViewPanel>
+      )}
 
-      <main className="layout">
-        <div className="layout__main">
-          <section className="panel panel--floor" aria-labelledby="map-title">
-            <div className="panel__head">
-              <h2 id="map-title" className="panel__title">
-                Floor map
-              </h2>
-              <FloorViewToggle mode={floorView} onChange={setFloorView} />
-            </div>
-            {hasData ? (
-              <FloorView
-                mode={floorView}
-                items={items}
-                newestMs={newestMs}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-              />
-            ) : (
-              <p className="empty floor-empty">
-                {live.isError ? 'No live data yet.' : 'Loading the fleet…'}
-              </p>
-            )}
-          </section>
-          <section className="panel panel--fleet" aria-labelledby="fleet-title">
-            <div className="panel__head">
-              <h2 id="fleet-title" className="panel__title">
-                Fleet <span className="panel__count">{hasData ? items.length : ''}</span>
-              </h2>
-              <p className="table-note">
-                Ages use the simulator clock, measured against the newest robot. More than 5 s
-                behind is flagged as possibly stale.
-              </p>
-            </div>
-            {hasData && items.length === 0 && (
-              <p className="empty">
-                No robots are registered yet. Start the simulator to register the warehouse-1 fleet.
-              </p>
-            )}
-            {items.length > 0 && (
-              <FleetTable
-                items={items}
-                newestMs={newestMs}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-              />
-            )}
-          </section>
-        </div>
-        <aside className="layout__side" aria-label="Robot detail and assistant">
-          <RobotDetail robot={selected} newestMs={newestMs} />
-          <AssistantPanel />
-        </aside>
-      </main>
       <footer className="footer">
         Simulation only. This console shows simulated robots and is not a certified safety system.
         The assistant is read-only and cannot command robots.

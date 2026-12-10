@@ -25,6 +25,10 @@ The five simulated robots move on the map, and the dashboard polls the live stat
 
 ![Assistant: an answer from live data, and a refused control request](docs/assets/assistant.png)
 
+Each role gets its own view, built on the existing read APIs: an operations view for fleet operators, a health watchlist for maintenance engineers, per-robot telemetry for robotics engineers, and the robot registry for admins. Observers see the overview only. The views display data; commands (missions, teleoperation, E-stop) are Phase 4 and not built. Details: [Views by role](apps/frontend/README.md#views-by-role).
+
+![Diagnostics view: one robot's telemetry in the map frame, its registry record, and the raw live JSON](docs/assets/view-diagnostics.png)
+
 Measured results, what stays Proposed, and the known limitations: [final report](docs/roadmap/final-report.md).
 
 ## Architecture at a glance
@@ -56,7 +60,7 @@ Read [docs/architecture/system-design.md](docs/architecture/system-design.md) fi
 | [apps/backend/](apps/backend/README.md) | NestJS modular monolith: config, logging, health, login and roles (JWT), robot registry, live robot state | **Implemented** (Phase 1) |
 | [robotics/python-simulator/](robotics/python-simulator/README.md) | Multi-robot simulator (sim clock, seeded scenarios, deterministic events), registers its robots and publishes to Kafka | **Implemented** (Phase 1) |
 | [services/telemetry-worker/](services/telemetry-worker/README.md) | Python Kafka consumer that keeps the Redis live state (sequence guard, at-least-once) | **Implemented** (Phase 1) |
-| [apps/frontend/](apps/frontend/README.md) | React + Vite dashboard: login, fleet table, warehouse map, robot detail, assistant chat | **Implemented**, thin (polling, no WebSocket) |
+| [apps/frontend/](apps/frontend/README.md) | React + Vite dashboard: login, fleet table, warehouse map, robot detail, assistant chat, views by role | **Implemented**, thin (polling, no WebSocket) |
 | [services/ai-assistant/](services/ai-assistant/README.md) | Read-only AI fleet assistant (FastAPI, LangChain, OpenAI): 3 GET-only tools, refuses robot control, evaluated | **Implemented**, compact (one agent) |
 | [infrastructure/compose/](infrastructure/compose/compose.yaml) | Docker Compose: Kafka KRaft, PostgreSQL, Redis | **Implemented** (Phase 1) |
 | [scripts/demo.mjs](scripts/demo.mjs) | `pnpm demo`: starts the whole demo with one command | **Implemented** |

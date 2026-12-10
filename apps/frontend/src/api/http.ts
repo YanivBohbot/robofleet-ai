@@ -42,12 +42,21 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+/** A 2xx answer: its status (201 vs 200 matters for POST /robots) and its parsed JSON body. */
+export interface JsonResponse {
+  status: number;
+  body: unknown;
+}
+
 /**
  * One fetch wrapper for every call (same-origin: the Vite dev server proxies /api and /assistant).
- * Resolves with the parsed JSON body (unknown: the caller validates it) or throws ApiError /
- * NetworkError. An abort is rethrown as is, so TanStack Query can cancel quietly.
+ * Resolves with the 2xx status and the parsed JSON body (unknown: the caller validates it) or
+ * throws ApiError / NetworkError. An abort is rethrown as is, so TanStack Query can cancel quietly.
  */
-export async function requestJson(path: string, options: RequestOptions = {}): Promise<unknown> {
+export async function requestJsonWithStatus(
+  path: string,
+  options: RequestOptions = {},
+): Promise<JsonResponse> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -75,7 +84,12 @@ export async function requestJson(path: string, options: RequestOptions = {}): P
   if (!response.ok) {
     throw new ApiError(response.status, parseProblem(body));
   }
-  return body;
+  return { status: response.status, body };
+}
+
+/** `requestJsonWithStatus` for callers that only need the body. */
+export async function requestJson(path: string, options: RequestOptions = {}): Promise<unknown> {
+  return (await requestJsonWithStatus(path, options)).body;
 }
 
 export function isUnauthorized(error: unknown): boolean {

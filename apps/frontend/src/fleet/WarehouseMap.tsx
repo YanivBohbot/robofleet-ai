@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import { useId, type KeyboardEvent } from 'react';
 
 import type { RobotLiveState } from '../api/types';
 import { formatPercent, shortRobotId, statusLabel, statusTone } from './format';
@@ -63,7 +63,7 @@ function GridLines() {
   return <g aria-hidden="true">{lines}</g>;
 }
 
-function FloorMarkings() {
+function FloorMarkings({ hatchId }: { hatchId: string }) {
   const loop = ROUTE_LOOP.map((name) => {
     const [x, y] = WAREHOUSE.waypoints[name];
     const p = worldToSvg(x, y, VIEWPORT);
@@ -85,7 +85,7 @@ function FloorMarkings() {
               width={side}
               height={side}
               className="map__dock"
-              fill="url(#dock-hatch)"
+              fill={`url(#${hatchId})`}
             />
             <text x={corner.x + side + 4} y={corner.y + side / 2} className="map__note">
               {`Dock ${String(index + 1)}`}
@@ -210,6 +210,8 @@ function RobotMarker({ robot, stale, selected, onSelect }: RobotMarkerProps) {
 export function WarehouseMap({ items, newestMs, selectedId, onSelect }: WarehouseMapProps) {
   const placed = items.filter((robot): robot is RobotMarkerProps['robot'] => robot.pose !== null);
   const unplaced = items.length - placed.length;
+  // Unique per map: two maps can be in the document (Overview kept mounted, Operations).
+  const hatchId = `dock-hatch-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
   // Draw the selected robot last so it sits on top of any neighbour.
   const ordered = [...placed].sort(
     (a, b) => Number(a.robot_id === selectedId) - Number(b.robot_id === selectedId),
@@ -225,7 +227,7 @@ export function WarehouseMap({ items, newestMs, selectedId, onSelect }: Warehous
       >
         <defs>
           <pattern
-            id="dock-hatch"
+            id={hatchId}
             width="6"
             height="6"
             patternUnits="userSpaceOnUse"
@@ -242,7 +244,7 @@ export function WarehouseMap({ items, newestMs, selectedId, onSelect }: Warehous
           className="map__floor"
         />
         <GridLines />
-        <FloorMarkings />
+        <FloorMarkings hatchId={hatchId} />
         {ordered.map((robot) => (
           <RobotMarker
             key={robot.robot_id}
