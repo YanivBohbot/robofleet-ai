@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10 (in review). The chat panel follows the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`). It is unit-tested with a mocked API, and on 2026-12-10 it was run once against the real service with a real model key (the README screenshot). The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10 (in review). The chat panel follows the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`). It is unit-tested with a mocked API, and on 2026-12-10 it was run once against the real service with a real model key (the README screenshot). Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They are display only, except the admin registration form. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -45,6 +45,7 @@ At 1100 px wide and 700 px tall or more, the dashboard is one screen and the pag
 
 ```
 +-- top bar: brand, site, "Simulated fleet", feed state + snapshot age, sim clock, role, Log out --+
++-- view tabs (only for roles with more than one view, see Views by role) ----------------------+
 +-- KPI strip: Online | Moving | Charging | In error | Average battery | Lowest battery | Stale ----+
 +-- Floor map (2D / 3D), legend on the right -----------+  +-- Robot detail ---------------------+
 |  takes the height that is left                         |  +-- Assistant (fills the column) ----+
@@ -107,6 +108,78 @@ At 1100 px wide and 700 px tall or more, the dashboard is one screen and the pag
 
 ![Assistant: an answer from live data, and a refused control request](../../docs/assets/assistant.png)
 
+## Views by role
+
+The top bar has a second row of tabs. Each role sees only its own tabs and lands on its home tab after login. A tab a role may not use is not rendered at all. The mapping is in `src/app/views.ts`:
+
+| Role | Tabs | Home tab |
+|---|---|---|
+| `ADMIN` | Overview, Operations, Maintenance, Diagnostics, Registry | Overview |
+| `FLEET_OPERATOR` | Overview, Operations | Operations |
+| `MAINTENANCE_ENGINEER` | Overview, Maintenance | Maintenance |
+| `ROBOTICS_ENGINEER` | Overview, Diagnostics | Diagnostics |
+| `OBSERVER` | Overview (no tab row, labelled "Read-only access") | Overview |
+| Any other value | Overview only (least privilege) | Overview |
+
+**This is presentation, not security.** The backend's RBAC (`@Roles` on every route) is the real enforcement. Hiding the Registry tab from a non-admin is a convenience: `POST /api/v1/robots` still answers 403 to every role but `ADMIN`, and the form handles that answer too.
+
+The views only use APIs that already exist, and **they only display data**. Commands (missions, teleoperation, E-stop) are Phase 4 and not implemented, so no view has a command button, not even a disabled one. The only write in the UI is the admin's robot registration.
+
+- **Tabs.** WAI-ARIA tabs with automatic activation (`src/app/ViewTabs.tsx`): `role="tablist"`, `tab` and `tabpanel`, `aria-selected`, and a roving tabindex. Left and Right move and select, Home and End go to the first and last tab.
+  - The tab is React state only. It is not mirrored in the URL: the token is in memory, so a reload logs out anyway.
+  - The live snapshot is polled once, by the shell, and shared by every view. The selected robot is shared too, so a robot picked in the overview is the one Diagnostics opens on.
+  - The Overview stays mounted (hidden) while another tab is shown, so the assistant conversation and the 2D/3D choice survive a tab switch. Its floor view is unmounted while hidden, so a hidden 3D canvas does not keep drawing.
+- **Overview** (all roles). The dashboard described below, unchanged. With the tab row, the one-screen layout still fits at 1440 x 900: the last table row ends at 856 px, measured with Playwright on 2026-12-10.
+- **Operations** (fleet operator). Robots on a mission first, then moving, then the rest, each group under its own heading (`operationsOrder` in `src/fleet/operations.ts`). It shows the mission id, mission progress, connectivity, the last-seen time and the lag, next to a compact 2D map. A plain note says commands are not available yet.
+
+  ![Operations view](../../docs/assets/view-operations.png)
+
+- **Maintenance** (maintenance engineer). A health watchlist, worst first, with each reason in words (`computeWatchlist` in `src/fleet/health.ts`, a pure function). Next to it: battery by robot, lowest first, with ticks at both thresholds, and the robots that are charging.
+  - The thresholds are named constants. They are **display thresholds for the simulated fleet**, not robot limits or safety limits.
+
+    | Rule | Critical | Warning |
+    |---|---|---|
+    | Battery | under 15 % and not charging | under 30 % and not charging, or under 15 % while charging |
+    | Temperature | 60 °C or more | 45 °C or more |
+    | Status | Error, E-stopped | Maintenance |
+    | Data | connectivity Offline | connectivity Stale or Unknown (never reported), or more than 5 s behind the newest robot |
+
+  - A charging robot counts one level lower: charging is the fix for a low battery.
+  - Robots are sorted critical first, then by number of reasons, then by id.
+  - The overview's table and KPI strip keep their own low-battery hint, 20 %. That is a known difference.
+
+  ![Maintenance view](../../docs/assets/view-maintenance.png)
+
+- **Diagnostics** (robotics engineer). Pick a robot in the list. The view then shows three things:
+  - **Telemetry**, from `GET /api/v1/robots/{id}/live`, polled every second while the tab is shown. It covers the pose (x and y in metres, yaw in radians and degrees, REP-103 `map` frame), connectivity, status, last seen on the sim clock and the lag behind the newest robot of the shared snapshot, battery and temperature.
+  - **The registry record**, from `GET /api/v1/robots/{id}`.
+  - **The raw live JSON**, exactly as the API sent it.
+
+  Robot payloads are untrusted, so the raw JSON is React text inside a `<pre>`, never HTML. Robot ids come from the snapshot and are checked against `^rbt-[a-z0-9-]{1,40}$` before they go into a path.
+
+  ![Diagnostics view](../../docs/assets/view-diagnostics.png)
+
+- **Registry** (admin). The robot registry from `GET /api/v1/robots`, 50 per page, with **Load more** while `next_cursor` is set. Beside it, the **Register a robot** form for `POST /api/v1/robots`.
+  - **Fields.** The form mirrors `RegisterRobotDto` (`apps/backend/src/modules/fleet/adapters/http/robot.dto.ts`): serial number, model, site id, capabilities (checkboxes), and the firmware and software versions.
+    - The patterns and the capability list are copied in `src/api/robots.ts`.
+    - Empty versions are left out of the request, because the DTO rejects `""` and `null`. Capabilities may be empty.
+    - The derived robot id (`rbt-` plus the lowercase serial) is shown as you type.
+  - **Outcomes.** Each answer has its own message, in a result box that gets the focus:
+
+    | Answer | Message |
+    |---|---|
+    | 201 | Registered. The form is cleared. |
+    | 200 | Already registered with the same data, nothing changed. |
+    | 409 | Conflict. The differing fields from the problem details are listed. |
+    | 403 | Your role cannot register robots. |
+    | 400 | The problem's field errors go on their fields; others are listed. |
+
+    After a 201 or a 200, the registry queries are invalidated, so the list refreshes.
+  - **Errors.** Client-side errors are linked to their field with `aria-describedby` and `aria-invalid`, and the first invalid field gets the focus.
+  - A newly registered robot has no live state until it sends telemetry. The overview then lists it as Unknown.
+
+  ![Registry view](../../docs/assets/view-registry.png)
+
 ## 3D floor view
 
 ![3D floor view, a robot selected in the scene](../../docs/assets/dashboard-3d.png)
@@ -136,12 +209,12 @@ The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor w
 
 ### Lazy loading
 
-`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-10, after the visual refresh. Before it, the entry chunk was 283.77 kB (87.79 kB gzip):
+`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-10, after the role views. Before them, the entry chunk was 290.53 kB (89.64 kB gzip), and 283.77 kB (87.79 kB gzip) before the visual refresh:
 
 | Chunk | Size | gzip |
 |---|---|---|
-| `index-*.js` (initial) | 290.53 kB | 89.64 kB |
-| `index-*.css` | 21.16 kB | 4.95 kB |
+| `index-*.js` (initial) | 328.40 kB | 98.32 kB |
+| `index-*.css` | 27.21 kB | 6.07 kB |
 | `Warehouse3D-*.js` (on first 3D use) | 947.39 kB | 251.81 kB |
 
 Vite warns that the 3D chunk is over 500 kB. The warning is left on, because that chunk is separate: it is fetched only when the 3D view is shown, and never without WebGL.
@@ -214,6 +287,17 @@ The unit and component tests cover:
   - 429, 503 (which names the missing key), 502/504 and network errors, and the 422 detail;
   - an answer that contains `<img onerror>`, rendered as text;
   - the history limit.
+- the views by role (`src/app/views.test.ts`, `src/views/RoleViews.test.tsx`):
+  - the role to tabs and home tab mapping, the registry for ADMIN only, and an unknown role getting the overview only;
+  - each role's tabs in the rendered app, with no tab row for the observer;
+  - tab keyboard navigation (arrows, Home, End, roving tabindex), and the selected robot surviving a tab switch;
+  - Operations: the order, and no command buttons;
+  - the maintenance watchlist (`src/fleet/health.test.ts`): every threshold at its edge, charging one level lower, status and data rules, the sort order, and the rendered reasons;
+  - Diagnostics: telemetry, the registry record, the raw JSON with an `<img onerror>` string rendered as text, and a 404;
+  - Registry (`src/api/robots.test.ts` and the component tests):
+    - client validation that mirrors the DTO;
+    - every POST outcome (201, 200, 409, 400, 403) with a mocked fetch, the request body and the focus after submit;
+    - Load more, and the list refresh after a registration.
 
 The Playwright smoke test logs in through the UI, expects 5 robots in the table and on the map, and expects a value to change within 5 s. It needs the full stack and the simulator running, and it reads credentials from the environment only. It is skipped when they are absent:
 
@@ -230,6 +314,12 @@ A second Playwright test (`e2e/floor-3d.spec.ts`) runs in the light theme at 144
 - It emulates reduced motion, so robots snap and the click lands where the label is.
 
 The first switch to 3D after installing the dependencies makes the Vite dev server optimize them and reload the page, which logs you out. Run the test again after that.
+
+A third Playwright test (`e2e/role-views.spec.ts`) logs in as ADMIN, so it sees every tab. It visits each tab and checks its content, and it **never submits the registration form**. The registry is persistent and has no delete, so a test robot would stay in every list and break the 5-robot checks above. It reads `E2E_ADMIN_EMAIL` and `E2E_ADMIN_PASSWORD`, and is skipped without them. With `E2E_SCREENSHOTS=1`, it rewrites `docs/assets/view-*.png` (light theme, 1440 x 900).
+
+```bash
+E2E_ADMIN_EMAIL=admin@robofleet.local E2E_ADMIN_PASSWORD=... pnpm --filter @robofleet/frontend test:e2e
+```
 
 Playwright starts the Vite dev server itself, or reuses one already running. It has no retries, because login is rate-limited to 5 attempts per minute per IP. Traces and videos are off, so the typed password is never recorded.
 

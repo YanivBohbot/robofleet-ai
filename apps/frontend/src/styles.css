@@ -272,13 +272,17 @@ figure {
 }
 
 .topbar {
+  padding: 0 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.topbar__row {
   display: flex;
   align-items: center;
   gap: 24px;
   min-height: 56px;
-  padding: 8px 20px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
 }
 
 .brand {
@@ -663,7 +667,7 @@ figure {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .topbar {
+  .topbar__row {
     flex-wrap: wrap;
   }
 
@@ -1547,12 +1551,523 @@ figure {
   font-weight: 700;
 }
 
+/* View tabs (second row of the top bar). The selected tab sits on the bar's bottom rule. */
+
+.topbar__nav {
+  display: flex;
+  margin-bottom: -1px;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.tabs__tab {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.tabs__tab:hover {
+  color: var(--ink);
+}
+
+.tabs__tab[aria-selected='true'] {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.tabs__tab:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--radius-s) var(--radius-s) 0 0;
+}
+
+/* View panels. The overview stays mounted (hidden) while another tab is shown. */
+
+.view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+.page {
+  display: grid;
+  gap: var(--gap);
+  padding: var(--gap) 20px;
+  align-content: start;
+}
+
+.page--split {
+  grid-template-columns: minmax(0, 1fr) 420px;
+  align-items: start;
+}
+
+.page--registry {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+
+.page--diag {
+  grid-template-columns: 260px minmax(0, 1fr);
+  align-items: start;
+}
+
+.page__main,
+.page__side {
+  display: grid;
+  gap: var(--gap);
+  min-width: 0;
+  align-content: start;
+}
+
+@media (min-width: 1100px) and (min-height: 700px) {
+  /* The page does not scroll (app shell): a view scrolls inside its own box. */
+  .view--page {
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 1099px) {
+  .page--split,
+  .page--registry,
+  .page--diag {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .topbar__nav {
+    overflow-x: auto;
+  }
+}
+
+.panel__lead {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.panel__foot {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+/* A plain-text note: no control, nothing to press. */
+.panel--note {
+  background: var(--panel-2);
+  box-shadow: none;
+  gap: 6px;
+}
+
+.panel--note p {
+  max-width: 78ch;
+  color: var(--ink-muted);
+}
+
+.cell-strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.registry-table td,
+.registry-table th {
+  white-space: nowrap;
+}
+
+.registry-table .cell-wrap {
+  white-space: normal;
+  min-width: 150px;
+}
+
+/* Operations */
+
+.fleet-table .group-row th {
+  padding-top: 8px;
+  padding-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: var(--panel);
+}
+
+.fleet-table tbody.is-quiet tr:not(.group-row) {
+  color: var(--ink-muted);
+}
+
+.progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress__track {
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--panel-3);
+  overflow: hidden;
+}
+
+.progress__fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--tone-active);
+}
+
+.panel--compact-map .map__svg {
+  max-height: 320px;
+}
+
+/* Maintenance: each robot is a row with a severity rail on its left edge. */
+
+.watchlist {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  margin: 0 -16px -14px;
+}
+
+.watch {
+  --tone: var(--tone-warn);
+  display: grid;
+  gap: 4px;
+  padding: 10px 16px 10px 19px;
+  border-top: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--tone);
+}
+
+.watch--critical {
+  --tone: var(--tone-critical);
+  background: color-mix(in srgb, var(--tone-critical) 5%, var(--panel));
+}
+
+.watch__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.watch__robot {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.watch__facts {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.watch__reasons {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.reason--critical {
+  font-weight: 600;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px 20px;
+}
+
+.facts dt {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.facts dd {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.facts__wide {
+  grid-column: 1 / -1;
+}
+
+.facts--inline {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.facts--inline div {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.facts--inline dd {
+  font-weight: 400;
+}
+
+/* Battery bars: one per robot, lowest first, with rules at the two thresholds. */
+
+.bars {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.bar {
+  --fill: var(--ink-muted);
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr) 118px;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.bar--low {
+  --fill: var(--tone-warn);
+}
+
+.bar--critical {
+  --fill: var(--tone-critical);
+}
+
+.bar__label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bar__track {
+  position: relative;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--panel-3);
+}
+
+.bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--fill);
+}
+
+.bar__rule {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 0;
+  border-left: 1px dashed var(--ink);
+  opacity: 0.45;
+}
+
+.bar__value {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.bar__band {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.bars__key {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.plain-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.plain-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Diagnostics */
+
+.picker__list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+  margin: 0 -8px;
+}
+
+.picker__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.picker__item:hover {
+  background: var(--panel-2);
+}
+
+.picker__item[aria-pressed='true'] {
+  background: var(--accent-tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.picker__id {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.diag__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: var(--gap);
+  align-items: start;
+}
+
+.diag__pair .facts {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+
+@media (max-width: 1099px) {
+  .diag__pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.raw {
+  margin: 0;
+  max-height: 440px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Registry form */
+
+.register {
+  display: grid;
+  gap: 12px;
+}
+
+.field__optional {
+  font-weight: 400;
+}
+
+.field__hint {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.field__error {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tone-critical);
+}
+
+.field__input[aria-invalid='true'] {
+  border-color: var(--tone-critical);
+}
+
+.register__derived {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-top: -6px;
+}
+
+.register__caps legend {
+  padding: 0;
+}
+
+.register__caps {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.register__checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.register__actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.outcome {
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  border-left: 3px solid var(--tone-neutral);
+  background: var(--panel-2);
+}
+
+.outcome[hidden] {
+  display: none;
+}
+
+.outcome--ok {
+  border-left-color: var(--tone-ok);
+  background: color-mix(in srgb, var(--tone-ok) 10%, var(--panel));
+}
+
+.outcome--error {
+  border-left-color: var(--tone-critical);
+  background: var(--critical-tint);
+}
+
+.outcome__list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
 @media (forced-colors: active) {
   .robot__body,
   .legend__swatch,
   .badge::before,
   .status::before,
   .battery__fill,
+  .progress__fill,
+  .bar__fill,
   .scene__tag::before,
   .pip,
   .feed::before {
