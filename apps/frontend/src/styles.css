@@ -714,6 +714,165 @@ figure {
   border: 1.5px dashed var(--ink-muted);
 }
 
+/* Floor view toggle and 3D view */
+
+.panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--panel-2);
+}
+
+.segmented__button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.segmented__button:hover {
+  color: var(--ink);
+}
+
+.segmented__button[aria-pressed='true'] {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.scene-frame {
+  position: relative;
+}
+
+.scene,
+.scene-loading {
+  width: 100%;
+  /* Wider than the 2D map: a perspective view of the 40 x 25 m floor is wide and shallow. */
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-s);
+  background: var(--map-floor);
+}
+
+.scene {
+  position: relative;
+  overflow: hidden;
+}
+
+.scene canvas {
+  display: block;
+  touch-action: none;
+}
+
+.scene-loading {
+  display: grid;
+  place-items: center;
+}
+
+.scene__reset {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 30;
+  font-size: 12px;
+  padding: 3px 10px;
+}
+
+/* Labels projected over the canvas each frame: decoration only, clicks go through to the robots. */
+.scene__labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.scene__labels > * {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+}
+
+.scene__labels > .is-selected {
+  z-index: 1;
+}
+
+.scene__tag {
+  --tone: var(--tone-neutral);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.scene__tag::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.scene__tag--active {
+  --tone: var(--tone-active);
+}
+.scene__tag--ok {
+  --tone: var(--tone-ok);
+}
+.scene__tag--warn {
+  --tone: var(--tone-warn);
+}
+.scene__tag--critical {
+  --tone: var(--tone-critical);
+}
+
+.scene__tag.is-selected {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.scene__tag.is-stale {
+  opacity: 0.6;
+  border-style: dashed;
+}
+
+.scene__note {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--ink-muted);
+}
+
+.notice {
+  padding: 8px 12px;
+  border-left: 3px solid var(--tone-warn);
+  border-radius: var(--radius-s);
+  background: var(--warn-tint);
+}
+
 /* Robot detail */
 
 .detail__list {
@@ -835,7 +994,8 @@ figure {
   .legend__swatch,
   .badge::before,
   .status::before,
-  .battery__fill {
+  .battery__fill,
+  .scene__tag::before {
     forced-color-adjust: none;
   }
 }
