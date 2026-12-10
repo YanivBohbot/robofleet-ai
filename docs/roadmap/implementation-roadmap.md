@@ -1,6 +1,8 @@
 # Implementation Roadmap
 
 > **Status:** Phase 0 **done**: delivered and all ADRs accepted on 2026-12-06. Phase 1 not started; its plan is [proposed here](phase-1-plan.md). Each phase starts with its own plan and needs approval before work begins.
+> **Update 2026-12-10: done at the cut scope.** Everything below the 2026-12-09 update is built, measured and merged (PRs #15 and #16). See the [final report](final-report.md).
+>
 > **Update 2026-12-09: scope cut (owner decision).** The owner has 2 to 3 more days for the project, not the 31 to 41 work days the full plan needs. What gets built:
 > 1. The end of Phase 1: the live state API, plus one script that starts the whole demo on the host. Dockerfiles, the stack smoke test in CI, GHCR images and release-please are cut.
 > 2. A thin Phase 3 dashboard: login, fleet table, warehouse map, and polling of `/robots/live` instead of the WebSocket gateway.
