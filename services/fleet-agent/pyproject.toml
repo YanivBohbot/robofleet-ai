@@ -1,0 +1,24 @@
+[project]
+name = "robofleet-fleet-agent"
+version = "0.1.0"
+description = "RoboFleet AI read-only fleet agent on Strands Agents + Amazon Bedrock (ADR-0017)."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "aiokafka==0.15.0",
+  "fastapi==0.168.0",
+  "httpx==0.29.0",
+  "psycopg[binary]==3.3.10",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.4",
+  "robofleet-event-contracts",
+  "strands-agents==1.69.0",
+  "uvicorn==0.56.0",
+]
+
+[project.scripts]
+robofleet-fleet-agent = "robofleet_fleet_agent.main:main"
+robofleet-fleet-agent-db = "robofleet_fleet_agent.db.apply:main"
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14.0"]
+build-backend = "uv_build"

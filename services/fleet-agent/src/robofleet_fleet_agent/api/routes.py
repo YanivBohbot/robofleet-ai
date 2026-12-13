@@ -1,0 +1,202 @@
+"""The FastAPI app: `GET /health` and `POST /assistant/v1/chat` (contract in the README).
+
+Role in the architecture: the HTTP entry point. `create_app()` wires the long-lived objects once
+(in the app lifespan): the backend HTTP client, the shared Bedrock model, the SQL and Kafka data
+sources, the rate limiters, the cache of recently accepted token hashes and the agent slots. Each
+chat request then goes through `api/chat_pipeline.py`. Tests call `create_app()` with fakes (a
+scripted model, an `httpx.MockTransport` backend, in-memory data sources), so no test needs the
+network or AWS.
+
+The route writes ONE log line per chat request: status, outcome, refused, tool names, stop
+reason, token usage, duration, stage, a 12-character caller hash and the error class. Never the
+message, the answer or the token. An unexpected error becomes a generic 500 here (not re-raised,
+so uvicorn never logs its traceback, which could echo request data).
+"""
+
+import asyncio
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from http import HTTPStatus
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from strands.models import Model
+
+from ..config.json_logs import correlation_id_var, get_logger
+from ..config.settings import FleetAgentSettings
+from ..models.bedrock import aws_credentials_available, build_bedrock_model
+from ..tools.api.backend_client import BackendClient, create_http_client
+from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
+from ..tools.streaming.kafka_reader import KafkaTelemetryReader, TelemetrySource
+from .auth import correlation_id as read_correlation_id
+from .chat_pipeline import OVERALL_TIMEOUT_S, ChatPipeline, Outcome
+from .problems import Problem, problem_response
+from .rate_limit import RateLimiter
+from .token_cache import VerifiedTokenCache
+
+CHAT_PATH = "/assistant/v1/chat"
+ModelFactory = Callable[[], Model | None]  # tests return a scripted model, or None
+
+_log = get_logger("api")
+
+
+def _production_model(settings: FleetAgentSettings) -> Model | None:
+    if not aws_credentials_available():
+        _log.warning("no AWS credentials found: chat requests will answer 503")
+        return None
+    return build_bedrock_model(settings)
+
+
+def create_app(
+    settings: FleetAgentSettings,
+    *,
+    model_factory: ModelFactory | None = None,
+    backend_transport: httpx.AsyncBaseTransport | None = None,
+    maintenance: MaintenanceStore | None = None,
+    telemetry: TelemetrySource | None = None,
+    overall_timeout_s: float = OVERALL_TIMEOUT_S,
+    clock: Callable[[], float] = time.monotonic,
+) -> FastAPI:
+    """Build the app. Production passes only `settings`; tests inject the other arguments."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        http = create_http_client(settings.backend_url, backend_transport)
+        model = model_factory() if model_factory is not None else _production_model(settings)
+        database_url = settings.database_url_value()
+        store = maintenance
+        if store is None and database_url is not None:
+            store = PostgresMaintenanceStore(database_url)
+        per_caller = settings.rate_limit_per_minute
+        app.state.pipeline = ChatPipeline(
+            backend=BackendClient(http),
+            model=model,
+            maintenance=store,
+            telemetry=telemetry or KafkaTelemetryReader(settings.kafka_bootstrap_servers),
+            token_limiter=RateLimiter(per_caller, clock=clock),
+            preauth_limiter=RateLimiter(settings.preauth_per_minute, clock=clock),
+            user_limiter=RateLimiter(per_caller, clock=clock),
+            llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
+            runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
+            verified_tokens=VerifiedTokenCache(settings.token_cache_ttl_s, clock=clock),
+            overall_timeout_s=overall_timeout_s,
+        )
+        _log.info(
+            "fleet agent ready",
+            extra={
+                "fields": {
+                    "backend_url": settings.backend_url,
+                    "model": settings.bedrock_model_id,
+                    "region": settings.aws_region,
+                    "llm_configured": model is not None,
+                    "maintenance_history_configured": store is not None,
+                    "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
+                    "rate_limit_per_minute": per_caller,
+                    "preauth_per_minute": settings.preauth_per_minute,
+                    "token_cache_ttl_s": settings.token_cache_ttl_s,
+                    "global_llm_per_minute": settings.global_llm_per_minute,
+                    "max_concurrent_runs": settings.max_concurrent_runs,
+                }
+            },
+        )
+        try:
+            yield
+        finally:
+            await http.aclose()
+
+    app = FastAPI(
+        title="RoboFleet AI fleet agent",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.post(CHAT_PATH)
+    async def chat(request: Request) -> Response:
+        correlation_id = read_correlation_id(request)
+        reset_token = correlation_id_var.set(correlation_id)
+        started = time.perf_counter()
+        outcome = Outcome()
+        pipeline: ChatPipeline = request.app.state.pipeline
+        try:
+            return await pipeline.chat(request, correlation_id, outcome)
+        except Problem as error:
+            outcome.status = error.status
+            outcome.outcome = error.outcome
+            return problem_response(
+                error.status,
+                error.detail,
+                instance=CHAT_PATH,
+                correlation_id=correlation_id,
+                headers=error.headers,
+                errors=error.errors,
+            )
+        except Exception as error:
+            outcome.status = 500
+            outcome.outcome = "error"
+            outcome.error_class = type(error).__name__
+            return problem_response(
+                500, "Internal error.", instance=CHAT_PATH, correlation_id=correlation_id
+            )
+        finally:
+            _log.info(
+                "chat request",
+                extra={
+                    "fields": {
+                        "status": outcome.status,
+                        "outcome": outcome.outcome,
+                        "refused": outcome.refused,
+                        "tools_used": outcome.tools_used,
+                        "stop_reason": outcome.stop_reason,
+                        "input_tokens": outcome.input_tokens,
+                        "output_tokens": outcome.output_tokens,
+                        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                        "stage": outcome.stage,
+                        "slot_wait_ms": outcome.slot_wait_ms,
+                        "caller": outcome.caller,
+                        "error_class": outcome.error_class,
+                    }
+                },
+            )
+            correlation_id_var.reset(reset_token)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_problem(request: Request, error: StarletteHTTPException) -> JSONResponse:
+        detail = error.detail if error.status_code < 500 and isinstance(error.detail, str) else ""
+        return problem_response(
+            error.status_code,
+            detail or HTTPStatus(error.status_code).phrase,
+            instance=request.url.path,
+            correlation_id=None,
+            headers=dict(error.headers or {}),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_problem(request: Request, error: RequestValidationError) -> JSONResponse:
+        return problem_response(
+            422, "The request is invalid.", instance=request.url.path, correlation_id=None
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_problem(request: Request, error: Exception) -> JSONResponse:
+        _log.error(
+            "unexpected error",
+            extra={"fields": {"path": request.url.path, "error_class": type(error).__name__}},
+        )
+        return problem_response(
+            500,
+            "Internal error.",
+            instance=request.url.path,
+            correlation_id=correlation_id_var.get(),
+        )
+
+    return app
