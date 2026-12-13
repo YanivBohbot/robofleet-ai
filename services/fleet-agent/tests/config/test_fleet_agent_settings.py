@@ -1,0 +1,298 @@
+"""Settings: defaults, validation, and the tracing refusal list."""
+
+import pytest
+from pydantic import ValidationError
+
+from robofleet_fleet_agent.config.settings import (
+    NOVA_LITE,
+    NOVA_MICRO,
+    PUBLISHED_DEV_READER_PASSWORD,
+    DbAdminSettings,
+    FleetAgentSettings,
+    describe_errors,
+    enabled_tracing_variables,
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    for name in list(os.environ):
+        if name.startswith("FLEET_AGENT_"):
+            monkeypatch.delenv(name)
+
+
+def test_defaults() -> None:
+    settings = FleetAgentSettings()
+    assert settings.port == 8100
+    assert settings.backend_url == "http://127.0.0.1:3000"
+    assert settings.bedrock_model_id == NOVA_LITE
+    assert settings.aws_region == "us-east-1"
+    assert settings.database_url is None
+    assert settings.preauth_per_minute == 120
+    assert settings.kafka_bootstrap_servers == "127.0.0.1:9092"
+
+
+def test_nova_micro_is_allowed_and_other_models_are_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_BEDROCK_MODEL_ID", NOVA_MICRO)
+    assert FleetAgentSettings().bedrock_model_id == NOVA_MICRO
+    monkeypatch.setenv("FLEET_AGENT_BEDROCK_MODEL_ID", "us.anthropic.claude-opus-4-1-v1:0")
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("FLEET_AGENT_BACKEND_URL", "http://localhost:3000"),
+        ("FLEET_AGENT_BACKEND_URL", "http://10.0.0.5:3000"),
+        ("FLEET_AGENT_BACKEND_URL", "http://user:pw@127.0.0.1:3000"),
+        ("FLEET_AGENT_BACKEND_URL", "http://127.0.0.1:3000/api"),
+        ("FLEET_AGENT_KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+        ("FLEET_AGENT_DATABASE_URL", "postgresql://fleet_agent_reader:pw@localhost:5432/db"),
+        ("FLEET_AGENT_DATABASE_URL", "mysql://fleet_agent_reader:pw@127.0.0.1/db"),
+        # The runtime must never log in as the owner (the compose superuser) or another role.
+        ("FLEET_AGENT_DATABASE_URL", "postgresql://robofleet:pw@127.0.0.1:5432/robofleet"),
+        ("FLEET_AGENT_PREAUTH_PER_MINUTE", "0"),
+        ("FLEET_AGENT_PORT", "0"),
+        ("FLEET_AGENT_AWS_REGION", "mars"),
+    ],
+)
+def test_invalid_values_are_refused(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
+
+
+def test_errors_name_the_variable_never_its_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DATABASE_URL", "mysql://user:hunter2-secret@127.0.0.1/db")
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    lines = describe_errors(caught.value)
+    assert any(line.startswith("FLEET_AGENT_DATABASE_URL:") for line in lines)
+    assert "hunter2-secret" not in " ".join(lines)
+
+
+def test_the_database_url_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "postgresql://fleet_agent_reader:hunter2@127.0.0.1:5432/db"
+    monkeypatch.setenv("FLEET_AGENT_DATABASE_URL", url)
+    settings = FleetAgentSettings()
+    assert "hunter2" not in repr(settings)
+    assert settings.database_url_value() == url
+
+
+def test_the_service_settings_never_hold_the_admin_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DB_ADMIN_URL", "postgresql://robofleet:owner-pw@127.0.0.1/db")
+    monkeypatch.setenv("FLEET_AGENT_DB_READER_PASSWORD", "reader-password-123")
+    settings = FleetAgentSettings()
+    assert "owner-pw" not in repr(settings.model_dump())
+    assert "reader-password-123" not in repr(settings.model_dump())
+
+
+def test_admin_settings_read_the_two_migration_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DB_ADMIN_URL", "postgresql://robofleet:owner-pw@127.0.0.1/db")
+    monkeypatch.setenv("FLEET_AGENT_DB_READER_PASSWORD", "reader-password-123")
+    settings = DbAdminSettings()
+    assert settings.db_admin_url is not None
+    assert settings.db_reader_password is not None
+    assert "owner-pw" not in repr(settings)
+    assert "reader-password-123" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "secret"),
+    [
+        ("FLEET_AGENT_DB_READER_PASSWORD", "short-pw-11", "short-pw-11"),
+        (
+            "FLEET_AGENT_DB_ADMIN_URL",
+            "postgresql://fleet_agent_reader:sekrit@127.0.0.1/db",
+            "sekrit",
+        ),
+        ("FLEET_AGENT_DB_ADMIN_URL", "postgresql://robofleet:sekrit@localhost/db", "sekrit"),
+    ],
+)
+def test_admin_settings_refuse_bad_values_without_echoing_them(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, secret: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError) as caught:
+        DbAdminSettings()
+    lines = describe_errors(caught.value)
+    assert any(line.startswith(f"{name}:") for line in lines)
+    assert secret not in " ".join(lines)
+
+
+@pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({}, []),
+        ({"LANGSMITH_TRACING": "false", "OTEL_TRACES_EXPORTER": "none"}, []),
+        ({"LANGSMITH_TRACING": "true"}, ["LANGSMITH_TRACING"]),
+        ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4318"}, ["OTEL_EXPORTER_OTLP_ENDPOINT"]),
+        ({"LANGFUSE_BASE_URL": "https://cloud.langfuse.com"}, ["LANGFUSE_BASE_URL"]),
+    ],
+)
+def test_tracing_variables_that_would_export(environ: dict[str, str], expected: list[str]) -> None:
+    assert enabled_tracing_variables(environ) == expected
+
+
+# --- LOW-A: the URL is checked as libpq reads it, not as it looks ------------------------------
+
+READER = "postgresql://fleet_agent_reader:reader-sekrit@127.0.0.1:5432/robofleet"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # libpq lets query parameters override the user info: `?user=` would log in as the owner.
+        READER + "?user=robofleet&password=owner-sekrit",
+        READER + "?user=robofleet",
+        READER + "?password=reader-sekrit",
+        # Settings from elsewhere, or a changed session.
+        READER + "?service=prod",
+        READER + "?passfile=/tmp/pgpass",
+        READER + "?options=-c%20default_transaction_read_only%3Doff",
+        READER + "?servicefile=/tmp/pg_service.conf",
+        # A host in the query overrides the one the localhost check looked at.
+        READER + "?host=localhost",
+        READER + "?hostaddr=127.0.0.1",
+        # No user at all: libpq would fall back to PGUSER or the OS user.
+        "postgresql://127.0.0.1:5432/robofleet",
+        # Not a URL libpq accepts.
+        READER + "?bogus=1",
+        # F4: urlsplit calls what follows `#` a fragment, so its query-key check sees nothing.
+        READER + "#?user=robofleet",
+        READER + "#?user=robofleet&password=owner-sekrit",
+        "postgresql://fleet_agent_reader:reader#sekrit@127.0.0.1:5432/robofleet",
+        # F4: the localhost check is case-insensitive and reads libpq's host.
+        "postgresql://fleet_agent_reader:reader-sekrit@LocalHost:5432/robofleet",
+        "postgresql://fleet_agent_reader:reader-sekrit@127.0.0.1,LOCALHOST:5432/robofleet",
+        # F4: no host for libpq (it would use its default socket).
+        "postgresql://fleet_agent_reader:reader-sekrit@/robofleet",
+        "postgresql://fleet_agent_reader:reader-sekrit@:5432/robofleet",
+    ],
+)
+def test_the_runtime_url_is_checked_as_libpq_reads_it(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DATABASE_URL", url)
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    lines = " ".join(describe_errors(caught.value))
+    assert lines.startswith("FLEET_AGENT_DATABASE_URL:")
+    assert "sekrit" not in lines
+
+
+def test_the_reader_url_with_harmless_parameters_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DATABASE_URL", READER + "?sslmode=prefer&application_name=a")
+    assert FleetAgentSettings().database_url is not None
+
+
+def test_a_hash_in_the_password_is_accepted_percent_encoded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "postgresql://fleet_agent_reader:reader%23sekrit@127.0.0.1:5432/robofleet"
+    monkeypatch.setenv("FLEET_AGENT_DATABASE_URL", url)
+    assert FleetAgentSettings().database_url is not None
+
+
+def test_a_hash_is_refused_with_a_fixed_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DATABASE_URL", READER + "#?user=robofleet")
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    lines = " ".join(describe_errors(caught.value))
+    assert "must not contain '#'" in lines
+    assert "robofleet" not in lines.replace("FLEET_AGENT_DATABASE_URL", "")
+
+
+def test_a_malformed_url_never_echoes_libpq_s_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    # libpq's own parse error for this one quotes the whole URI, password included.
+    monkeypatch.setenv(
+        "FLEET_AGENT_DATABASE_URL", "postgresql://fleet_agent_reader:sekrit@[::1/robofleet"
+    )
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    lines = " ".join(describe_errors(caught.value))
+    assert "sekrit" not in lines
+    assert "valid PostgreSQL connection URL" in lines
+    # libpq's message is not chained either (main.py and db/apply.py print describe_errors only).
+    error = caught.value.errors()[0]["ctx"]["error"]
+    assert error.__cause__ is None
+    assert error.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # The reverse check (the owner must not be the reader) sees the effective user too.
+        "postgresql://robofleet:owner-sekrit@127.0.0.1/robofleet?user=fleet_agent_reader",
+        "postgresql://robofleet:owner-sekrit@127.0.0.1/robofleet?service=prod",
+        "postgresql://robofleet:owner-sekrit@127.0.0.1/robofleet?options=-c%20role%3Dx",
+        "postgresql://127.0.0.1/robofleet",
+        "postgresql://robofleet:owner-sekrit@127.0.0.1/robofleet#?user=fleet_agent_reader",
+        "postgresql://robofleet:owner-sekrit@LOCALHOST/robofleet",
+    ],
+)
+def test_the_admin_url_is_checked_as_libpq_reads_it(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DB_ADMIN_URL", url)
+    with pytest.raises(ValidationError) as caught:
+        DbAdminSettings()
+    lines = " ".join(describe_errors(caught.value))
+    assert lines.startswith("FLEET_AGENT_DB_ADMIN_URL:")
+    assert "sekrit" not in lines
+
+
+# --- the published dev-only reader password --------------------------------------------------
+
+
+def test_the_published_dev_password_is_refused_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DB_READER_PASSWORD", PUBLISHED_DEV_READER_PASSWORD)
+    with pytest.raises(ValidationError) as caught:
+        DbAdminSettings()
+    lines = describe_errors(caught.value)
+    assert lines == [
+        "FLEET_AGENT_DB_READER_PASSWORD: Value error, is the published dev-only example; choose "
+        "another, or set FLEET_AGENT_ALLOW_DEV_SECRETS=true on a dev machine"
+    ]
+
+
+@pytest.mark.parametrize("flag", ["false", "0", "no"])
+def test_only_an_explicit_true_flag_allows_it(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
+    monkeypatch.setenv("FLEET_AGENT_ALLOW_DEV_SECRETS", flag)
+    monkeypatch.setenv("FLEET_AGENT_DB_READER_PASSWORD", PUBLISHED_DEV_READER_PASSWORD)
+    with pytest.raises(ValidationError):
+        DbAdminSettings()
+
+
+def test_the_flag_allows_the_dev_password_on_a_dev_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_ALLOW_DEV_SECRETS", "true")
+    monkeypatch.setenv("FLEET_AGENT_DB_READER_PASSWORD", PUBLISHED_DEV_READER_PASSWORD)
+    settings = DbAdminSettings()
+    assert settings.db_reader_password is not None
+
+
+def test_the_env_example_still_uses_the_published_dev_password() -> None:
+    # If .env.example changes its example value, the constant must follow, or the guard is moot.
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parents[4] / ".env.example"
+    expected_line = f"FLEET_AGENT_DB_READER_PASSWORD={PUBLISHED_DEV_READER_PASSWORD}"
+    assert expected_line in example.read_text(encoding="utf-8").splitlines()
+
+
+def test_the_token_cache_ttl_defaults_to_60_s_and_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert FleetAgentSettings().token_cache_ttl_s == 60
+    monkeypatch.setenv("FLEET_AGENT_TOKEN_CACHE_TTL_S", "0")
+    assert FleetAgentSettings().token_cache_ttl_s == 0
+    monkeypatch.setenv("FLEET_AGENT_TOKEN_CACHE_TTL_S", "301")
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
