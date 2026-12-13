@@ -1,6 +1,6 @@
 # ADR-0016: LLM provider for the fleet assistant: OpenAI
 
-- **Status:** Accepted (owner decision, 2026-12-09)
+- **Status:** Accepted (owner decision, 2026-12-09). **Superseded by [ADR-0017](0017-strands-agents-on-bedrock.md) for new work** (2026-12-13): `services/ai-assistant` keeps this decision until it is retired.
 - **Date:** 2026-12-09
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:** Phase 7, compact scope (`services/ai-assistant`)

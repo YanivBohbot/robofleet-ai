@@ -8,6 +8,8 @@
 > 2. A thin Phase 3 dashboard: login, fleet table, warehouse map, and polling of `/robots/live` instead of the WebSocket gateway.
 > 3. A compact Phase 7 assistant: one read-only fleet agent with no RAG, no multi-agent supervisor and no MCP; it refuses motion commands.
 >
+> **Update 2026-12-13: Strands fleet agent (owner decision, [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)).** Step A1 is **Implemented** (unit-tested and live-checked on Bedrock; integration tests, smoke and eval not yet run) in [`services/fleet-agent`](../../services/fleet-agent/README.md): Strands Agents on Amazon Bedrock (Nova Lite). It uses the same HTTP contract as the LangChain assistant, plus a SQL tool (its own `fleet_agent` schema, fictional demo rows) and a Kafka telemetry-trend tool, all read-only. The LangChain assistant stays the dashboard's default until the owner switches. The LangGraph supervisor plan of Phase 7 is replaced by ADR-0017 and stays unbuilt.
+>
 > Phases 2, 4, 5, 6 and 8, and everything cut above, **stay Proposed**: designed (docs, ADRs, contracts) but not implemented. Known limitation: after a simulator restart, the live state freezes until the new sequence passes the stored one (P2-09). The demo resets the `live:v1` keys before it starts.
 >
 > **Change from the original brief (§22), decision A1 (see [system-design §9](../architecture/system-design.md#9-requirements-issues-and-resolutions-phase-0-analysis)):** Kafka arrives in Phase 1, so there is no throwaway HTTP ingestion. The **MVP is reached at the end of Phase 3.**
