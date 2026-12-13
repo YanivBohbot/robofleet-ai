@@ -21,8 +21,12 @@ export const SEVERITY_LABELS: Record<Severity, string> = {
   warning: 'Warning',
 };
 
+/** What a reason is about, so a view can pick an icon without reading the text. */
+export type ReasonKind = 'status' | 'connectivity' | 'data' | 'battery' | 'temperature';
+
 export interface HealthReason {
   severity: Severity;
+  kind: ReasonKind;
   /** Plain words, shown as is. */
   text: string;
 }
@@ -61,13 +65,13 @@ export function healthReasons(robot: RobotLiveState, newestMs: number | null): H
 
   switch (robot.operational_status) {
     case 'ERROR':
-      reasons.push({ severity: 'critical', text: 'Status is Error.' });
+      reasons.push({ severity: 'critical', kind: 'status', text: 'Status is Error.' });
       break;
     case 'EMERGENCY_STOPPED':
-      reasons.push({ severity: 'critical', text: 'Status is E-stopped.' });
+      reasons.push({ severity: 'critical', kind: 'status', text: 'Status is E-stopped.' });
       break;
     case 'MAINTENANCE':
-      reasons.push({ severity: 'warning', text: 'Status is Maintenance.' });
+      reasons.push({ severity: 'warning', kind: 'status', text: 'Status is Maintenance.' });
       break;
     default:
       break;
@@ -75,13 +79,17 @@ export function healthReasons(robot: RobotLiveState, newestMs: number | null): H
 
   switch (robot.connectivity) {
     case 'OFFLINE':
-      reasons.push({ severity: 'critical', text: 'Offline.' });
+      reasons.push({ severity: 'critical', kind: 'connectivity', text: 'Offline.' });
       break;
     case 'STALE':
-      reasons.push({ severity: 'warning', text: 'Connectivity is stale.' });
+      reasons.push({ severity: 'warning', kind: 'connectivity', text: 'Connectivity is stale.' });
       break;
     case 'UNKNOWN':
-      reasons.push({ severity: 'warning', text: 'No live data: the robot never reported.' });
+      reasons.push({
+        severity: 'warning',
+        kind: 'connectivity',
+        text: 'No live data: the robot never reported.',
+      });
       break;
     case 'ONLINE':
       break;
@@ -91,6 +99,7 @@ export function healthReasons(robot: RobotLiveState, newestMs: number | null): H
   if (isPossiblyStale(lag)) {
     reasons.push({
       severity: 'warning',
+      kind: 'data',
       text: `Possibly stale: ${formatLag(lag)} the newest robot.`,
     });
   }
@@ -103,16 +112,19 @@ export function healthReasons(robot: RobotLiveState, newestMs: number | null): H
         charging
           ? {
               severity: 'warning',
+              kind: 'battery',
               text: `Battery critical at ${percent(battery)} (under ${threshold(BATTERY_CRITICAL_PERCENT)}), charging.`,
             }
           : {
               severity: 'critical',
+              kind: 'battery',
               text: `Battery critical at ${percent(battery)} (under ${threshold(BATTERY_CRITICAL_PERCENT)}), not charging.`,
             },
       );
     } else if (battery < BATTERY_LOW_PERCENT && !charging) {
       reasons.push({
         severity: 'warning',
+        kind: 'battery',
         text: `Battery low at ${percent(battery)} (under ${threshold(BATTERY_LOW_PERCENT)}), not charging.`,
       });
     }
@@ -123,11 +135,13 @@ export function healthReasons(robot: RobotLiveState, newestMs: number | null): H
     if (temperature >= TEMPERATURE_CRITICAL_C) {
       reasons.push({
         severity: 'critical',
+        kind: 'temperature',
         text: `Temperature ${temperature.toFixed(1)} °C (${String(TEMPERATURE_CRITICAL_C)} °C or more).`,
       });
     } else if (temperature >= TEMPERATURE_WARN_C) {
       reasons.push({
         severity: 'warning',
+        kind: 'temperature',
         text: `Temperature ${temperature.toFixed(1)} °C (${String(TEMPERATURE_WARN_C)} °C or more).`,
       });
     }

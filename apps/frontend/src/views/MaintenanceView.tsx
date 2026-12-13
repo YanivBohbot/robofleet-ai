@@ -36,7 +36,7 @@ export function MaintenanceView({ items, newestMs, hasData, isError }: FleetView
   return (
     <main className="page page--split">
       <div className="page__main">
-        <section className="panel" aria-labelledby="watch-title">
+        <section className="panel panel--butter" aria-labelledby="watch-title">
           <div className="panel__head">
             <h2 id="watch-title" className="panel__title">
               Health watchlist{' '}
@@ -126,7 +126,7 @@ export function MaintenanceView({ items, newestMs, hasData, isError }: FleetView
         </section>
       </div>
       <aside className="page__side" aria-label="Battery and charging">
-        <section className="panel" aria-labelledby="battery-title">
+        <section className="panel panel--sky" aria-labelledby="battery-title">
           <div className="panel__head">
             <h2 id="battery-title" className="panel__title">
               Battery, lowest first
@@ -166,7 +166,7 @@ export function MaintenanceView({ items, newestMs, hasData, isError }: FleetView
             Ticks at {BATTERY_CRITICAL_PERCENT} % and {BATTERY_LOW_PERCENT} %.
           </p>
         </section>
-        <section className="panel" aria-labelledby="charging-title">
+        <section className="panel panel--mint" aria-labelledby="charging-title">
           <h2 id="charging-title" className="panel__title">
             Charging <span className="panel__count">{charging.length}</span>
           </h2>

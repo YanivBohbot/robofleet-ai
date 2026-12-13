@@ -396,7 +396,7 @@ export function RegisterForm() {
         : 'outcome--error';
 
   return (
-    <section className="panel" aria-labelledby={`${baseId}-title`}>
+    <section className="panel panel--mint" aria-labelledby={`${baseId}-title`}>
       <h2 id={`${baseId}-title`} className="panel__title">
         Register a robot
       </h2>

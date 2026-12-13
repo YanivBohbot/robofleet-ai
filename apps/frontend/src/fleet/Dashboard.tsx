@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { ApiError, NetworkError } from '../api/http';
 import { ContractError } from '../api/types';
@@ -55,6 +55,15 @@ function BrandMark() {
   );
 }
 
+/** Two letters from the email's local part: "maintenance.lead" gives "ML", "admin" gives "AD". */
+export function initials(email: string): string {
+  const local = email.split('@')[0] ?? '';
+  const words = local.split(/[._-]+/).filter((word) => word.length > 0);
+  const letters =
+    words.length >= 2 ? `${words[0]?.[0] ?? ''}${words[1]?.[0] ?? ''}` : local.slice(0, 2);
+  return letters.toUpperCase() || '?';
+}
+
 function formatAge(ms: number): string {
   const seconds = Math.max(0, ms) / 1000;
   return seconds < 60 ? `${seconds.toFixed(0)} s ago` : `${(seconds / 60).toFixed(0)} min ago`;
@@ -102,6 +111,20 @@ export function Dashboard() {
   const view: ViewId = views.some((entry) => entry.id === selectedView) ? selectedView : 'overview';
   // Shared by every view: a robot picked in the overview is the one shown in diagnostics.
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // After a "Details" jump the button that was pressed is hidden with the overview: move the
+  // focus to the tab of the view that opened, so keyboard users are not dropped on <body>.
+  const focusTabAfterSwitch = useRef(false);
+  useEffect(() => {
+    if (focusTabAfterSwitch.current) {
+      focusTabAfterSwitch.current = false;
+      document.getElementById(tabId(selectedView))?.focus();
+    }
+  }, [selectedView]);
+  const hasView = (id: ViewId) => views.some((entry) => entry.id === id);
+  const openView = (id: ViewId) => {
+    focusTabAfterSwitch.current = true;
+    setView(id);
+  };
 
   const items = useMemo(() => live.data?.items ?? [], [live.data]);
   const newestMs = newestSeenAtMs(items);
@@ -131,18 +154,39 @@ export function Dashboard() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="topbar__row">
-          <div className="brand">
-            <BrandMark />
+        <div className="brand">
+          <BrandMark />
+          <span className="brand__text">
             <span className="brand__name">RoboFleet AI</span>
             <span className="brand__site" title="Site">
               warehouse-1
             </span>
-            <span className="tag tag--sim">Simulated fleet</span>
-          </div>
+          </span>
+          <span className="tag tag--sim">Simulated fleet</span>
+        </div>
+        <div className="topbar__nav">
+          {tabbed ? (
+            <ViewTabs
+              views={views}
+              active={view}
+              onChange={setView}
+              mountedPanels={mountedPanels}
+            />
+          ) : (
+            readOnly && (
+              <span
+                className="tag tag--readonly"
+                title="This role can view the fleet but not change anything."
+              >
+                Read-only access
+              </span>
+            )
+          )}
+        </div>
+        <div className="topbar__end">
           <dl className="topbar__freshness" aria-label="Data freshness">
             <div>
-              <dt>Snapshot received</dt>
+              <dt>Snapshot</dt>
               <dd>
                 <span className={`feed feed--${feed.tone}`}>{feed.label}</span>{' '}
                 <span className="num">{hasData ? formatAge(ageMs) : '—'}</span>
@@ -154,43 +198,25 @@ export function Dashboard() {
                 {newestMs === null ? '—' : formatSimTime(new Date(newestMs).toISOString())}
               </dd>
             </div>
-            <div>
-              <dt>Polling</dt>
-              <dd>every 1 s, paused in background tabs</dd>
-            </div>
           </dl>
-          <div className="topbar__user">
-            {session !== null && (
-              <span className="topbar__role" title={session.email}>
-                {roleLabel(session.role)}
+          {session !== null && (
+            <span className="user" title={session.email}>
+              <span className="user__avatar" aria-hidden="true">
+                {initials(session.email)}
               </span>
-            )}
-            {readOnly && (
-              <span className="tag" title="This role can view the fleet but not change anything.">
-                Read-only access
-              </span>
-            )}
-            <button
-              className="button button--quiet"
-              type="button"
-              onClick={() => {
-                logout();
-              }}
-            >
-              Log out
-            </button>
-          </div>
+              <span className="user__role">{roleLabel(session.role)}</span>
+            </span>
+          )}
+          <button
+            className="button button--quiet"
+            type="button"
+            onClick={() => {
+              logout();
+            }}
+          >
+            Log out
+          </button>
         </div>
-        {tabbed && (
-          <div className="topbar__nav">
-            <ViewTabs
-              views={views}
-              active={view}
-              onChange={setView}
-              mountedPanels={mountedPanels}
-            />
-          </div>
-        )}
       </header>
 
       {live.isError && (
@@ -208,7 +234,26 @@ export function Dashboard() {
         hidden={view !== 'overview'}
         className="view view--overview"
       >
-        <OverviewView {...fleet} active={view === 'overview'} />
+        <OverviewView
+          {...fleet}
+          active={view === 'overview'}
+          receivedAtMs={live.dataUpdatedAt}
+          onOpenMaintenance={
+            hasView('maintenance')
+              ? () => {
+                  openView('maintenance');
+                }
+              : undefined
+          }
+          onOpenDiagnostics={
+            hasView('diagnostics')
+              ? (robotId: string) => {
+                  setSelectedId(robotId);
+                  openView('diagnostics');
+                }
+              : undefined
+          }
+        />
       </ViewPanel>
       {view !== 'overview' && (
         <ViewPanel view={view} tabbed className="view view--page">
@@ -221,7 +266,8 @@ export function Dashboard() {
 
       <footer className="footer">
         Simulation only. This console shows simulated robots and is not a certified safety system.
-        The assistant is read-only and cannot command robots.
+        The assistant is read-only and cannot command robots. The live state is polled every second,
+        and polling pauses in background tabs.
       </footer>
     </div>
   );

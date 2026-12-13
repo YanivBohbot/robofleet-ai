@@ -219,7 +219,7 @@ export function DiagnosticsView({
 
   return (
     <main className="page page--diag">
-      <section className="panel picker" aria-labelledby="picker-title">
+      <section className="panel panel--sky picker" aria-labelledby="picker-title">
         <h2 id="picker-title" className="panel__title">
           Robots <span className="panel__count">{hasData ? items.length : ''}</span>
         </h2>
