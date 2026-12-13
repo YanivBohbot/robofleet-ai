@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "RoboFleet AI read-only fleet assistant: one LangChain agent, three GET-only tools (Phase 7, compact scope)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "fastapi==0.165.2",
+  "fastapi==0.168.0",
   "httpx==0.29.0",
   "langchain==1.5.2",
   "langchain-openai==1.8.8",
