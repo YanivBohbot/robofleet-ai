@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10 (in review). Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They are display only, except the admin registration form. The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; a live check of the panel against the fleet agent is not recorded yet. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They are display only, except the admin registration form. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -41,28 +41,41 @@ The proxy exists only in `vite dev`. A production deployment needs a reverse pro
 
 ### Layout
 
-At 1100 px wide and 700 px tall or more, the dashboard is one screen and the page does not scroll:
+The overview scrolls. At 1100 px wide or more it has a full-width summary row, then a main column and a side column of the same widths:
 
 ```
-+-- top bar: brand, site, "Simulated fleet", feed state + snapshot age, sim clock, role, Log out --+
-+-- view tabs (only for roles with more than one view, see Views by role) ----------------------+
-+-- KPI strip: Online | Moving | Charging | In error | Average battery | Lowest battery | Stale ----+
-+-- Floor map (2D / 3D), legend on the right -----------+  +-- Robot detail ---------------------+
-|  takes the height that is left                         |  +-- Assistant (fills the column) ----+
-+-- Fleet table (5 rows) -------------------------------+  |  conversation scrolls inside       |
-+-------------------------------------------------------+  +------------------------------------+
++-- top bar: brand + site + "Simulated fleet" | centred view pills | freshness, sim clock, avatar + role, Log out --+
++-- Hero card (deep blue): title, Online / Average battery / Moving, AMR drawing --+  +-- 2 x 2 tiles -----------+
++-- Floor map (2D / 3D), legend on the right --------------------------------------+  +-- Important alerts ------+
++-- Fleet table, filter pills All / Moving / Charging / Attention ----------------+  +-- Average battery chart -+
++-- Robot detail ------------------------------------------------------------------+  +-- Assistant ------------+
   Simulation-only footer
 ```
 
-- The floor view gets whatever height remains after the KPI strip and the fleet table. The 2D SVG and the 3D canvas share that one box, and the canvas resizes with it.
-- Measured with Playwright on 2026-12-10: the last table row ends at 856 px in a 900 px window (1440 x 900), and at 1036 px in a 1080 px window (1920 x 1080). The document never scrolls.
+- The floor view has a fixed height, `clamp(340px, 100vh - 500px, 560px)`. The 2D SVG and the 3D canvas share that box, and the canvas resizes with it. At 1440 x 900 the summary row and the floor view fit on the first screen; at 1440 x 1000 the whole floor view does too (the 3D e2e test clicks robots there).
+- Because the page scrolls now, the mouse wheel over the 3D canvas zooms the camera instead of scrolling the page. Scroll beside the canvas, or use the 2D map.
 - From 820 px of panel width (a CSS container query), the legend moves beside the view.
-- Below these sizes, the page goes back to one scrolling column, and the floor view has a fixed height of `clamp(260px, 56vw, 460px)`.
+- Under 1280 px the view pills move to their own row. Under 1100 px the page is one column and the tiles go 4 across. Under 760 px the hero drops its drawing and stacks its numbers.
 - The 3D camera frames the floor when the view mounts and on "Reset view". If the window is resized afterwards, it keeps your view, as before.
-- Styling is plain CSS with light and dark token pairs (`light-dark()`).
-  - Radii follow the hierarchy: 12 px for cards, 8 px for inner surfaces, 6 px for controls.
-  - Light mode has one faint shadow. Dark mode relies on borders.
-- **One ambient motion.** The dot of a "Moving" status chip pulses. With `prefers-reduced-motion` the pulse is off, and so are the typing dots.
+
+### Design
+
+The redesign of 2026-12-13 follows a reference the owner liked: colourful but calm. The app stays a dense operations console.
+
+- **Page and frame.** A soft blue to lavender to warm-grey gradient. The console sits in one frosted frame (`backdrop-filter`, a translucent fill where it is not supported).
+- **Cards.** White cards with one soft shadow. Radii follow the hierarchy: 28 px frame, 22 px cards, 14 px inner surfaces, round pills.
+- **One strong element.** The hero card is the only deep blue surface: a navy to bright-blue gradient, a faint star field, and an original inline SVG drawing of a warehouse AMR carrying a tote (`src/ui/AmrIllustration.tsx`, `aria-hidden`, no image file). White text sits on the two darker stops (9.5:1 or more).
+- **Four pastel tints** give cards and tiles their identity: lavender, mint, butter and sky. Each has a deeper shade for icon squares and an ink colour. Every text pair was checked with a WCAG contrast script, in light and dark: 4.8:1 or more.
+  - Alerts card: butter.
+  - Assistant: lavender header.
+  - Maintenance: the watchlist is butter, the battery bars sky, and the charging list mint.
+  - Diagnostics: the robot picker is sky.
+  - Registry: the form is mint.
+  - Plain-text notes: lavender.
+- **Status colours** stay reserved for status, always next to a word. In the table the status is coloured text with a dot.
+- **Icons** are inline SVG line icons drawn for the app (`src/ui/icons.tsx`), all decorative and next to a label. There is no icon library, no chart library and no web font: the system stack (Segoe UI Variable on Windows) is used.
+- **Dark theme.** A deep-navy variant of the same tokens (`light-dark()`), with the tints darkened and their inks lightened.
+- **Motion.** The only ambient motion is the pulsing dot of a "Moving" status. Nothing in the chart animates. With `prefers-reduced-motion` the pulse is off, and so are the typing dots.
 
 ### Panels
 
@@ -70,23 +83,30 @@ At 1100 px wide and 700 px tall or more, the dashboard is one screen and the pag
 - **Header.**
   - The role, and the feed state: *Live* (snapshot under 3 s old), *Delayed*, or *Not updating* (the last poll failed). The state is a word, with a coloured dot next to it.
   - How long ago the last snapshot arrived (your clock against your clock), and the simulated clock of the newest robot.
-- **KPI strip.** It is computed from the polled snapshot only, by the pure function `computeFleetKpis` in `src/fleet/kpis.ts`. There is no extra request.
-  - Online, Moving (`MOVING` or `EXECUTING_MISSION`), Charging, and In error or E-stopped (`ERROR` or `EMERGENCY_STOPPED`). The groups are the legend's.
-  - Each count shows "n of N" and one pip per robot (up to 12 robots).
-  - Average battery covers the robots that report a value, and says how many do.
-  - Lowest battery names the robot. Ties go to the smallest id. A click selects it.
-  - Possibly stale counts robots more than 5 s behind the newest one. Robots that never reported are counted apart, as "no data".
-  - A non-zero error or stale count, and a lowest battery under 20 %, get a tinted cell with a top rule.
-  - The strip re-renders every second, so it has no live region. Screen readers read it on demand.
+- **Fleet summary** (region "Fleet summary"). It is computed from the polled snapshot only, by the pure function `computeFleetKpis` in `src/fleet/kpis.ts`. There is no extra request.
+  - **Hero card**: Online, Average battery and Moving (`MOVING` or `EXECUTING_MISSION`), each as "n of N". Average battery covers the robots that report a value, and says how many do.
+  - **Tiles**: Charging (mint), In error or E-stopped (lavender; `ERROR` or `EMERGENCY_STOPPED`), Possibly stale (butter; more than 5 s behind the newest robot, robots that never reported are counted apart as "no data"), and Lowest battery (sky; it names the robot, ties go to the smallest id, and a click selects it).
+  - A non-zero error or stale count, and a lowest battery under 20 %, get a ring in the status tone.
+  - **Deltas are real or absent.** A badge such as "+1 since login" appears only when the value differs from the first snapshot of the session (`sessionDelta` in `src/fleet/history.ts`, rounded to whole robots or battery points). A constant fleet shows no badge.
+  - The summary re-renders every second, so it has no live region. Screen readers read it on demand.
+- **Important alerts** (butter card). The top 4 robots of the maintenance watchlist (`computeWatchlist`), worst first. Each row shows the robot id, its worst reason in words, how many more reasons it has, and a severity dot (red cross for critical, yellow exclamation mark for a warning, with the word for screen readers). With nothing to report it says "All robots operating normally". "Details" opens the Maintenance view and moves the focus to its tab. It is shown only to roles that have that view. These are display thresholds checked in the browser, not safety limits, and the card says so.
+- **Average battery chart.** The fleet average battery since you logged in, one point per successful poll. It is plain SVG with a smooth teal area line. The curve is monotone cubic (`monotonePath` in `src/fleet/chartGeometry.ts`), so it never overshoots the data.
+  - **Memory.** The samples live in a bounded in-memory ring buffer: 10 minutes and at most 720 samples (`appendSample`). It is lost on logout or reload.
+  - **Range.** Pills for 1, 5 and 10 minutes (1 min by default). The y axis fits the data, padded to at least 4 points, inside 0 to 100 %.
+  - **Gaps.** A gap of more than 5 s (a background tab, failed polls) is drawn as a gap.
+  - **Reading values.** Hovering shows the value and its age. The current value and the range's low and high are plain text above the plot, so the plot itself is `aria-hidden`.
+  - **Before data.** It needs two polls before drawing.
 - **Floor map.** An SVG of the 40 x 25 m floor from [warehouse-1.yaml](../../robotics/python-simulator/scenarios/warehouse-1.yaml). The constants are copied in `src/fleet/mapGeometry.ts`.
   - Map frame REP-103: x east, y north. The y axis is flipped for SVG, and a heading arrow is drawn from `yaw_rad`.
   - Robots are coloured by operational status. A text legend is always shown, plus a dashed outline when a robot is possibly stale.
   - A robot can be selected by click or with Enter or Space.
 - **3D floor view.** A "2D map / 3D view" button group (`aria-pressed`) sits next to the panel title. 3D is the default when the browser has WebGL; without it the dashboard opens on the 2D map. See [3D floor view](#3d-floor-view).
-- **Fleet table.** Connectivity, status as a tinted chip, battery as a bar, temperature, mission progress, and last seen on the sim clock. The selected row has an accent rule.
+- **Fleet table.** Connectivity, status as coloured text with a dot, and battery as a ring gauge next to the number: green from 50 %, amber under 50 %, red under 20 %. Then temperature, mission progress, and last seen on the sim clock. The selected row has an accent rule.
+  - **Filter pills.** All, Moving, Charging and Attention, each with its count (`filterFleet` in `src/fleet/fleetFilter.ts`). They filter on the client only. Attention is exactly the maintenance watchlist.
+  - **Details.** Each row has a "Details" button (named "Details of rbt-…"). For a role with Diagnostics it selects the robot, opens Diagnostics and focuses its tab. Otherwise it selects the robot, and the robot detail card below the table shows it.
 - **Robot detail.** The selected robot's full live state, read from the same snapshot. Units are labelled (m, rad, °C, %).
 - **Assistant.** `POST /assistant/v1/chat` with the same bearer token. The request and the response are unchanged.
-  - **Conversation.** User messages appear as accent bubbles on the right, answers as bubbles on the left with a small robot mark.
+  - **Conversation.** User messages appear as blue gradient bubbles on the right, answers as white bubbles on the left with a small robot mark, under a lavender header. Refusals keep their own red style.
     - The history lives in component state for the session only. It is never persisted.
     - The last 10 turns are sent as history.
     - "New conversation" clears it.
@@ -110,7 +130,7 @@ At 1100 px wide and 700 px tall or more, the dashboard is one screen and the pag
 
 ## Views by role
 
-The top bar has a second row of tabs. Each role sees only its own tabs and lands on its home tab after login. A tab a role may not use is not rendered at all. The mapping is in `src/app/views.ts`:
+The top bar has the view tabs, as centred pills. Each role sees only its own tabs and lands on its home tab after login. A tab a role may not use is not rendered at all. The mapping is in `src/app/views.ts`:
 
 | Role | Tabs | Home tab |
 |---|---|---|
@@ -129,7 +149,7 @@ The views only use APIs that already exist, and **they only display data**. Comm
   - The tab is React state only. It is not mirrored in the URL: the token is in memory, so a reload logs out anyway.
   - The live snapshot is polled once, by the shell, and shared by every view. The selected robot is shared too, so a robot picked in the overview is the one Diagnostics opens on.
   - The Overview stays mounted (hidden) while another tab is shown, so the assistant conversation and the 2D/3D choice survive a tab switch. Its floor view is unmounted while hidden, so a hidden 3D canvas does not keep drawing.
-- **Overview** (all roles). The dashboard described below, unchanged. With the tab row, the one-screen layout still fits at 1440 x 900: the last table row ends at 856 px, measured with Playwright on 2026-12-10.
+- **Overview** (all roles). The dashboard described above. The tabs are centred pills in the top bar. The observer has no tab row and sees a "Read-only access" tag there instead.
 - **Operations** (fleet operator). Robots on a mission first, then moving, then the rest, each group under its own heading (`operationsOrder` in `src/fleet/operations.ts`). It shows the mission id, mission progress, connectivity, the last-seen time and the lag, next to a compact 2D map. A plain note says commands are not available yet.
 
   ![Operations view](../../docs/assets/view-operations.png)
@@ -146,7 +166,7 @@ The views only use APIs that already exist, and **they only display data**. Comm
 
   - A charging robot counts one level lower: charging is the fix for a low battery.
   - Robots are sorted critical first, then by number of reasons, then by id.
-  - The overview's table and KPI strip keep their own low-battery hint, 20 %. That is a known difference.
+  - The overview's table and fleet summary keep their own low-battery hint, 20 %. That is a known difference.
 
   ![Maintenance view](../../docs/assets/view-maintenance.png)
 
@@ -209,12 +229,12 @@ The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor w
 
 ### Lazy loading
 
-`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-10, after the role views. Before them, the entry chunk was 290.53 kB (89.64 kB gzip), and 283.77 kB (87.79 kB gzip) before the visual refresh:
+`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-13, after the colourful redesign. Before it, the entry chunk was 328.40 kB (98.32 kB gzip) and the CSS 27.21 kB (6.07 kB gzip):
 
 | Chunk | Size | gzip |
 |---|---|---|
-| `index-*.js` (initial) | 328.40 kB | 98.32 kB |
-| `index-*.css` | 27.21 kB | 6.07 kB |
+| `index-*.js` (initial) | 346.79 kB | 104.22 kB |
+| `index-*.css` | 37.93 kB | 8.26 kB |
 | `Warehouse3D-*.js` (on first 3D use) | 947.39 kB | 251.81 kB |
 
 Vite warns that the 3D chunk is over 500 kB. The warning is left on, because that chunk is separate: it is fetched only when the 3D view is shown, and never without WebGL.
@@ -279,7 +299,18 @@ The unit and component tests cover:
 - login error handling;
 - 401 → back to login;
 - the 503 banner;
-- the KPI strip: `computeFleetKpis` on the fixture, with ties, no battery data and an empty snapshot (`kpis.test.ts`); the strip in the dashboard (counts, the lowest-battery click that selects the robot, no live region); and the feed state;
+- the fleet summary: `computeFleetKpis` on the fixture, with ties, no battery data and an empty snapshot (`kpis.test.ts`); the summary in the dashboard (counts, the lowest-battery click that selects the robot, no live region); and the feed state;
+- the session history (`history.test.ts`): the baseline kept apart, a sample that is not newer ignored (StrictMode), eviction by age and by count, no mutation, the range, and the deltas (none without a change, a baseline or a value);
+- the chart geometry (`chartGeometry.test.ts`): gaps split the line, the y domain (padding, steps, 0 to 100 %), the time-to-pixel mapping, the monotone curve through every point without overshoot, the area and the nearest sample;
+- the table filters (`fleetFilter.test.ts`) on the fixture, with their counts;
+- the overview cards (`OverviewCards.test.tsx`):
+  - the decorative illustration;
+  - no delta for a constant fleet, and "+1 since login" once a robot really starts moving;
+  - the alerts in order with their ids as text, the all-clear state, and Details for a role that has Maintenance (with the focus on its tab), none for the observer;
+  - the filter pills;
+  - Details opening Diagnostics for the admin and selecting the robot for the observer;
+  - the chart after two polls and its range pills;
+  - the avatar initials;
 - the chat panel:
   - the conversation order and bubbles, and a suggested question that sends itself;
   - the thinking indicator and `aria-busy`, Enter versus Shift+Enter, and "New conversation";

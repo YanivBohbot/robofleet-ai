@@ -1,6 +1,7 @@
 import { useId, useState, type SubmitEvent } from 'react';
 
 import { ApiError, NetworkError } from '../api/http';
+import { AmrIllustration } from '../ui/AmrIllustration';
 import { useAuth } from './AuthContext';
 
 const BACKEND_UNREACHABLE =
@@ -55,6 +56,9 @@ export function LoginScreen() {
   return (
     <main className="login">
       <div className="login__panel">
+        <div className="login__art">
+          <AmrIllustration />
+        </div>
         <h1 className="login__title">RoboFleet AI</h1>
         <p className="login__subtitle">Fleet console for the simulated warehouse.</p>
         {notice !== null && (

@@ -15,7 +15,7 @@ RoboFleet AI is a centralized operations platform for fleets of autonomous mobil
 
 ## Demo
 
-![Dashboard: fleet summary strip, 3D floor view, fleet table, robot detail and assistant on one screen](docs/assets/dashboard.png)
+![Dashboard: hero card with fleet numbers, pastel tiles, 3D floor view, alerts and the session battery chart](docs/assets/dashboard.png)
 
 The 3D view is the default when the browser has WebGL; a 2D map is one click away. The 3D code is a separate chunk, so the 2D map does not download it. A click on a robot in the scene selects it:
 

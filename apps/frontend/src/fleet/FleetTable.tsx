@@ -17,6 +17,39 @@ interface FleetTableProps {
   newestMs: number | null;
   selectedId: string | null;
   onSelect: (robotId: string) => void;
+  /** Adds a Details button per row (opens Diagnostics, or selects when the role lacks it). */
+  onDetails?: ((robotId: string) => void) | undefined;
+}
+
+/** Ring colour by level: under the low-battery hint, under half, or above. */
+export function gaugeTone(value: number): 'critical' | 'warn' | 'ok' {
+  if (value < LOW_BATTERY_PERCENT) {
+    return 'critical';
+  }
+  return value < 50 ? 'warn' : 'ok';
+}
+
+/** A small ring gauge, decoration next to the number (the number is the information). */
+function Gauge({ value }: { value: number }) {
+  return (
+    <svg
+      className={`gauge gauge--${gaugeTone(value)}`}
+      viewBox="0 0 36 36"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle className="gauge__track" cx="18" cy="18" r="14" />
+      <circle
+        className="gauge__fill"
+        cx="18"
+        cy="18"
+        r="14"
+        pathLength={100}
+        strokeDasharray={`${String(value)} 100`}
+        transform="rotate(-90 18 18)"
+      />
+    </svg>
+  );
 }
 
 function BatteryCell({ robot }: { robot: RobotLiveState }) {
@@ -28,9 +61,7 @@ function BatteryCell({ robot }: { robot: RobotLiveState }) {
   const low = value < LOW_BATTERY_PERCENT;
   return (
     <span className="battery">
-      <span className={`battery__bar${low ? ' battery__bar--low' : ''}`} aria-hidden="true">
-        <span className="battery__fill" style={{ width: `${String(clamped)}%` }} />
-      </span>
+      <Gauge value={clamped} />
       <span className="num">{formatPercent(value)}</span>
       {robot.charging === true && <span className="battery__charging">charging</span>}
       {low && <span className="visually-hidden"> (low)</span>}
@@ -50,7 +81,7 @@ function MissionCell({ robot }: { robot: RobotLiveState }) {
   );
 }
 
-export function FleetTable({ items, newestMs, selectedId, onSelect }: FleetTableProps) {
+export function FleetTable({ items, newestMs, selectedId, onSelect, onDetails }: FleetTableProps) {
   return (
     <div className="table-wrap">
       <table className="fleet-table" aria-label="Fleet">
@@ -67,6 +98,11 @@ export function FleetTable({ items, newestMs, selectedId, onSelect }: FleetTable
             </th>
             <th scope="col">Mission progress</th>
             <th scope="col">Last seen (sim clock, UTC)</th>
+            {onDetails !== undefined && (
+              <th scope="col">
+                <span className="visually-hidden">Details</span>
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -118,6 +154,21 @@ export function FleetTable({ items, newestMs, selectedId, onSelect }: FleetTable
                     {stale && <span className="flag flag--warn">Possibly stale</span>}
                   </span>
                 </td>
+                {onDetails !== undefined && (
+                  <td className="col-action">
+                    <button
+                      type="button"
+                      className="link-button"
+                      // Starts with the visible text (WCAG 2.5.3, label in name).
+                      aria-label={`Details of ${robot.robot_id}`}
+                      onClick={() => {
+                        onDetails(robot.robot_id);
+                      }}
+                    >
+                      Details
+                    </button>
+                  </td>
+                )}
               </tr>
             );
           })}
