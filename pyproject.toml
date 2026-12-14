@@ -18,7 +18,6 @@ dev = [
   "types-jsonschema==4.26.0.20261006",
   "types-pyyaml==6.0.12.20261206",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.
-  "robofleet-ai-assistant",
   "robofleet-event-contracts",
   "robofleet-fleet-agent",
   "robofleet-simulator",
@@ -32,13 +31,11 @@ package = false
 members = [
   "packages/event-contracts",
   "robotics/python-simulator",
-  "services/ai-assistant",
   "services/fleet-agent",
   "services/telemetry-worker",
 ]
 
 [tool.uv.sources]
-robofleet-ai-assistant = { workspace = true }
 robofleet-event-contracts = { workspace = true }
 robofleet-fleet-agent = { workspace = true }
 robofleet-simulator = { workspace = true }
@@ -64,7 +61,6 @@ select = [
 
 [tool.ruff.lint.isort]
 known-first-party = [
-  "robofleet_ai_assistant",
   "robofleet_contracts",
   "robofleet_fleet_agent",
   "robofleet_simulator",
@@ -85,8 +81,6 @@ files = [
   "packages/event-contracts/gen/python",
   "robotics/python-simulator/src",
   "robotics/python-simulator/tests",
-  "services/ai-assistant/src",
-  "services/ai-assistant/tests",
   "services/fleet-agent/src",
   "services/fleet-agent/tests",
   "services/telemetry-worker/src",
@@ -110,7 +104,6 @@ disable_error_code = ["assignment"]
 testpaths = [
   "packages/event-contracts/tests/python",
   "robotics/python-simulator/tests",
-  "services/ai-assistant/tests",
   "services/fleet-agent/tests",
   "services/telemetry-worker/tests",
 ]
