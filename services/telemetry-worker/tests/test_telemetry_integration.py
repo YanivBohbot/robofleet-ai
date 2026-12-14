@@ -264,10 +264,12 @@ def _update(sequence: int, robot_id: str = "rbt-lua", **fields: Any) -> LiveUpda
         set_fields=dict(fields.get("set", {})),
         delete_fields=tuple(fields.get("delete", ())),
         last_seen_score_ms=fields.get("score"),
+        boot_epoch=fields.get("epoch", 0),
     )
 
 
 A, S = WriteResult.APPLIED, WriteResult.STALE
+NEW, OLD = WriteResult.APPLIED_NEW_EPOCH, WriteResult.STALE_OLD_EPOCH
 
 
 def test_lua_script_guards_the_sequence_atomically(
@@ -296,8 +298,107 @@ def test_lua_script_guards_the_sequence_atomically(
     assert results == [A, S, S, A, S, A, A, S]
     state = sync_redis.hgetall("live:v1:robot:rbt-lua")
     # last_sequence is written by the script from the guarded value.
-    assert state == {"last_sequence": str(big + 1), "x_m": "2.0"}
+    assert state == {"last_sequence": str(big + 1), "last_boot_epoch": "0", "x_m": "2.0"}
     assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-lua") == 2_000
+
+
+def _apply_all(redis_url: str, updates: list[LiveUpdate]) -> list[WriteResult]:
+    async def scenario() -> list[WriteResult]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            return [await store.apply(update) for update in updates]
+        finally:
+            await store.close()
+
+    return asyncio.run(scenario())
+
+
+BOOT_1, BOOT_2 = 1_796_981_400_000, 1_796_981_460_000
+
+
+def test_lua_script_lets_a_newer_boot_epoch_win_and_restart_the_sequence(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    results = _apply_all(
+        redis_url,
+        [
+            _update(50, epoch=BOOT_1, set={"x_m": "1.0"}),
+            _update(0, epoch=BOOT_2, set={"x_m": "2.0"}),  # restart: back to 0, newer epoch
+            _update(1, epoch=BOOT_2, set={"x_m": "3.0"}),  # same epoch: plain sequence guard
+            _update(1, epoch=BOOT_2, set={"x_m": "9.0"}),  # same-epoch replay
+            _update(51, epoch=BOOT_1, set={"x_m": "9.0"}),  # old-epoch replay, higher sequence
+        ],
+    )
+    assert results == [A, NEW, A, S, OLD]
+    assert sync_redis.hgetall("live:v1:robot:rbt-lua") == {
+        "last_sequence": "1",
+        "last_boot_epoch": str(BOOT_2),
+        "x_m": "3.0",
+    }
+
+
+def test_lua_script_reads_a_missing_boot_epoch_as_epoch_zero(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    # A hash written before ADR-0018 has no last_boot_epoch field at all.
+    sync_redis.hset("live:v1:robot:rbt-lua", mapping={"last_sequence": "500", "x_m": "1.0"})
+    results = _apply_all(
+        redis_url,
+        [
+            _update(600),  # a producer without an epoch: epoch 0 vs epoch 0, sequence guard
+            _update(3, epoch=BOOT_1, set={"x_m": "2.0"}),  # the first epoch'd event wins at once
+            _update(700, set={"x_m": "9.0"}),  # then epoch 0 is an older epoch: refused
+        ],
+    )
+    assert results == [A, NEW, OLD]
+    state = sync_redis.hgetall("live:v1:robot:rbt-lua")
+    assert (state["last_sequence"], state["last_boot_epoch"], state["x_m"]) == (
+        "3",
+        str(BOOT_1),
+        "2.0",
+    )
+
+
+def test_lua_script_compares_boot_epochs_as_exact_decimal_strings(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    top = 2**53 - 1  # the contract maximum, beyond float-safe arithmetic once incremented
+    results = _apply_all(
+        redis_url,
+        [
+            _update(5, epoch=9),
+            _update(0, epoch=10),  # "10" > "9": length first, not text order
+            _update(1, epoch=top - 1),
+            _update(0, epoch=top),
+            _update(99, epoch=top - 1),
+        ],
+    )
+    assert results == [A, NEW, NEW, NEW, OLD]
+    assert sync_redis.hget("live:v1:robot:rbt-lua", "last_boot_epoch") == str(top)
+
+
+def test_lua_script_moves_last_seen_back_with_a_newer_boot_epoch(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    # The restarted simulator replays its scenario clock, so its event times can be OLDER than the
+    # stored ones. Within one epoch ZADD GT still holds; a new epoch drops the old score first.
+    def score() -> float | None:
+        return sync_redis.zscore(LAST_SEEN_KEY, "rbt-lua")
+
+    _apply_all(redis_url, [_update(10, epoch=BOOT_1, score=9_000)])
+    assert score() == 9_000
+    # Telemetry first (the simulator sends it before the heartbeat): the old score is dropped.
+    assert _apply_all(redis_url, [_update(0, epoch=BOOT_2)]) == [NEW]
+    assert score() is None
+    assert _apply_all(redis_url, [_update(1, epoch=BOOT_2, score=1_000)]) == [A]
+    assert score() == 1_000
+    assert _apply_all(redis_url, [_update(2, epoch=BOOT_2, score=500)]) == [A]
+    assert score() == 1_000  # same epoch: GT, never back
+    # A new epoch that starts with a heartbeat replaces the score at once.
+    assert _apply_all(redis_url, [_update(0, epoch=BOOT_2 + 1, score=200)]) == [NEW]
+    assert score() == 200
+    assert _apply_all(redis_url, [_update(5, epoch=BOOT_1, score=99_000)]) == [OLD]
+    assert score() == 200
 
 
 def test_lua_script_reports_a_stale_sequence_with_a_newer_event_time(
@@ -332,6 +433,8 @@ def test_lua_script_refuses_wrong_key_types_before_any_write(
             for update in (
                 _update(1, robot_id="rbt-wrong", set={"x_m": "1.0"}),
                 _update(1, robot_id="rbt-fresh", set={"x_m": "1.0"}, score=5),  # heartbeat
+                # Telemetry of a newer epoch also touches the ZSET (ZREM): checked first too.
+                _update(0, robot_id="rbt-epoch", set={"x_m": "2.0"}, epoch=BOOT_2),
             ):
                 try:
                     await store.apply(update)
@@ -341,11 +444,17 @@ def test_lua_script_refuses_wrong_key_types_before_any_write(
             await store.close()
         return errors
 
+    sync_redis.hset(
+        "live:v1:robot:rbt-epoch",
+        mapping={"last_sequence": "9", "last_boot_epoch": str(BOOT_1), "x_m": "1.0"},
+    )
     errors = asyncio.run(scenario())
-    assert len(errors) == 2
+    assert len(errors) == 3
     assert all("WRONGTYPE" in error for error in errors)
-    # Nothing half-applied: the heartbeat's hash was never created.
+    # Nothing half-applied: the heartbeat's hash was never created, the epoch hash is unchanged.
     assert sync_redis.exists("live:v1:robot:rbt-fresh") == 0
+    assert sync_redis.hget("live:v1:robot:rbt-epoch", "last_boot_epoch") == str(BOOT_1)
+    assert sync_redis.hget("live:v1:robot:rbt-epoch", "x_m") == "1.0"
     assert sync_redis.get("live:v1:robot:rbt-wrong") == "not a hash"
 
 
@@ -428,6 +537,56 @@ def test_an_older_sequence_replayed_later_changes_nothing(
 
     assert worker.counts == {Outcome.STALE: 1}
     assert sync_redis.hgetall("live:v1:robot:rbt-it-r") == before
+
+
+def test_a_restarted_producer_updates_the_live_state_at_once_and_old_replays_are_refused(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """Backlog P2-09 acceptance (ADR-0018), through Kafka: a producer restart (sequence back at
+    0, newer boot epoch) is applied at once; a record of the earlier boot is still refused."""
+    topic, group = "it.boot-epoch.v1", "it-boot-epoch"
+    robot = "rbt-it-boot"
+    _create_topic(bootstrap, topic)
+
+    def pose(x_m: float) -> dict[str, Any]:
+        return {"frame_id": "map", "x_m": x_m, "y_m": 1.0, "yaw_rad": 0.0}
+
+    first_run = [
+        telemetry_event(robot_id=robot, boot_epoch=BOOT_1, sequence=n, pose=pose(float(n)))
+        for n in range(40, 43)
+    ]
+    restarted = [
+        heartbeat_event(robot_id=robot, boot_epoch=BOOT_2, sequence=0),
+        telemetry_event(robot_id=robot, boot_epoch=BOOT_2, sequence=1, pose=pose(-5.0)),
+    ]
+    _produce(bootstrap, topic, first_run + restarted)
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 5
+        )
+    )
+    assert worker.counts == {Outcome.APPLIED: 5}  # no record of the restarted run is stale
+    state = sync_redis.hgetall(f"live:v1:robot:{robot}")
+    assert (state["last_boot_epoch"], state["last_sequence"], state["x_m"]) == (
+        str(BOOT_2),
+        "1",
+        "-5.0",
+    )
+    assert _live_validator().is_valid(state)
+
+    # A late redelivery from the first run: higher sequence, older boot epoch.
+    _produce(
+        bootstrap,
+        topic,
+        [telemetry_event(robot_id=robot, boot_epoch=BOOT_1, sequence=43, pose=pose(43.0))],
+    )
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 1
+        )
+    )
+    assert worker.counts == {Outcome.STALE: 1}
+    assert sync_redis.hgetall(f"live:v1:robot:{robot}") == state
 
 
 def test_a_restarted_worker_resumes_from_the_committed_offset(

@@ -568,3 +568,85 @@ def test_stale_sequence_with_a_newer_event_time_is_logged_as_a_possible_reset() 
     ]
     assert len(reset) == 1
     assert (reset[0]["level"], reset[0]["offset"], reset[0]["sequence"]) == ("info", 2, 3)
+
+
+# --- producer boot epoch (ADR-0018) ------------------------------------------------------------
+
+OLD_BOOT, NEW_BOOT = 1_796_981_400_000, 1_796_981_460_000
+
+
+def _log_lines(stream: io.StringIO, text: str) -> list[dict[str, object]]:
+    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+    return [line for line in lines if text in str(line["msg"])]
+
+
+def test_a_restarted_producer_wins_at_once_with_a_newer_boot_epoch() -> None:
+    stream = io.StringIO()
+    configure_logging(stream, level=logging.INFO)
+    store = FakeStore()
+    processor = _processor(store)
+
+    async def scenario() -> list[Outcome]:
+        return [
+            await processor.process(record(telemetry_event(boot_epoch=OLD_BOOT, sequence=900), 0)),
+            # The producer restarted: its counter is back at 0, under a newer boot epoch.
+            await processor.process(record(heartbeat_event(boot_epoch=NEW_BOOT, sequence=0), 1)),
+            await processor.process(record(telemetry_event(boot_epoch=NEW_BOOT, sequence=1), 2)),
+        ]
+
+    assert asyncio.run(scenario()) == [Outcome.APPLIED, Outcome.APPLIED, Outcome.APPLIED]
+    assert store.hashes["rbt-wh1-003"]["last_sequence"] == "1"
+    assert store.hashes["rbt-wh1-003"]["last_boot_epoch"] == str(NEW_BOOT)
+    restarts = _log_lines(stream, "newer producer boot epoch")
+    assert len(restarts) == 1  # once per restart, not per event
+    assert (restarts[0]["level"], restarts[0]["offset"], restarts[0]["boot_epoch"]) == (
+        "info",
+        1,
+        NEW_BOOT,
+    )
+
+
+def test_an_old_boot_epoch_replay_is_refused_and_logged_with_its_reason() -> None:
+    stream = io.StringIO()
+    configure_logging(stream, level=logging.INFO)
+    store = FakeStore()
+    processor = _processor(store)
+
+    async def scenario() -> list[Outcome]:
+        return [
+            await processor.process(record(telemetry_event(boot_epoch=NEW_BOOT, sequence=2), 0)),
+            # Redelivered from before the restart: a higher sequence, but an older boot epoch.
+            await processor.process(record(telemetry_event(boot_epoch=OLD_BOOT, sequence=900), 1)),
+        ]
+
+    assert asyncio.run(scenario()) == [Outcome.APPLIED, Outcome.STALE]
+    assert store.hashes["rbt-wh1-003"]["last_sequence"] == "2"
+    refused = _log_lines(stream, "older producer boot epoch")
+    assert len(refused) == 1
+    assert (refused[0]["level"], refused[0]["boot_epoch"], refused[0]["sequence"]) == (
+        "info",
+        OLD_BOOT,
+        900,
+    )
+
+
+def test_events_without_a_boot_epoch_keep_the_plain_sequence_guard() -> None:
+    store = FakeStore()
+    processor = _processor(store)
+
+    async def scenario() -> list[Outcome]:
+        return [
+            await processor.process(record(telemetry_event(sequence=10), 0)),
+            await processor.process(record(telemetry_event(sequence=9), 1)),
+            # The first event with a boot epoch beats a hash written without one (epoch 0).
+            await processor.process(record(telemetry_event(boot_epoch=OLD_BOOT, sequence=0), 2)),
+            # A producer without an epoch, after one with an epoch: epoch 0 is older, refused.
+            await processor.process(record(telemetry_event(sequence=11), 3)),
+        ]
+
+    assert asyncio.run(scenario()) == [
+        Outcome.APPLIED,
+        Outcome.STALE,
+        Outcome.APPLIED,
+        Outcome.STALE,
+    ]

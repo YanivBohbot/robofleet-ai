@@ -54,10 +54,11 @@ def _update(**overrides: Any) -> LiveUpdate:
 
 
 def test_script_arguments_layout() -> None:
-    keys, args = script_arguments(_update())
+    keys, args = script_arguments(_update(boot_epoch=1_796_981_400_000))
     assert keys == ["live:v1:robot:rbt-a", LAST_SEEN_KEY]
     assert args == [
         "7",
+        "1796981400000",
         "rbt-a",
         "1234",
         "2",
@@ -71,8 +72,20 @@ def test_script_arguments_layout() -> None:
 
 def test_script_arguments_without_heartbeat_score() -> None:
     _, args = script_arguments(_update(last_seen_score_ms=None, delete_fields=()))
-    assert args[2] == ""
-    assert len(args) == 4 + 2 * 2
+    assert args[1] == "0"  # no boot epoch: epoch 0
+    assert args[3] == ""
+    assert len(args) == 5 + 2 * 2
+
+
+@pytest.mark.parametrize("boot_epoch", [-1, 2**53])
+def test_script_arguments_refuse_a_boot_epoch_outside_the_contract(boot_epoch: int) -> None:
+    with pytest.raises(ValueError, match="boot_epoch"):
+        script_arguments(_update(boot_epoch=boot_epoch))
+
+
+def test_script_arguments_refuse_last_boot_epoch_from_the_caller() -> None:
+    with pytest.raises(ValueError, match="last_boot_epoch"):
+        script_arguments(_update(set_fields={"last_boot_epoch": "7"}))
 
 
 @pytest.mark.parametrize("robot_id", ["rbt-A", "robot-1", "rbt-a:x", "rbt-", "rbt-a\n", "*"])
@@ -93,7 +106,7 @@ def test_script_arguments_refuse_a_field_both_set_and_deleted() -> None:
 
 
 class _FakeRedis:
-    def __init__(self, result: Any = 1, error: Exception | None = None) -> None:
+    def __init__(self, result: Any = ("applied", ""), error: Exception | None = None) -> None:
         self.result = result
         self.error = error
         self.calls: list[tuple[list[str], list[str]]] = []
@@ -123,12 +136,14 @@ class _FakeRedis:
 @pytest.mark.parametrize(
     ("result", "expected"),
     [
-        (1, WriteResult.APPLIED),
-        ("", WriteResult.STALE),  # stale, no last_seen_at stored
-        ("1970-01-01T00:16:40Z", WriteResult.STALE),  # same event time: a replay
-        ("1970-01-01T00:20:00Z", WriteResult.STALE),  # older event: out of order
-        ("1970-01-01T00:10:00Z", WriteResult.STALE_NEWER_EVENT_TIME),  # counter reset?
-        ("garbage", WriteResult.STALE),
+        (["applied", ""], WriteResult.APPLIED),
+        (["new_epoch", "1970-01-01T00:20:00Z"], WriteResult.APPLIED_NEW_EPOCH),
+        (["old_epoch", "1970-01-01T00:10:00Z"], WriteResult.STALE_OLD_EPOCH),
+        (["stale", ""], WriteResult.STALE),  # stale, no last_seen_at stored
+        (["stale", "1970-01-01T00:16:40Z"], WriteResult.STALE),  # same event time: a replay
+        (["stale", "1970-01-01T00:20:00Z"], WriteResult.STALE),  # older event: out of order
+        (["stale", "1970-01-01T00:10:00Z"], WriteResult.STALE_NEWER_EVENT_TIME),  # reset?
+        (["stale", "garbage"], WriteResult.STALE),
     ],
 )
 def test_store_reports_the_script_verdict(result: Any, expected: WriteResult) -> None:
@@ -136,6 +151,14 @@ def test_store_reports_the_script_verdict(result: Any, expected: WriteResult) ->
     store = RedisLiveStateStore(fake)
     assert asyncio.run(store.apply(_update())) is expected
     assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("result", [1, "", ["unknown", ""], [], None])
+def test_store_treats_an_unexpected_script_reply_as_rejected(result: Any) -> None:
+    # A reply outside the script's protocol is a bug, never silently "stale".
+    store = RedisLiveStateStore(_FakeRedis(result=result))
+    with pytest.raises(StoreRejectedError, match="unexpected"):
+        asyncio.run(store.apply(_update()))
 
 
 @pytest.mark.parametrize(

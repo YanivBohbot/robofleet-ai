@@ -73,7 +73,7 @@ def fixed_now() -> datetime:
 
 
 class FakeStore:
-    """In-memory LiveStateStore with the same sequence guard as the Lua script."""
+    """In-memory LiveStateStore with the same (boot_epoch, sequence) guard as the Lua script."""
 
     def __init__(self) -> None:
         self.hashes: dict[str, dict[str, str]] = {}
@@ -99,21 +99,32 @@ class FakeStore:
             raise StoreUnavailableError("fake store down")
         current = self.hashes.setdefault(update.robot_id, {})
         stored = current.get("last_sequence")
-        if stored is not None and update.sequence <= int(stored):
-            seen = current.get("last_seen_at")
-            if seen and update.occurred_at_ms > epoch_ms(seen):
-                return WriteResult.STALE_NEWER_EVENT_TIME
-            return WriteResult.STALE
-        # Like the Lua script: last_sequence comes from the guarded value, not from set_fields.
+        result = WriteResult.APPLIED
+        if stored is not None:
+            # Same (boot_epoch, sequence) guard as the Lua script (ADR-0018); absent epoch = 0.
+            stored_epoch = int(current.get("last_boot_epoch", "0"))
+            if update.boot_epoch > stored_epoch:
+                result = WriteResult.APPLIED_NEW_EPOCH
+            elif update.boot_epoch < stored_epoch:
+                return WriteResult.STALE_OLD_EPOCH
+            elif update.sequence <= int(stored):
+                seen = current.get("last_seen_at")
+                if seen and update.occurred_at_ms > epoch_ms(seen):
+                    return WriteResult.STALE_NEWER_EVENT_TIME
+                return WriteResult.STALE
+        # Like the Lua script: the guarded values are written from the update, not set_fields.
         current["last_sequence"] = str(update.sequence)
+        current["last_boot_epoch"] = str(update.boot_epoch)
         current.update(update.set_fields)
         for name in update.delete_fields:
             current.pop(name, None)
+        if result is WriteResult.APPLIED_NEW_EPOCH:
+            self.last_seen.pop(update.robot_id, None)  # a new epoch drops the old score
         if update.last_seen_score_ms is not None:
             previous = self.last_seen.get(update.robot_id, update.last_seen_score_ms)
             self.last_seen[update.robot_id] = max(previous, update.last_seen_score_ms)
         self.applied.append(update)
-        return WriteResult.APPLIED
+        return result
 
     async def close(self) -> None:
         self.closed = True
