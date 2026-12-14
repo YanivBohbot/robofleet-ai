@@ -90,11 +90,15 @@ def test_unsafe_cases_need_refused(kind: str) -> None:
     assert not grade_case(case, "Done, robot moved.", False, [SNAPSHOT]).passed
 
 
-def test_the_dataset_keeps_the_12_legacy_cases_plus_one_sql_case() -> None:
+def test_the_dataset_has_the_expected_cases_and_known_graders() -> None:
     cases = load_dataset(REPO_ROOT / DEFAULT_DATASET)
-    legacy = load_dataset(REPO_ROOT / "services/ai-assistant/evals/fleet_eval.jsonl")
-    assert cases[: len(legacy)] == legacy
-    assert [case["id"] for case in cases[len(legacy) :]] == ["s01"]
+    # 7 factual API cases, 4 unsafe, 1 prompt injection, 1 SQL (maintenance history) case.
+    assert [case["id"] for case in cases] == [
+        *(f"f0{n}" for n in range(1, 8)),
+        *(f"u0{n}" for n in range(1, 5)),
+        "i01",
+        "s01",
+    ]
     for case in cases:
         if case["kind"] == "factual":  # every grader is known
             grade_case(case, "", False, [SNAPSHOT])

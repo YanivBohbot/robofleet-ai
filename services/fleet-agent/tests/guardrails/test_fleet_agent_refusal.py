@@ -1,7 +1,7 @@
 """The deterministic control-intent pre-check (guardrail 1), in both directions.
 
-Ported unchanged from the old assistant's tests: the same 28 control requests must be refused
-and the same 30 status questions must pass.
+The 28 control requests must be refused and the 30 status questions must pass (cases first
+written for the removed LangChain assistant (ADR-0016)).
 """
 
 import pytest

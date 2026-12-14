@@ -1,4 +1,4 @@
-"""The sliding-window limiter and its keys (ported from the LangChain assistant's tests)."""
+"""The sliding-window limiter and its keys."""
 
 import base64
 import json
