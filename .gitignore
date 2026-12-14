@@ -40,3 +40,6 @@ Thumbs.db
 
 # Claude Code local-only settings
 .claude/settings.local.json
+
+# archify working folders (diagram sources and review evidence)
+.archify/
