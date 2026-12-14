@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. The chat panel is coded against the assistant contract (`services/ai-assistant/src/robofleet_ai_assistant/api.py`: same route, port and fields) and tested with a mocked API only; it has not yet run against the real service. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; a live check of the panel against the fleet agent is not recorded yet. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit.
 
@@ -31,7 +31,7 @@ The browser only talks to the Vite server. Vite proxies two prefixes, so every c
 | Prefix | Target | Service |
 |---|---|---|
 | `/api` | `http://127.0.0.1:3000` | NestJS backend (`apps/backend`) |
-| `/assistant` | `http://127.0.0.1:8100` | Assistant service (`services/ai-assistant`). The path is forwarded unchanged: `/assistant/v1/chat` |
+| `/assistant` | `http://127.0.0.1:8100` | AI assistant, the Strands fleet agent (`services/fleet-agent`). The path is forwarded unchanged: `/assistant/v1/chat` |
 
 The proxy exists only in `vite dev`. A production deployment needs a reverse proxy with the same two routes (Phase 8).
 

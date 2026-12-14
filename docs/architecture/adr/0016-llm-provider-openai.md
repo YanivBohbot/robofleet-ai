@@ -1,9 +1,9 @@
 # ADR-0016: LLM provider for the fleet assistant: OpenAI
 
-- **Status:** Accepted (owner decision, 2026-12-09)
+- **Status:** Accepted (owner decision, 2026-12-09). **Superseded by [ADR-0017](0017-strands-agents-on-bedrock.md)** (2026-12-13). **Implementation removed on 2026-12-14** (owner decision): `services/ai-assistant` and its LangChain/OpenAI dependencies were deleted, and the Strands fleet agent (`services/fleet-agent`) is now the dashboard's assistant. Reasons are in ADR-0017. This record is kept for history: the paths and variables below (`services/ai-assistant`, `OPENAI_*`, `ASSISTANT_*`) no longer exist.
 - **Date:** 2026-12-09
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** Phase 7, compact scope (`services/ai-assistant`)
+- **Implementation:** Phase 7, compact scope (`services/ai-assistant`, removed on 2026-12-14)
 
 ## Context and problem
 

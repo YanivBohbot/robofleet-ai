@@ -2,6 +2,8 @@
 
 > **Status:** Final report of the project, 2026-12-10. On 2026-12-09 the owner cut the scope to fit the time left (see the [roadmap](implementation-roadmap.md)). This report covers what was **implemented** and **measured**, and what stays **Proposed**. Every number here was measured on the dev machine (Windows 11, 16 GB RAM, no GPU) or in GitHub Actions; none is a target.
 
+> **Update 2026-12-14:** the LangChain/OpenAI assistant described below (`services/ai-assistant`) was removed and replaced by the Strands fleet agent ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md), [`services/fleet-agent`](../../services/fleet-agent/README.md)). The assistant rows of this report are kept as a historical record of the 2026-12-10 state.
+
 ## 1. What runs
 
 `pnpm demo` starts the whole system with one command ([README](../../README.md#getting-started)):

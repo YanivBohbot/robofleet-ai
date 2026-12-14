@@ -1,7 +1,8 @@
 # Agentic AI Architecture
 
-> **Status:** Mostly **Proposed**. A compact subset is **Implemented** (owner decision, 2026-12-09, deadline scope): one read-only **fleet agent** with three GET tools (`get_fleet_live_state`, `get_robot_live_state`, `list_registered_robots`), in [`services/ai-assistant`](../../services/ai-assistant/README.md). It has no supervisor, no RAG, no MCP and no proposals, and it refuses every control request. Everything else below is still Proposed. Nothing in the MVP depends on an LLM. Last updated 2026-12-09.
-> Versions checked against the official docs on 2026-12-09: `langchain` 1.5.2 (`create_agent`, `ToolStrategy`, `ModelCallLimitMiddleware`), `langchain-openai` 1.8.8, `langgraph` 1.2.25 (transitive).
+> **Update 2026-12-13 ([ADR-0017](adr/0017-strands-agents-on-bedrock.md)):** new agentic work uses **Strands Agents on Amazon Bedrock**, not LangGraph. Step A1 is **Implemented** (unit-tested, live-checked on Bedrock with faked data sources, integration tests passed on 2026-12-13; live smoke on the real stack and eval not yet run) in [`services/fleet-agent`](../../services/fleet-agent/ARCHITECTURE.md). Since 2026-12-14 it is the dashboard's only AI assistant. It is a single read-only agent with six tools: three backend GET tools, a maintenance watchlist, a SQL maintenance history, and a Kafka telemetry trend. It has hooks for the tool allow-list and the audit log, run limits, and no telemetry export. The LangGraph supervisor design below is **superseded for Phase 7** and is kept for reference only.
+>
+> **Status:** Mostly **Proposed**. The only implemented part is the Strands fleet agent above: one read-only agent, no supervisor, no RAG, no MCP and no proposals, and it refuses every control request. The first compact assistant (LangChain `create_agent` + OpenAI, `services/ai-assistant`, [ADR-0016](adr/0016-llm-provider-openai.md), 2026-12-09) was **removed on 2026-12-14** (owner decision; reasons in ADR-0017). Everything else below is still Proposed. Nothing in the MVP depends on an LLM. Last updated 2026-12-14.
 
 ## 1. Principles
 
@@ -62,5 +63,5 @@ Custom **Robotics MCP server** and **Monitoring MCP server** expose narrow tools
 
 ## 7. Open decisions (Phase 7)
 
-- **Decided:** the LLM provider is **OpenAI**, model `gpt-6-luna` by default, configurable with `OPENAI_MODEL` ([ADR-0016](adr/0016-llm-provider-openai.md), owner decision on 2026-12-09).
+- **Decided:** the agentic layer uses **Strands Agents on Amazon Bedrock**, Nova Lite by default, configurable with `FLEET_AGENT_BEDROCK_MODEL_ID` ([ADR-0017](adr/0017-strands-agents-on-bedrock.md), owner decision on 2026-12-13). It superseded the OpenAI choice of [ADR-0016](adr/0016-llm-provider-openai.md), whose implementation was removed on 2026-12-14.
 - **Still open:** the local vs hosted embedding model, the vector store and the tracing backend. They are decided, with cost estimates, if and when RAG and tracing are built.

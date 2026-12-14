@@ -3,18 +3,22 @@
 // Scope decision of 2026-12-09 (docs/roadmap/implementation-roadmap.md): there are no app images
 // yet, so the infrastructure runs in Docker and the apps run on the host, as in development.
 //
-//   1. setup:  infra up (Kafka, PostgreSQL, Redis), migrations, seed (builds the backend)
+//   1. setup:  infra up (Kafka, PostgreSQL, Redis), migrations, seed (builds the backend), and
+//              the fleet agent's own schema and read-only role (`robofleet-fleet-agent-db`; when
+//              its variables are missing or refused, the demo goes on without the
+//              maintenance-history tool and says why)
 //   2. start:  backend and telemetry worker; wait until the worker has consumed the backlog of
 //              earlier runs (otherwise it would rewrite old sequences after the reset)
 //   3. reset:  delete the Redis `live:v1:*` keys (known limitation P2-09: a restarted simulator
 //              starts its sequence at 0, and the worker would ignore it until it passed the old one)
-//   4. start:  AI assistant, dashboard, simulator (real time)
+//   4. start:  AI assistant (the Strands fleet agent, ADR-0017, on 8100), dashboard, simulator
 //
 // Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.
 // Ctrl+C stops the apps (the infrastructure keeps running: `pnpm infra:down` stops it).
 //
-// Options: --skip-setup (no infra up, migrate or seed), --keep-live-state (no reset),
-//          --no-sim (do not start the simulator), --no-assistant (do not start the AI assistant).
+// Options: --skip-setup (no infra up, migrate, seed or fleet agent database step),
+//          --keep-live-state (no reset), --no-sim (do not start the simulator),
+//          --no-assistant (do not start the AI assistant, and skip its database step).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -65,8 +69,11 @@ const APPS = [
   },
   { name: 'worker', command: 'uv run --env-file .env robofleet-telemetry-worker' },
   {
-    name: 'assistant',
-    command: 'uv run --env-file .env robofleet-ai-assistant',
+    // The dashboard proxies /assistant to 8100. The process environment wins over uv's
+    // --env-file, so this pins the port even if .env sets another FLEET_AGENT_PORT.
+    name: 'fleet-agent',
+    command: 'uv run --env-file .env robofleet-fleet-agent',
+    env: { FLEET_AGENT_PORT: '8100' },
     port: 8100,
     ready: 'http://127.0.0.1:8100/health',
     skip: options.has('--no-assistant'),
@@ -113,6 +120,31 @@ function runStep(name, command, args) {
     fail(`${name} failed (exit ${String(result.status)}).`);
   }
   return output;
+}
+
+/**
+ * Creates the fleet agent's own schema, demo rows and read-only role. Optional: the agent runs
+ * without it (the maintenance-history tool then answers "not configured" or fails), so a failure
+ * is reported and the demo goes on. The command names a missing variable, never a value.
+ */
+function setupFleetAgentDatabase() {
+  log("Creating the fleet agent's database schema and read-only role...");
+  const command = 'uv run --env-file .env robofleet-fleet-agent-db';
+  const result = spawnSync(command, { cwd: ROOT, encoding: 'utf8', shell: true });
+  if (result.status === 0) {
+    log('Fleet agent database ready.');
+    return;
+  }
+  const errors = `${result.stderr ?? ''}`.trim().split('\n').slice(-5);
+  for (const line of errors) {
+    log(`  ${line}`);
+  }
+  log(
+    `WARNING: ${command} failed (exit ${String(result.status)}). The assistant starts anyway, ` +
+      'without its maintenance-history tool. Set FLEET_AGENT_DB_ADMIN_URL and ' +
+      'FLEET_AGENT_DB_READER_PASSWORD in .env (see .env.example; on a dev machine the published ' +
+      'example password also needs FLEET_AGENT_ALLOW_DEV_SECRETS=true), then re-run it.',
+  );
 }
 
 function portInUse(port) {
@@ -195,6 +227,7 @@ function start(app) {
   // stopping it also stops the processes it started.
   const child = spawn(app.command, {
     cwd: ROOT,
+    env: { ...process.env, ...app.env },
     shell: true,
     detached: !IS_WINDOWS,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -288,6 +321,9 @@ async function main() {
       '@robofleet/backend',
       'db:seed',
     ]);
+    if (!options.has('--no-assistant')) {
+      setupFleetAgentDatabase();
+    }
   }
 
   process.on('SIGINT', () => void stopAll());

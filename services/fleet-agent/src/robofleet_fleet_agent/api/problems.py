@@ -1,0 +1,69 @@
+"""HTTP errors as RFC 9457 problem details (`application/problem+json`).
+
+Role in the architecture: every error the API returns goes through `problem_response`, so the
+shape is the same as the backend's. A `Problem` carries the status, a
+public detail and an internal `outcome` label for the log line. Error bodies never carry
+internal details (no exception text, no rejected input).
+"""
+
+from http import HTTPStatus
+from typing import Any
+
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+PROBLEM_CONTENT_TYPE = "application/problem+json"
+
+
+class Problem(Exception):
+    def __init__(
+        self,
+        status: int,
+        detail: str,
+        *,
+        outcome: str,
+        headers: dict[str, str] | None = None,
+        errors: list[dict[str, str]] | None = None,
+    ) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+        self.outcome = outcome
+        self.headers = headers or {}
+        self.errors = errors
+
+
+def problem_response(
+    status: int,
+    detail: str,
+    *,
+    instance: str,
+    correlation_id: str | None,
+    headers: dict[str, str] | None = None,
+    errors: list[dict[str, str]] | None = None,
+) -> JSONResponse:
+    body: dict[str, Any] = {
+        "type": "about:blank",
+        "title": HTTPStatus(status).phrase,
+        "status": status,
+        "detail": detail,
+        "instance": instance,
+    }
+    if correlation_id is not None:
+        body["correlation_id"] = correlation_id
+    if errors:
+        body["errors"] = errors
+    all_headers = dict(headers or {})
+    if correlation_id is not None:
+        all_headers["X-Correlation-Id"] = correlation_id
+    return JSONResponse(
+        body, status_code=status, media_type=PROBLEM_CONTENT_TYPE, headers=all_headers
+    )
+
+
+def validation_errors(error: ValidationError) -> list[dict[str, str]]:
+    """Field and message only: never the rejected input (pydantic would echo it otherwise)."""
+    return [
+        {"field": ".".join(str(part) for part in item["loc"]) or "body", "message": item["msg"]}
+        for item in error.errors(include_input=False, include_url=False, include_context=False)
+    ]

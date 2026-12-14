@@ -18,8 +18,8 @@ dev = [
   "types-jsonschema==4.26.0.20261006",
   "types-pyyaml==6.0.12.20261206",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.
-  "robofleet-ai-assistant",
   "robofleet-event-contracts",
+  "robofleet-fleet-agent",
   "robofleet-simulator",
   "robofleet-telemetry-worker",
 ]
@@ -31,13 +31,13 @@ package = false
 members = [
   "packages/event-contracts",
   "robotics/python-simulator",
-  "services/ai-assistant",
+  "services/fleet-agent",
   "services/telemetry-worker",
 ]
 
 [tool.uv.sources]
-robofleet-ai-assistant = { workspace = true }
 robofleet-event-contracts = { workspace = true }
+robofleet-fleet-agent = { workspace = true }
 robofleet-simulator = { workspace = true }
 robofleet-telemetry-worker = { workspace = true }
 
@@ -61,8 +61,8 @@ select = [
 
 [tool.ruff.lint.isort]
 known-first-party = [
-  "robofleet_ai_assistant",
   "robofleet_contracts",
+  "robofleet_fleet_agent",
   "robofleet_simulator",
   "robofleet_telemetry_worker",
 ]
@@ -81,11 +81,17 @@ files = [
   "packages/event-contracts/gen/python",
   "robotics/python-simulator/src",
   "robotics/python-simulator/tests",
-  "services/ai-assistant/src",
-  "services/ai-assistant/tests",
+  "services/fleet-agent/src",
+  "services/fleet-agent/tests",
   "services/telemetry-worker/src",
   "services/telemetry-worker/tests",
 ]
+
+# aiokafka and boto3/botocore ship no type information (no py.typed); stub packages would be new
+# dependencies. Only the fleet agent imports them.
+[[tool.mypy.overrides]]
+module = ["aiokafka", "aiokafka.*", "boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
 
 # Generated event models narrow inherited envelope fields (aggregate_type -> Literal["robot"],
 # payload -> the event's Payload). Pydantic supports that override; mypy reports it as an unsafe
@@ -98,7 +104,7 @@ disable_error_code = ["assignment"]
 testpaths = [
   "packages/event-contracts/tests/python",
   "robotics/python-simulator/tests",
-  "services/ai-assistant/tests",
+  "services/fleet-agent/tests",
   "services/telemetry-worker/tests",
 ]
 # Integration tests need Docker (Testcontainers), so the default run (and `pnpm verify`) skips

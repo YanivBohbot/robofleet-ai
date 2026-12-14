@@ -7,7 +7,7 @@ import {
 } from '../api/types';
 
 /**
- * Client of the assistant service (services/ai-assistant, built in parallel):
+ * Client of the AI assistant, the Strands fleet agent (services/fleet-agent, ADR-0017):
  * POST /assistant/v1/chat, same bearer token as the backend, proxied by Vite to 127.0.0.1:8100.
  */
 export const CHAT_PATH = '/assistant/v1/chat';
