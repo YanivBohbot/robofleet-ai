@@ -49,6 +49,10 @@ flowchart LR
   BE <-. "Proposed: WebSocket, missions, control" .-> UI
 ```
 
+**Diagrams:** [eight illustrated diagrams](docs/diagrams/README.md) explain the system end to end: overview, telemetry flow, login and roles, use cases, local deployment, and how the Strands fleet agent answers a question, is built and is protected.
+
+![System overview](docs/diagrams/01-system-overview.svg)
+
 Read [docs/architecture/system-design.md](docs/architecture/system-design.md) first, then the [ADRs](docs/architecture/adr/README.md). The skills each deliverable demonstrates are mapped in the [PRD](docs/product/PRD.md#8-portfolio-deliverables-mapped-to-target-role-skills).
 
 ## Repository map
