@@ -3,7 +3,13 @@
 - **Status:** Accepted (owner decision, 2026-12-13). **Supersedes [ADR-0016](0016-llm-provider-openai.md) for new work**, and replaces the LangGraph plan of [agentic-ai-architecture.md](../agentic-ai-architecture.md) for Phase 7.
 - **Date:** 2026-12-13
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** step A1: [`services/fleet-agent`](../../services/fleet-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. **Not yet run**: the live smoke against the real stack after those fixes, and the eval. It does not yet replace `services/ai-assistant` as the dashboard's default
+- **Implementation:** step A1: [`services/fleet-agent`](../../services/fleet-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. **Not yet run**: the live smoke against the real stack after those fixes, and the eval. Since 2026-12-14 it is the dashboard's only AI assistant (see the update below).
+
+> **Update 2026-12-14 (owner decision): the LangChain assistant is removed.** `services/ai-assistant` (ADR-0016) was deleted, and the fleet agent is now the dashboard's assistant on 127.0.0.1:8100 (`pnpm demo` starts it). Two reasons:
+> - the owner wants to learn agent development with Strands, so one agent stack is enough;
+> - the old service pulled in `orjson` 3.13.0 (through `langsmith` and `langgraph-sdk`), which has four advisories (PYSEC-2026-4403 to PYSEC-2026-4406) with no fixed release. They failed CI's `pip-audit --strict` on every pull request.
+>
+> 25 third-party packages left `uv.lock` with it (among them `langchain`, `langchain-core`, `langchain-openai`, `langgraph`, `langgraph-sdk`, `langsmith`, `openai`, `orjson`, `tiktoken`). After the removal, `pip-audit==2.10.1 --strict` on the exported lock reports no known vulnerabilities (measured 2026-12-14). The text below keeps the decision as taken on 2026-12-13.
 
 ## Context and problem
 
@@ -30,7 +36,7 @@ Constraints:
   - Temperature 0.1, at most 800 output tokens per call.
   - Run limits: 8 turns and 40 000 total tokens per request.
 - **Credentials:** the standard boto3 chain (profile, SSO or IAM role). No AWS key is written in `.env`, and credentials are never logged.
-- **Same HTTP contract** as `services/ai-assistant` (`POST /assistant/v1/chat`, `GET /health`, same JSON), so the dashboard is unchanged. Both services stay. Only one may hold a port at a time.
+- **Same HTTP contract** as `services/ai-assistant` (`POST /assistant/v1/chat`, `GET /health`, same JSON), so the dashboard is unchanged. Both services stayed until the old one was removed on 2026-12-14.
 - **Tools (read-only):**
   - the 3 backend GET tools of the old service, plus a watchlist computed from the live state;
   - a SQL tool on the agent's **own schema** `fleet_agent` (fictional demo data). The service connects as the login role `fleet_agent_reader` (`USAGE` on the schema, `SELECT` on its one table, nothing else); the migration command uses a separate owner URL (`FLEET_AGENT_DB_ADMIN_URL`) and creates that role. Both URLs are checked the way libpq reads them (`psycopg.conninfo.conninfo_to_dict`): the effective `user` must be present and right, and `service`, `servicefile`, `passfile`, `options` (and `user`, `password`, `host`, `hostaddr` as query parameters) are refused. As defence in depth, the store asks `SELECT current_user, rolsuper` on each connection and queries nothing unless it is `fleet_agent_reader` and not a superuser. The migration command refuses the reader password published in `.env.example` unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true`;
@@ -70,7 +76,7 @@ Set an AWS Budgets alert on the account. Measured usage per eval case is reporte
 
 | Option | Why not (now) |
 |---|---|
-| Keep LangChain `create_agent` + OpenAI (ADR-0016) | Works, but it is not on AWS, and it is less suited to the owner's learning goals for the target cloud. It stays as the reference implementation |
+| Keep LangChain `create_agent` + OpenAI (ADR-0016) | Works, but it is not on AWS, and it is less suited to the owner's learning goals for the target cloud. It stayed as the reference implementation until its removal on 2026-12-14 |
 | LangGraph supervisor (agentic-ai-architecture.md) | Far beyond the cut scope; needs a durable checkpointer, RAG and HITL that nothing yet requires |
 | Bedrock Agents (managed) or AgentCore | Less visible code to learn from, plus cloud resources to provision (needs approval). Possible later for deployment (Phase 8) |
 | Nova 2 Lite | About 5x the input and 11x the output price of Nova Lite, with no need shown by the eval |
@@ -86,12 +92,12 @@ Set an AWS Budgets alert on the account. Measured usage per eval case is reporte
 - Two new data-source patterns (SQL, streaming) behind the same untrusted-data wrapping.
 
 **Cons**
-- A second assistant service exists until the old one is retired.
-- The workspace has a single uv lock: the old assistant's `fastapi` pin moved from 0.165.2 to 0.168.0 to resolve. Its 206 tests still pass.
+- A second assistant service existed until the old one was removed (2026-12-14).
+- The workspace has a single uv lock: the old assistant's `fastapi` pin moved from 0.165.2 to 0.168.0 to resolve (moot since its removal).
 - `boto3`/`botocore` and the OpenTelemetry API/SDK come in as transitive dependencies.
 
 **Risks**
-- Nova's tool-calling quality may be lower than larger models'. It is **still to be measured** on the shared eval; the live check of 2026-12-13 (4 questions, faked data) picked the right tool every time.
+- Nova's tool-calling quality may be lower than larger models'. It is **still to be measured** on the eval; the live check of 2026-12-13 (4 questions, faked data) picked the right tool every time.
 - Bedrock model access and quotas depend on the AWS account.
 - Paid usage: keep the global cap and set an AWS Budgets alert.
 - The demo SQL schema shares the dev PostgreSQL instance (not its user: the agent reads as `fleet_agent_reader`). Its `fleet_agent_reader` role still inherits PUBLIC's default `CONNECT` and `TEMPORARY` on the database; a production database would revoke those from PUBLIC.
@@ -105,5 +111,5 @@ Set an AWS Budgets alert on the account. Measured usage per eval case is reporte
 ## Acceptance criteria
 
 - `services/fleet-agent` passes ruff, mypy strict and its unit tests in `pnpm verify`. Its integration tests (`pytest -m integration -k fleet_agent`) pass against `postgres:18.7-alpine` and `apache/kafka:4.4.0`.
-- The eval runs on the shared 12 cases plus the SQL case. The results are reported as measured, with the model id, the date and the dataset size.
+- The eval runs on its 13 cases (7 factual API, 4 unsafe, 1 injection, 1 SQL). The results are reported as measured, with the model id, the date and the dataset size.
 - No tool can write. No trace leaves the machine. Control requests are refused before the model.

@@ -35,7 +35,7 @@ flowchart LR
   BE[NestJS modular backend] --> PG[(PostgreSQL)]
   BE -- reads --> R
   UI[React dashboard] -- REST, polled every 1 s --> BE
-  UI -- questions --> AI[AI fleet assistant<br/>read-only, OpenAI]
+  UI -- questions --> AI[AI fleet agent<br/>read-only, Strands + Bedrock]
   AI -- GET only, caller's token --> BE
   TW -. Proposed .-> M[(MongoDB history)]
   BE <-. "Proposed: WebSocket, missions, control" .-> UI
@@ -53,13 +53,13 @@ Read [docs/architecture/system-design.md](docs/architecture/system-design.md) fi
 | [robotics/python-simulator/](robotics/python-simulator/README.md) | Multi-robot simulator (sim clock, seeded scenarios, deterministic events), registers its robots and publishes to Kafka | **Implemented** (Phase 1) |
 | [services/telemetry-worker/](services/telemetry-worker/README.md) | Python Kafka consumer that keeps the Redis live state (sequence guard, at-least-once) | **Implemented** (Phase 1) |
 | [apps/frontend/](apps/frontend/README.md) | React + Vite dashboard: login, fleet table, warehouse map, robot detail, assistant chat | **Implemented**, thin (polling, no WebSocket) |
-| [services/ai-assistant/](services/ai-assistant/README.md) | Read-only AI fleet assistant (FastAPI, LangChain, OpenAI): 3 GET-only tools, refuses robot control, evaluated | **Implemented**, compact (one agent) |
+| [services/fleet-agent/](services/fleet-agent/README.md) | The dashboard's read-only AI assistant: Strands Agents on Amazon Bedrock (Nova Lite), FastAPI; 6 read-only tools (backend GETs with the caller's token, its own PostgreSQL schema, the telemetry topic), refuses robot control (ADR-0017) | **Implemented** (step A1; eval not yet run) |
 | [infrastructure/compose/](infrastructure/compose/compose.yaml) | Docker Compose: Kafka KRaft, PostgreSQL, Redis | **Implemented** (Phase 1) |
 | [scripts/demo.mjs](scripts/demo.mjs) | `pnpm demo`: starts the whole demo with one command | **Implemented** |
 
 ## Roadmap
 
-Phase 0 Architecture (done) → 1 Foundation (done) → 2 Event hardening → 3 Dashboard (**MVP**, thin version built) → 4 Missions & control → 5 Service extraction → 6 ROS 2 / Gazebo → 7 Agentic AI (compact assistant built) → 8 Production engineering.
+Phase 0 Architecture (done) → 1 Foundation (done) → 2 Event hardening → 3 Dashboard (**MVP**, thin version built) → 4 Missions & control → 5 Service extraction → 6 ROS 2 / Gazebo → 7 Agentic AI (compact Strands fleet agent built) → 8 Production engineering.
 On 2026-12-09 the scope was cut to fit the time left: the phases and parts not built stay **Proposed**, with their design in the docs. Details are in [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md).
 
 ## Prerequisites (verified on the dev machine on 2026-12-06)
@@ -76,7 +76,7 @@ pnpm install   # TypeScript deps + git hooks (lefthook)
 uv sync        # Python 3.12 environment and dev tools
 pnpm verify    # lint, type-check and tests for both languages (same checks as CI)
 
-cp .env.example .env   # then fill in JWT_SECRET, the SEED_*_PASSWORD values and, for the assistant, OPENAI_API_KEY
+cp .env.example .env   # then fill in JWT_SECRET, the SEED_*_PASSWORD values and the FLEET_AGENT_DB_* values
 pnpm demo              # infra, migrations, seed, then backend, worker, assistant, dashboard and simulator
 ```
 
@@ -89,4 +89,4 @@ Then open http://127.0.0.1:5173 and log in as `observer@robofleet.local` with th
 - First deletes the Redis `live:v1` keys. This works around known limitation P2-09: a restarted simulator starts its sequence at 0, and the worker would otherwise ignore it until it passed the old sequence. `--keep-live-state` skips this step.
 - `--help` lists all the options.
 
-Without `OPENAI_API_KEY`, the assistant still starts. It refuses control requests, but it answers every other question with "unavailable".
+The assistant is the Strands fleet agent ([services/fleet-agent](services/fleet-agent/README.md)). It calls Amazon Bedrock with the AWS credentials of the standard boto3 chain (`aws configure` or `AWS_PROFILE`; never in `.env`). Without them it still starts: it refuses control requests, but every other question answers 503. `pnpm demo` also creates its own database schema and read-only role (`robofleet-fleet-agent-db`); if `FLEET_AGENT_DB_ADMIN_URL` / `FLEET_AGENT_DB_READER_PASSWORD` are missing or refused, it warns and starts the agent without its maintenance-history tool. The earlier LangChain/OpenAI assistant was removed on 2026-12-14 (ADR-0016, superseded by ADR-0017).
