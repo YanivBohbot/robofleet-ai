@@ -9,9 +9,11 @@ Encoding rules (data-architecture.md, "Redis key contract live:v1"; read-models/
   heartbeat carries no pose, so it must not erase the pose the last telemetry wrote.
 
 Every update writes `last_seen_at` (event time) and `updated_at` (worker wall clock). The store
-writes `last_sequence` itself, from `LiveUpdate.sequence` (payload.sequence, the per-robot counter
-shared by telemetry and heartbeats), in the same atomic step as the guard (write only if newer), so
-the guarded value and the stored value cannot diverge.
+writes `last_sequence` and `last_boot_epoch` itself, from `LiveUpdate.sequence` (payload.sequence,
+the per-robot counter shared by telemetry and heartbeats) and `LiveUpdate.boot_epoch`
+(payload.boot_epoch, 0 when absent), in the same atomic step as the guard (write only if the pair
+(boot_epoch, sequence) is newer, ADR-0018), so the guarded values and the stored ones cannot
+diverge.
 """
 
 import math
@@ -43,6 +45,8 @@ class LiveUpdate:
     delete_fields: tuple[str, ...] = ()
     # Heartbeats only: score of `live:v1:last_seen` (occurred_at in epoch milliseconds).
     last_seen_score_ms: int | None = None
+    # payload.boot_epoch (ADR-0018). 0 for a producer older than schema 1.1, which sends none.
+    boot_epoch: int = 0
     event_type: str = field(default="", compare=False)
 
 
@@ -72,6 +76,11 @@ def epoch_ms(timestamp: str) -> int:
     except ValueError as error:
         raise ValueError(f"occurred_at is not a valid date: {error}") from error
     return (moment.astimezone(UTC) - _EPOCH) // timedelta(milliseconds=1)
+
+
+def _boot_epoch(value: int | None) -> int:
+    """An event without a boot epoch (schema 1.0 producer) compares as epoch 0."""
+    return 0 if value is None else value
 
 
 def _common(occurred_at: str, now: datetime) -> dict[str, str]:
@@ -128,6 +137,7 @@ def from_telemetry(event: RobotTelemetryReceived, now: datetime) -> LiveUpdate:
         occurred_at_ms=occurred_at_ms,
         set_fields=set_fields,
         delete_fields=tuple(delete),
+        boot_epoch=_boot_epoch(payload.boot_epoch),
         event_type=event.event_type,
     )
 
@@ -150,5 +160,6 @@ def from_heartbeat(event: RobotHeartbeatReceived, now: datetime) -> LiveUpdate:
         set_fields=set_fields,
         delete_fields=tuple(delete),
         last_seen_score_ms=occurred_at_ms,
+        boot_epoch=_boot_epoch(payload.boot_epoch),
         event_type=event.event_type,
     )
