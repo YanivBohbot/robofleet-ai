@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
  * Dev server on 127.0.0.1 only (never `localhost`: Windows may resolve it to IPv6 first, ADR-0013).
  * The proxy keeps every call same-origin, so the backend needs no CORS configuration:
  * - /api       -> NestJS backend (apps/backend), 127.0.0.1:3000
- * - /assistant -> assistant service (services/ai-assistant), 127.0.0.1:8100, path kept as is
+ * - /assistant -> AI assistant (services/fleet-agent), 127.0.0.1:8100, path kept as is
  */
 export default defineConfig({
   plugins: [react()],
