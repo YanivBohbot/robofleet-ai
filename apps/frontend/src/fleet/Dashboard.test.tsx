@@ -104,6 +104,53 @@ describe('dashboard', () => {
   });
 });
 
+describe('KPI strip', () => {
+  function kpi(strip: HTMLElement, label: string): HTMLElement {
+    const term = within(strip).getByText(label, { selector: 'dt' });
+    const cell = term.parentElement;
+    if (cell === null) {
+      throw new Error(`no cell for ${label}`);
+    }
+    return cell;
+  }
+
+  it('summarises the snapshot and has no live region', async () => {
+    await renderLoggedIn(backend());
+    const strip = await screen.findByRole('region', { name: 'Fleet summary' });
+    await within(strip).findByText('Online');
+    expect(kpi(strip, 'Online').textContent).toContain('4of 5');
+    expect(kpi(strip, 'Moving').textContent).toContain('2of 5');
+    expect(kpi(strip, 'Charging').textContent).toContain('1of 5');
+    expect(kpi(strip, 'In error or E-stopped').textContent).toContain('0of 5');
+    // (87.4 * 3 + 12) / 4 = 68.55 -> 69 %
+    expect(kpi(strip, 'Average battery').textContent).toContain('69%4 of 5 reporting');
+    expect(kpi(strip, 'Possibly stale').textContent).toContain('1of 5');
+    expect(kpi(strip, 'Possibly stale').textContent).toContain('1 with no data');
+    // It re-renders every second: it must never be announced.
+    expect(strip.closest('[aria-live]')).toBeNull();
+    expect(strip.querySelector('[aria-live]')).toBeNull();
+  });
+
+  it('flags the lowest battery robot and selects it on click', async () => {
+    await renderLoggedIn(backend());
+    const strip = await screen.findByRole('region', { name: 'Fleet summary' });
+    const lowest = kpi(strip, 'Lowest battery');
+    await within(lowest).findByText('12');
+    expect(lowest.className).toContain('kpi--alert');
+    fireEvent.click(
+      within(lowest).getByRole('button', { name: 'Robot 02: select rbt-sim-amr-0002' }),
+    );
+    screen.getByRole('region', { name: 'rbt-sim-amr-0002' });
+  });
+
+  it('marks the live feed state next to the snapshot age', async () => {
+    await renderLoggedIn(backend());
+    const freshness = screen.getByLabelText('Data freshness');
+    await within(freshness).findByText('Live');
+    expect(within(freshness).getByText('Live').className).toBe('feed feed--ok');
+  });
+});
+
 describe('floor view toggle (2D / 3D)', () => {
   it('shows the 3D view by default when WebGL is available, with 3D pressed', async () => {
     await renderLoggedIn(backend());
