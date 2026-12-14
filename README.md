@@ -13,6 +13,16 @@ RoboFleet AI is a centralized operations platform for fleets of autonomous mobil
 > Independent portfolio project, inspired by the engineering challenges of companies such as Mentee Robotics (Mobileye). It is **not affiliated** with Mobileye or Mentee Robotics.
 > **Safety disclaimer:** every safety mechanism here is a *simulated* safety controller for learning purposes. It is **not** a certified functional-safety system (ISO 13849 / IEC 61508) and must never be used to control physical machines.
 
+## Demo
+
+![Dashboard: warehouse map, fleet table, robot detail and assistant](docs/assets/dashboard.png)
+
+The five simulated robots move on the map, and the dashboard polls the live state every second. The assistant answers fleet questions from read-only data. It refuses any request to control a robot:
+
+![Assistant: an answer from live data, and a refused control request](docs/assets/assistant.png)
+
+Measured results, what stays Proposed, and the known limitations: [final report](docs/roadmap/final-report.md).
+
 ## Architecture at a glance
 
 What runs today (solid lines) and what is designed but not built (dashed):
