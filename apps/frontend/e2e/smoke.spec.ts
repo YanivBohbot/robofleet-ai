@@ -18,6 +18,12 @@ test('logs in and sees the 5 simulated robots update', async ({ page }) => {
   const table = page.getByRole('table', { name: 'Fleet' });
   await expect(table.locator('tbody tr')).toHaveCount(5);
 
+  // The 3D view is the default when WebGL is available: switch to the 2D map, whose markers are
+  // DOM buttons that can be counted.
+  await page
+    .getByRole('group', { name: 'Floor view' })
+    .getByRole('button', { name: '2D map' })
+    .click();
   const map = page.getByRole('group', { name: /Warehouse floor map/ });
   await expect(map.getByRole('button')).toHaveCount(5);
 

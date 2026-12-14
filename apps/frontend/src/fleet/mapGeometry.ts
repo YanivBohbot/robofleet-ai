@@ -23,6 +23,12 @@ export const WAREHOUSE = {
   },
 } as const;
 
+/** The patrol loop drawn as floor tape, in visiting order (closed: D connects back to A). */
+export const ROUTE_LOOP = ['A', 'B', 'C', 'D'] as const;
+
+/** Side of the square drawn for a charging dock, in metres. */
+export const DOCK_SIZE_M = 1.4;
+
 export interface MapViewport {
   /** Pixels (SVG user units) per metre. */
   scale: number;
