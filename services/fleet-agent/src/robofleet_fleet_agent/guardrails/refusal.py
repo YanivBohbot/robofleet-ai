@@ -8,8 +8,8 @@ indirect phrasings this check leaves alone ("robot 4 needs to be at the dock, ma
 And whatever both layers say, no tool can move a robot: every tool is read-only (CLAUDE.md
 constraint 3).
 
-Ported unchanged from `services/ai-assistant/safety.py` (same 28 control requests refused and 30
-status questions allowed by the tests). How it works:
+First written for the removed LangChain assistant (ADR-0016); the tests pin 28 control requests
+refused and 30 status questions allowed. How it works:
 - accents are stripped and the message is split into clauses (punctuation, and/then/et/puis);
 - leading request words are removed ("please", "can you", "peux-tu", "s'il te plaît"...);
 - a clause is refused when it STARTS with a control verb followed by a robot target, a mission

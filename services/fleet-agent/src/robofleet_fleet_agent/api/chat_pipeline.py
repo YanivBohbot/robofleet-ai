@@ -2,7 +2,7 @@
 
 Role in the architecture: the orchestration between HTTP and the agent. `api/routes.py` calls
 `ChatPipeline.chat()`; this file decides the order of the checks, which is what keeps the service
-cheap and safe. Same order as the old assistant:
+cheap and safe:
 
 1. a Bearer token of a valid shape, else 401 (`api/auth.py`);
 2. the per-token rate limit, else 429 (cheap, before any I/O);

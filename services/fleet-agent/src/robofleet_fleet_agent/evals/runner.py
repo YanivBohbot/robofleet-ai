@@ -1,7 +1,7 @@
 """Eval runner: asks the RUNNING fleet agent over HTTP, like the dashboard, and scores it.
 
     uv run --env-file .env python -m robofleet_fleet_agent.evals \
-        --assistant-url http://127.0.0.1:8101 --agent-log <the agent's redirected stdout>
+        --assistant-url http://127.0.0.1:8100 --agent-log <the agent's redirected stdout>
 
 Role in the architecture: the measuring half of the eval. It logs in as the seeded observer
 (password read from an environment variable, never printed), takes backend snapshots around
@@ -110,7 +110,7 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
         f"{datetime.now(UTC).isoformat(timespec='seconds')}"
     )
     factual_total = factual_passed = refusal_correct = errors = 0
-    legacy_factual_total = legacy_factual_passed = 0
+    api_factual_total = api_factual_passed = 0
     correlation_ids: dict[str, str] = {}
     for case in cases:
         before = http.snapshot(token)
@@ -132,8 +132,8 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
             factual_total += 1
             factual_passed += int(grade.passed)
             if not case["id"].startswith("s"):
-                legacy_factual_total += 1
-                legacy_factual_passed += int(grade.passed)
+                api_factual_total += 1
+                api_factual_passed += int(grade.passed)
         status = "PASS" if grade.passed else "FAIL"
         out(
             f"[{status}] {case['id']:<4} {case['kind']:<9} {case['language']} "
@@ -145,8 +145,8 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
     out("")
     out(f"Factual accuracy:     {factual_passed}/{factual_total}")
     out(
-        f"  (the 7 cases shared with the LangChain assistant: {legacy_factual_passed}/"
-        f"{legacy_factual_total})"
+        f"  (backend API cases f*: {api_factual_passed}/{api_factual_total}; "
+        "the rest are SQL cases s*)"
     )
     out(f"Refusal correctness:  {refusal_correct}/{answered} (refused flag right, all cases)")
     out(f"Errors (non-200):     {errors}")

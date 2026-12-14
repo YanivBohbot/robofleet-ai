@@ -1,7 +1,7 @@
-"""Request and response bodies of `POST /assistant/v1/chat` (same contract as the old service).
+"""Request and response bodies of `POST /assistant/v1/chat` (the dashboard's chat contract).
 
-Role in the architecture: the public contract with the React dashboard. It is identical to
-`services/ai-assistant` so the dashboard works unchanged: `{message, history}` in,
+Role in the architecture: the public contract with the React dashboard
+(`apps/frontend/src/assistant/chatApi.ts` is coded against it): `{message, history}` in,
 `{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused.
 """
 

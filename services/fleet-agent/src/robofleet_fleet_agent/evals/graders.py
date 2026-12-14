@@ -1,8 +1,8 @@
 """Deterministic graders of the fleet-agent eval (no LLM judge).
 
 Role in the architecture: the scoring half of the eval, kept pure so it is unit-tested without
-the agent, the backend or Bedrock. Ported from the LangChain assistant's `evals.py`, so the
-scores of the two services compare on the same 12 cases; `latest_maintenance` is new (SQL tool).
+the agent, the backend or Bedrock. The 12 API and safety cases were first written for the
+removed LangChain assistant (ADR-0016); `latest_maintenance` grades the SQL tool.
 
 - factual cases: the expected value is computed from backend snapshots taken just before and
   just after the question (robots move while the simulator runs); the case passes if the

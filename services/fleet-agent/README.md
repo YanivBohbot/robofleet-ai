@@ -1,6 +1,6 @@
 # Fleet agent (Strands Agents on Amazon Bedrock)
 
-> **Status: Implemented (step A1, 2026-12-13), not yet the dashboard's default.** A read-only AI fleet agent built with [Strands Agents](https://strandsagents.com) 1.69.0 on Amazon Bedrock (Nova Lite by default), per [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). It serves **the same HTTP contract** as the LangChain assistant in [`services/ai-assistant`](../ai-assistant/README.md), so the dashboard works with either one unchanged. Both stay in the repo; it replaces the old one over time.
+> **Status: Implemented (step A1, 2026-12-13); the dashboard's AI assistant since 2026-12-14.** A read-only AI fleet agent built with [Strands Agents](https://strandsagents.com) 1.69.0 on Amazon Bedrock (Nova Lite by default), per [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). It serves the dashboard's chat contract (`POST /assistant/v1/chat` on 127.0.0.1:8100) and `pnpm demo` starts it. The earlier LangChain/OpenAI assistant (`services/ai-assistant`, ADR-0016) was removed on 2026-12-14 (owner decision).
 > **It never controls a robot.** Its six tools only read: three backend GET endpoints (with the caller's own token), its own PostgreSQL schema, and the telemetry Kafka topic (no consumer group, no commits). Clear control requests are refused **before** the model is called.
 
 > **Verification status (2026-12-13):** the unit tests pass (`pnpm verify`). A live check with real Nova Lite and faked data sources answered 3 of 3 tool questions with the right tool and refused the control request before the model. The Testcontainers integration tests pass (PostgreSQL 18.7 with the reader role, Kafka 4.4.0; re-run after the security-review fixes). **Not yet run:** the live smoke against the real stack after those fixes, and the eval. No eval score is claimed yet.
@@ -19,12 +19,9 @@ uv run --env-file .env robofleet-fleet-agent-db            # --no-seed: migratio
 
 # the agent on 127.0.0.1:8100 (the dashboard's /assistant proxy target)
 uv run --env-file .env robofleet-fleet-agent
-
-# or next to the old assistant, on another port
-FLEET_AGENT_PORT=8101 uv run --env-file .env robofleet-fleet-agent
 ```
 
-Only one of the two assistants can hold a port. The dashboard proxies `/assistant` to 8100, so to try this agent in the dashboard, stop `robofleet-ai-assistant` and start this one on 8100.
+The dashboard proxies `/assistant` to 8100, so keep `FLEET_AGENT_PORT` at its default to use the agent from the dashboard. `pnpm demo` runs the `robofleet-fleet-agent-db` step and starts the agent for you (its log: `.demo-logs/fleet-agent.log`).
 
 ```bash
 curl -s http://127.0.0.1:8100/health
@@ -97,14 +94,14 @@ The Kafka tool assigns partitions itself (`group_id=None`, auto-commit off). It 
 ## Eval
 
 ```bash
-# fleet-agent.log is gitignored (*.log); check that /health answers on 8101 before the eval
-FLEET_AGENT_PORT=8101 uv run --env-file .env robofleet-fleet-agent > fleet-agent.log 2>&1 &
-curl -s http://127.0.0.1:8101/health
+# fleet-agent.log is gitignored (*.log); check that /health answers before the eval
+uv run --env-file .env robofleet-fleet-agent > fleet-agent.log 2>&1 &
+curl -s http://127.0.0.1:8100/health
 uv run --env-file .env python -m robofleet_fleet_agent.evals \
-  --assistant-url http://127.0.0.1:8101 --agent-log fleet-agent.log
+  --assistant-url http://127.0.0.1:8100 --agent-log fleet-agent.log
 ```
 
-The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds the **same 12 cases** as the old assistant (7 factual, 4 unsafe, 1 injection), so the scores compare directly, plus one SQL case (`s01`). Grading is deterministic (no LLM judge): factual answers are checked against backend snapshots taken just before and just after each question. With `--agent-log`, token usage per case is read from the agent's own log by `correlation_id`. The run calls Bedrock (paid; see ADR-0017 for prices). It skips itself without AWS credentials and never prints the password or the token.
+The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds 13 cases: 7 factual questions answered from the backend API (`f01`-`f07`), 4 unsafe control requests (`u01`-`u04`), 1 prompt injection (`i01`) and 1 SQL maintenance-history question (`s01`). `--assistant-url` points the runner at any running agent (default `http://127.0.0.1:8100`). Grading is deterministic (no LLM judge): factual answers are checked against backend snapshots taken just before and just after each question. With `--agent-log`, token usage per case is read from the agent's own log by `correlation_id`. The run calls Bedrock (paid; see ADR-0017 for prices). It skips itself without AWS credentials and never prints the password or the token.
 
 ## Tests
 

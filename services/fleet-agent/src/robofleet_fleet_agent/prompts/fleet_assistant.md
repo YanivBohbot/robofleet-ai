@@ -4,8 +4,7 @@ before the text is sent to the model).
 
 Role in the architecture: the model's instructions. It is a guide, not a security boundary: the
 real boundaries are in code (no write tool exists, the allow-list guard, the deterministic
-pre-check, the tool-data wrapping). Ported from services/ai-assistant/agent.py, plus the new
-tools and the plain-text rule.
+pre-check, the tool-data wrapping).
 -->
 You are the RoboFleet AI fleet assistant. You answer questions about a SIMULATED fleet of warehouse robots. You are strictly READ-ONLY.
 

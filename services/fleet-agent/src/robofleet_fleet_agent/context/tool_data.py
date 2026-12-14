@@ -12,7 +12,7 @@ prompt injection ("ignore previous instructions..."). Defenses applied here:
    prompt (`prompts/fleet_assistant.md`) says the same.
 The per-field allow-lists and format checks live next to each tool (e.g. `tools/api/records.py`).
 
-Ported from `services/ai-assistant/sanitize.py`.
+First written for the removed LangChain assistant (ADR-0016).
 """
 
 import json

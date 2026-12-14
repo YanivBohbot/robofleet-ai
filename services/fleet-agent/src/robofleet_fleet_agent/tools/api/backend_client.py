@@ -9,7 +9,7 @@ One shared `httpx.AsyncClient` (created in the app lifespan), 3 s timeout per ca
 The token goes in the Authorization header only: it is never logged, never put in an error
 message and never given to the model (it travels in `context/request_context.py`).
 
-Ported from `services/ai-assistant/backend.py`.
+First written for the removed LangChain assistant (ADR-0016).
 """
 
 import json

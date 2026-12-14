@@ -72,7 +72,7 @@ class FleetAgentSettings(BaseSettings):
     bedrock_model_id: str = NOVA_LITE
     aws_region: str = Field(default="us-east-1", pattern=r"^[a-z]{2}(-[a-z]+)+-\d$")
 
-    # --- Cost and abuse limits (ported from services/ai-assistant) -----------------------------
+    # --- Cost and abuse limits ------------------------------------------------------------------
     rate_limit_per_minute: int = Field(default=10, ge=1, le=1_000)  # per token, then per user
     # Backend token checks per minute, all callers together. Runs BEFORE the backend has said the
     # token is valid, so a flood of made-up tokens cannot hammer the backend through this service.

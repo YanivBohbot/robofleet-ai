@@ -1,7 +1,7 @@
 """HTTP errors as RFC 9457 problem details (`application/problem+json`).
 
 Role in the architecture: every error the API returns goes through `problem_response`, so the
-shape is the same as the old assistant's and the backend's. A `Problem` carries the status, a
+shape is the same as the backend's. A `Problem` carries the status, a
 public detail and an internal `outcome` label for the log line. Error bodies never carry
 internal details (no exception text, no rejected input).
 """

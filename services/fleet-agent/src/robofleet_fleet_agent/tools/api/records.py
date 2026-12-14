@@ -8,7 +8,8 @@ text from a robot never reaches the model. Unknown fields are dropped. `context/
 then wraps the result in `<tool_data>`.
 
 `fleet_summary` computes counts, the lowest battery and the highest temperature in code, so the
-model does not have to count or compare. Ported from `services/ai-assistant/sanitize.py`.
+model does not have to count or compare. First written for
+the removed LangChain assistant (ADR-0016).
 """
 
 import math

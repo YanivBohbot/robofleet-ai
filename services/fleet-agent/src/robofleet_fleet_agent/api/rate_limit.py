@@ -1,8 +1,8 @@
 """In-memory sliding-window rate limits (one process; a restart resets them).
 
 Role in the architecture: the cost guard of the HTTP layer, used by `api/chat_pipeline.py`.
-Four separate limiters (the first, third and fourth ported from
-`services/ai-assistant/ratelimit.py`):
+Four separate limiters (the first, third and fourth first written for
+the removed LangChain assistant (ADR-0016)):
 - per token, before anything else: key = SHA-256 of the bearer token (never the token itself).
   Cheap, and slows one client that reuses one token. The token is NOT verified yet, so a client
   that makes up a new token per request gets a new bucket each time; hence the next limiter;
