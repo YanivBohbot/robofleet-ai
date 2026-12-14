@@ -3,9 +3,15 @@
 Order matters: the producer is created only after every robot is registered, so no event is ever
 published for a robot the registry does not know. Before the run, the topic is checked, so a
 missing topic or an unreachable broker stops the simulator at once instead of after the run.
+
+Boot epoch (ADR-0018): every event carries payload.boot_epoch, the Unix time in milliseconds at
+which this run started (read once, here at the edge, never inside the simulation). A restarted
+simulator starts its sequences at 0 again; its later boot epoch makes the worker take its events at
+once and refuse the records of the earlier run.
 """
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -15,6 +21,7 @@ from confluent_kafka import Producer
 from . import __version__
 from .config import KafkaModeConfig
 from .engine import RunStats, Simulation, run_correlation_id
+from .events import MAX_BOOT_EPOCH
 from .kafka_sink import KafkaSink, ProducerPort, producer_config
 from .logs import correlation_id_var, get_logger
 from .registration import (
@@ -29,6 +36,7 @@ from .scenario import Scenario
 HTTP_TIMEOUT_S = 10.0
 
 ProducerFactory = Callable[[str, str], ProducerPort]
+WallClockMs = Callable[[], int]
 
 _log = get_logger("kafka_mode")
 
@@ -38,6 +46,10 @@ class KafkaRunReport:
     stats: RunStats
     registered: list[RegisteredRobot]
     delivered: int
+
+
+def _wall_clock_ms() -> int:
+    return time.time_ns() // 1_000_000
 
 
 def _real_producer(bootstrap_servers: str, client_id: str) -> ProducerPort:
@@ -55,8 +67,15 @@ async def run_kafka_mode(
     producer_factory: ProducerFactory = _real_producer,
     retry: RetryPolicy | None = None,
     sleep: Sleep = asyncio.sleep,
+    boot_epoch: int | None = None,
+    wall_clock_ms: WallClockMs = _wall_clock_ms,
 ) -> KafkaRunReport:
-    """Raises RegistrationError or KafkaSinkError; the CLI turns them into one stderr line."""
+    """Raises RegistrationError or KafkaSinkError; the CLI turns them into one stderr line.
+
+    `boot_epoch` None (the default) means: the wall-clock time of this call, in Unix ms."""
+    epoch = wall_clock_ms() if boot_epoch is None else boot_epoch
+    if not 0 <= epoch <= MAX_BOOT_EPOCH:  # before any I/O, not after the registration
+        raise ValueError("boot_epoch must be an integer from 0 to 2^53 - 1")
     correlation_id = run_correlation_id(scenario)
     correlation_id_var.set(correlation_id)
     robots = registrations_from_scenario(scenario)
@@ -90,10 +109,13 @@ async def run_kafka_mode(
         producer_instance=instance_id,
         producer_version=__version__,
         real_time_factor=real_time_factor,
+        boot_epoch=epoch,
     )
     _log.info(
         "simulation started",
-        extra={"fields": {"robots": len(registered), "duration_s": duration_s}},
+        extra={
+            "fields": {"robots": len(registered), "duration_s": duration_s, "boot_epoch": epoch}
+        },
     )
     stats = await simulation.run(duration_s)  # closes the sink, which flushes and checks delivery
     _log.info(

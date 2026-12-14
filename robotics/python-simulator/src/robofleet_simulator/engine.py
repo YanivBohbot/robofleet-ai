@@ -47,7 +47,11 @@ class Simulation:
         producer_instance: str = "sim-1",
         producer_version: str = "0.1.0",
         real_time_factor: float | None = None,
+        boot_epoch: int | None = None,
     ) -> None:
+        """`boot_epoch`: payload.boot_epoch of every event (ADR-0018), injected by the caller (the
+        Kafka mode uses its start time in Unix ms). None (the default) leaves it out, so a run
+        stays a pure function of the scenario."""
         self.scenario = scenario
         self.sink = sink
         rtf = scenario.real_time_factor if real_time_factor is None else real_time_factor
@@ -57,6 +61,7 @@ class Simulation:
             producer_instance=producer_instance,
             producer_version=producer_version,
             correlation_id=run_correlation_id(scenario),
+            boot_epoch=boot_epoch,
         )
         self.robots: list[Robot] = []
         self._id_rngs: list[np.random.Generator] = []
