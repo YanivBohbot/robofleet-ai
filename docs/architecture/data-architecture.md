@@ -105,19 +105,19 @@ To verify in Phase 2 against the MongoDB docs:
 
 | Key | Type | Fields / members | Writer |
 |---|---|---|---|
-| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, updated_at` | worker (**implemented**, P1-10); read-only reader: backend live-state module (**implemented**, P1-11) |
-| `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms), only ever raised (`ZADD GT`) | worker (**implemented**, P1-10) |
+| `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, last_boot_epoch, updated_at` | worker (**implemented**, P1-10); read-only reader: backend live-state module (**implemented**, P1-11) |
+| `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms), only ever raised (`ZADD GT`) within one producer boot epoch; a newer boot epoch drops the old score (ADR-0018) | worker (**implemented**, P1-10) |
 | `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker (proposed, Phase 2) |
 
 The key prefix carries a version (`v1`). A breaking change writes `v2` keys in parallel until all readers have migrated.
 
-**Writer (Implemented in P1-10, [`services/telemetry-worker`](../../services/telemetry-worker/README.md)).** Each update is one Lua script. It checks the key types first, so a wrong type fails before any write. Then, only when the incoming sequence is greater than `last_sequence` (compared byte by byte as decimal strings), it runs `ZADD GT` and `HSET` (`last_sequence` comes from the compared value itself), then `HDEL`, all atomically. The rules:
+**Writer (Implemented in P1-10, [`services/telemetry-worker`](../../services/telemetry-worker/README.md)).** Each update is one Lua script. It checks the key types first, so a wrong type fails before any write. Then, only when the incoming pair `(boot_epoch, sequence)` is greater than the stored `(last_boot_epoch, last_sequence)` (compared lexicographically, each part byte by byte as a decimal string; a missing epoch is `0`), it updates `live:v1:last_seen` and runs `HSET` (`last_sequence` and `last_boot_epoch` come from the compared values themselves), then `HDEL`, all atomically. A newer boot epoch (the producer restarted, its sequence is back at 0) wins at once; an older one (a replay from before the restart) is refused ([ADR-0018](adr/0018-producer-boot-epoch.md), implemented 2026-12-14). The rules:
 
 - a `null` event value deletes the field;
 - a field the event leaves out keeps its value (a heartbeat never erases the pose);
 - `connectivity` becomes `ONLINE` on a heartbeat.
 
-Still proposed for Phase 2: the dedupe key, TTLs on the live keys, STALE and OFFLINE, and a fix for producer sequence resets (backlog P2-09).
+Still proposed for Phase 2: the dedupe key, TTLs on the live keys, STALE and OFFLINE. The producer sequence-reset fix (backlog P2-09) is done (ADR-0018).
 
 **Reader (Implemented in P1-11, [`apps/backend` live-state module](../../apps/backend/README.md)).** The backend only runs `HGETALL` on these keys (checked with `INFO commandstats` in its Testcontainers test). It validates every hash against `live.v1` and treats a hash that fails, or a key of another type, as unknown for that robot only (`connectivity: UNKNOWN`, a warning in the logs). The fleet registry, not Redis, decides which robots are listed. It does not read `live:v1:last_seen`.
 
@@ -126,7 +126,7 @@ Still proposed for Phase 2: the dedupe key, TTLs on the live keys, STALE and OFF
 | Value | Encoding |
 |---|---|
 | number | decimal string, e.g. `"12.4"`, `"-1.2e-05"` (never `NaN` or `inf`) |
-| integer (`last_sequence`) | non-negative decimal string, e.g. `"1842"` |
+| integer (`last_sequence`, `last_boot_epoch`) | non-negative decimal string, e.g. `"1842"`. `last_boot_epoch` is absent in hashes written before ADR-0018 (read as `"0"`) |
 | boolean (`charging`) | `"true"` or `"false"` |
 | timestamp | RFC 3339 UTC string, same pattern as the events |
 | enum | the event enum value, e.g. `"ONLINE"` |
@@ -146,14 +146,14 @@ flowchart LR
   D -- duplicate --> SKIP[skip, count metric]
   D -- new --> B["batch buffer<br/>500 docs / 200 ms"]
   B --> MG[(Mongo samples)]
-  D -- new --> LS["update live:v1 hash + last_seen ZSET<br/>(only if sequence > last_sequence)"]
+  D -- new --> LS["update live:v1 hash + last_seen ZSET<br/>(only if (boot_epoch, sequence) > stored pair)"]
   LS --> RD[(Redis)]
   LM["liveness monitor<br/>event-time watermark"] --> RD
   LM -- "ONLINE↔OFFLINE" --> L[(robot.lifecycle.v1)]
   B -. "after Mongo + Redis succeed" .-> CO[commit offsets]
 ```
 
-**Ordering safeguard:** the live state is updated only when `payload.sequence` is greater than the stored `last_sequence`. That way a redelivered or out-of-order sample can never roll the state back. **Implemented** in P1-10 (atomic Lua script; Testcontainers-tested). In the diagram, only the validation, the live update and the commit after the write exist so far. The DLQ, dedupe, Mongo batch and liveness monitor are Phase 2.
+**Ordering safeguard:** the live state is updated only when `(payload.boot_epoch, payload.sequence)` is greater than the stored `(last_boot_epoch, last_sequence)`. That way a redelivered or out-of-order sample can never roll the state back, and a restarted producer (newer boot epoch, sequence back at 0) is followed at once. **Implemented** in P1-10 (atomic Lua script; Testcontainers-tested), with the boot epoch since 2026-12-14 (ADR-0018). In the diagram, only the validation, the live update and the commit after the write exist so far. The DLQ, dedupe, Mongo batch and liveness monitor are Phase 2.
 
 **Backpressure:** when Mongo writes slow down and the buffer passes its high-water mark, the worker **pauses** its assigned partitions and resumes below the low-water mark. Kafka then absorbs the backlog, and lag becomes the visible signal.
 

@@ -365,7 +365,7 @@ Playwright starts the Vite dev server itself, or reuses one already running. It 
   - `last_seen_at` is the simulator's clock (scenario epoch 2026-01-01), not wall-clock time, so the UI never compares it with your clock.
   - Each robot's age is measured against the newest `last_seen_at` in the snapshot. A robot more than 5 s behind is flagged as possibly stale.
   - Phase 1 never reports STALE or OFFLINE, so this is the only staleness signal.
-- **Simulator restarts freeze the live state.** The telemetry worker's sequence guard ignores a restarted simulator until its counter passes the stored one (backlog P2-09), which takes about as long as the previous run lasted. The dashboard keeps showing the old snapshot: the ages stay frozen and nothing moves.
+- **Simulator restarts.** Since 2026-12-14 (backlog P2-09, ADR-0018) a restarted simulator carries a newer producer boot epoch, so the worker applies its events at once. The simulator replays its scenario clock from 2026-01-01T08:00 on each run, so `last_seen_at` jumps back after a restart; until every robot has sent its first event of the new run (well under a second), the robots already on the new run look far behind the newest `last_seen_at` and can be flagged as possibly stale.
 - **The map is fixed to warehouse-1.** The floor plan is copied from the scenario, because the API does not serve site maps yet.
 - **Simulation only.** This is not a certified safety system, and the UI says so. The assistant is read-only and cannot command robots.
 - **No React-specific lint rules.** `eslint-plugin-react-hooks` is not installed (no dependency without approval). Hook dependency arrays are reviewed by hand.

@@ -63,7 +63,7 @@ Example: [`examples/valid/robot.telemetry.received.json`](../../packages/event-c
 
 | Consumer group | Service | Topics | Commit | Idempotency |
 |---|---|---|---|---|
-| `telemetry-ingest` | telemetry-worker | robot.telemetry.v1 | after Mongo + Redis writes | Redis `SET NX event_id` + sequence guard |
+| `telemetry-ingest` | telemetry-worker | robot.telemetry.v1 | after Mongo + Redis writes | Redis `SET NX event_id` + `(boot_epoch, sequence)` guard (ADR-0018) |
 | `fleet-lifecycle` | backend fleet | robot.lifecycle.v1 | after the Postgres tx | PK on `event_id` |
 | `realtime-{instance}` | backend realtime | telemetry + lifecycle | none (starts at latest; ephemeral) | n/a (latest-wins conflation) |
 | `incident-engine` (P4) | backend incident | lifecycle, alerts | after the tx | `processed_events` |
