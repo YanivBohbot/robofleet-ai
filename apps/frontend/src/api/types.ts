@@ -60,6 +60,13 @@ export interface Problem {
   title?: string;
   status?: number;
   detail?: string;
+  /** Field-level problems (400 validation, 409 differing attributes). `field` is a dotted path. */
+  errors?: ProblemFieldError[];
+}
+
+export interface ProblemFieldError {
+  field?: string;
+  message: string;
 }
 
 export interface ChatHistoryItem {
@@ -83,7 +90,7 @@ export class ContractError extends Error {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -97,7 +104,7 @@ function finiteOrNull(value: unknown, field: string): number | null {
   return value;
 }
 
-function stringOrNull(value: unknown, field: string): string | null {
+export function stringOrNull(value: unknown, field: string): string | null {
   if (value === null || value === undefined) {
     return null;
   }
@@ -107,7 +114,7 @@ function stringOrNull(value: unknown, field: string): string | null {
   return value;
 }
 
-function oneOf<T extends string>(allowed: readonly T[], value: unknown): value is T {
+export function oneOf<T extends string>(allowed: readonly T[], value: unknown): value is T {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value);
 }
 
@@ -215,6 +222,20 @@ export function parseProblem(value: unknown): Problem | null {
   }
   if (typeof value.detail === 'string') {
     problem.detail = value.detail;
+  }
+  if (Array.isArray(value.errors)) {
+    // Keep the well-formed entries only: a problem body is untrusted, and errors are advisory.
+    const errors: ProblemFieldError[] = [];
+    for (const entry of value.errors) {
+      if (isRecord(entry) && typeof entry.message === 'string') {
+        errors.push(
+          typeof entry.field === 'string'
+            ? { field: entry.field, message: entry.message }
+            : { message: entry.message },
+        );
+      }
+    }
+    problem.errors = errors;
   }
   return problem;
 }
