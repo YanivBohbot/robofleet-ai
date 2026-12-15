@@ -273,6 +273,22 @@ def test_logs_never_hold_the_token_the_message_or_the_answer() -> None:
     assert request_line["tools_used"] == ["get_fleet_live_state"]
     assert request_line["input_tokens"] == 200
     assert request_line["stop_reason"] == "tool_use"
+    assert request_line["cache_read_tokens"] is None  # the fake reported no cache use
+    assert request_line["cache_write_tokens"] is None
+
+
+def test_the_request_line_reports_the_prompt_cache_tokens() -> None:
+    stream = io.StringIO()
+    model = ScriptedModel(
+        [tool_call("get_fleet_live_state")], [final_answer("ok")], cache_usage=(300, 40)
+    )
+    with agent_client(FakeBackend(), model, log_stream=stream) as client:
+        client.post(CHAT_PATH, json={"message": "Fleet state?"}, headers=auth())
+    request_line = next(
+        json.loads(line) for line in stream.getvalue().splitlines() if '"chat request"' in line
+    )
+    assert request_line["cache_read_tokens"] == 600  # summed over the two model calls
+    assert request_line["cache_write_tokens"] == 80
 
 
 def test_an_unexpected_error_is_a_generic_500_without_details() -> None:

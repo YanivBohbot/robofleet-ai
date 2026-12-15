@@ -1,0 +1,40 @@
+"""The Bedrock model factory: prompt caching on, with the cache points Nova accepts.
+
+No network: building a `BedrockModel` only creates the boto3 client, and `format_request` builds
+the Converse request locally (strands 1.69.0, `strands/models/bedrock.py`).
+"""
+
+from typing import Any
+
+import pytest
+from fleet_agent_fakes import make_settings
+
+from robofleet_fleet_agent.config.settings import NOVA_LITE, NOVA_MICRO
+from robofleet_fleet_agent.models.bedrock import build_bedrock_model
+
+TOOL_SPEC: Any = {
+    "name": "get_fleet_live_state",
+    "description": "Latest live state.",
+    "inputSchema": {"json": {"type": "object", "properties": {}}},
+}
+
+
+@pytest.mark.parametrize("model_id", [NOVA_LITE, NOVA_MICRO])
+def test_the_model_caches_the_system_prompt_and_not_the_tools(model_id: str) -> None:
+    settings = make_settings().model_copy(update={"bedrock_model_id": model_id})
+    model = build_bedrock_model(settings)
+
+    cache_config = model.config.get("cache_config")
+    assert cache_config is not None
+    assert cache_config.strategy == "auto"
+    assert cache_config.ttl is None  # Nova rejects a TTL
+
+    request = model.format_request(
+        messages=[{"role": "user", "content": [{"text": "Which robots need attention?"}]}],
+        tool_specs=[TOOL_SPEC],
+        system_prompt_content=[{"text": "You are the fleet assistant."}],
+    )
+    assert request["system"][-1] == {"cachePoint": {"type": "default"}}
+    assert all("cachePoint" not in tool for tool in request["toolConfig"]["tools"])
+    user_content = request["messages"][-1]["content"]
+    assert any("cachePoint" in block for block in user_content)

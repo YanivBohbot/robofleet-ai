@@ -110,8 +110,12 @@ def usage_by_correlation_id(log_path: Path) -> dict[str, tuple[int, int, str | N
             continue
         if not isinstance(entry, dict) or entry.get("msg") != "chat request":
             continue
+        # With prompt caching on, Bedrock reports most input in the two cache fields and
+        # `input_tokens` near 0, so the input used is the sum of the three.
         usage[str(entry.get("correlation_id"))] = (
-            int(entry.get("input_tokens") or 0),
+            int(entry.get("input_tokens") or 0)
+            + int(entry.get("cache_read_tokens") or 0)
+            + int(entry.get("cache_write_tokens") or 0),
             int(entry.get("output_tokens") or 0),
             entry.get("stop_reason"),
         )

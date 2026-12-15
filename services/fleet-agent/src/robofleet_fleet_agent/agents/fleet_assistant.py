@@ -364,7 +364,13 @@ async def _run(
 
     usage = result.metrics.accumulated_usage
     tools_used = _unique(request.tools_used)
-    tokens = (usage.get("inputTokens", 0), usage.get("outputTokens", 0))
+    # The cache counts are present only when Bedrock read or wrote the prompt cache.
+    tokens = (
+        usage.get("inputTokens", 0),
+        usage.get("outputTokens", 0),
+        usage.get("cacheReadInputTokens"),
+        usage.get("cacheWriteInputTokens"),
+    )
     if result.stop_reason == "interrupt":
         # The docs' loop: the run stopped on a proposal, so there is no FleetAnswer; a fixed
         # text and the interrupt itself go back instead.
