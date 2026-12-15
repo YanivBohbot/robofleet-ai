@@ -21,19 +21,22 @@ For each record, in partition order:
    | `operational_status` | if present | if present |
    | `mission_id`, `mission_progress_percent` | if `mission` is present. `mission: null` deletes both | unchanged |
    | `connectivity` | unchanged (telemetry's `payload.connectivity` is link quality, not liveness) | `ONLINE` |
-   | `last_seen_at`, `last_sequence`, `updated_at` | event time, `payload.sequence`, worker clock | same |
-   | ZSET `live:v1:last_seen` | no | score = `occurred_at` in epoch ms (`ZADD GT`) |
+   | `last_seen_at`, `last_sequence`, `last_boot_epoch`, `updated_at` | event time, `payload.sequence`, `payload.boot_epoch` (`0` when absent), worker clock | same |
+   | ZSET `live:v1:last_seen` | only on a newer boot epoch: `ZREM` (the old epoch's score goes) | score = `occurred_at` in epoch ms (`ZADD GT` within one boot epoch, plain `ZADD` on a newer one) |
 
    - **A `null` value is unknown**, so the field is deleted with `HDEL`. It is never written as an empty string.
    - **An optional field the event leaves out is not reported**, so the field keeps its value. For example, a heartbeat never erases the pose.
    - **Numbers** use Python's shortest round-trip form (`12.4`, `1.2e-05`, `42.0`). A NaN or infinite value makes the record invalid.
 4. **Write atomically** with one Lua script (`redis_store.py`), in this order:
    1. Check the key types, and fail before any write if one is wrong (`WRONGTYPE`).
-   2. Read `last_sequence`, and go on only if the incoming `payload.sequence` is greater (**sequence guard**). Sequences are compared byte by byte as decimal strings, which stays exact past 2^53 and does not depend on the locale.
-   3. For a heartbeat, `ZADD GT` into `live:v1:last_seen`.
-   4. `HSET` `last_sequence` (taken from the very value just compared) with the other fields, then `HDEL`.
+   2. Read `last_boot_epoch` (absent: `0`) and `last_sequence`, and compare the pair `(boot_epoch, sequence)` with them (**(epoch, sequence) guard**, [ADR-0018](../../docs/architecture/adr/0018-producer-boot-epoch.md)). Both parts are compared byte by byte as decimal strings, which stays exact past 2^53 and does not depend on the locale.
+      - newer boot epoch: applied (the producer restarted and its sequence is back at 0). Logged once at INFO: `newer producer boot epoch: producer restart, sequence restarts`;
+      - older boot epoch: refused, outcome `stale`. Logged at INFO: `event refused: older producer boot epoch than the stored one`;
+      - same boot epoch: applied only if the sequence is greater (the sequence guard).
+   3. `live:v1:last_seen`: within one boot epoch a heartbeat does `ZADD GT`. A newer boot epoch drops the old score first (plain `ZADD` for a heartbeat, `ZREM` for telemetry), because a restarted simulator replays its scenario clock and its event times can be older.
+   4. `HSET` `last_sequence` and `last_boot_epoch` (the very values just compared) with the other fields, then `HDEL`.
 
-   Telemetry and heartbeats share one per-robot counter. A replayed or older event is a no-op (outcome `stale`). When a refused event is *newer in event time* than the stored `last_seen_at`, the worker logs `stale sequence with a newer event time: producer counter reset?` at INFO (see "Phase 1 limitations").
+   Telemetry and heartbeats share one per-robot counter within a boot epoch. A replayed or older event is a no-op (outcome `stale`). An event without a `boot_epoch` (a schema 1.0 producer) counts as epoch 0. When such an event is refused by the sequence and is *newer in event time* than the stored `last_seen_at`, the worker logs `stale sequence with a newer event time in the same boot epoch: producer counter reset?` at INFO: a producer that resets its counter without a boot epoch.
 5. **Commit the offset** only after that write succeeded. Commits run every `TELEMETRY_COMMIT_EVERY_RECORDS` records or `TELEMETRY_COMMIT_INTERVAL_MS` (also checked inside a batch), plus on shutdown and when partitions are revoked.
    - The worker tracks the partitions it owns, through the assign, revoke and lost callbacks. It skips records of any other partition and never commits for them.
    - **Batch deadline** (150 s, half of `max.poll.interval.ms`): if a batch is still running past it (Redis struggling), the worker seeks each partition back to its first unhandled record and returns to `consume()`. Nothing is skipped, and the group does not evict the worker.
@@ -50,7 +53,7 @@ For each record, in partition order:
 | Kafka broker down | not fatal | librdkafka reconnects by itself and the worker keeps waiting (logged as `kafka client error`). There is no time limit |
 | Fatal Kafka client error (librdkafka says it cannot recover) | fatal | Exit code 1 |
 
-Delivery is **at-least-once**. After a crash, the records written since the last commit come back, and the sequence guard turns them into no-ops. This is not exactly-once processing.
+Delivery is **at-least-once**. After a crash, the records written since the last commit come back, and the (epoch, sequence) guard turns them into no-ops. This is not exactly-once processing.
 
 ## Run
 
@@ -120,7 +123,7 @@ The integration suite checks:
 ## Phase 1 limitations (documented on purpose)
 
 - **No DLQ.** An invalid record is only logged, then skipped. A poison record halts the worker with exit code 3. `dlq.telemetry-ingest` comes in Phase 2.
-- **A producer sequence reset is not handled.** The simulator restarts its per-robot counter at 0 on each run, and a real robot could do the same on a reboot. The guard then refuses its events until the counter passes the stored `last_sequence`, so the live state freezes. The worker only logs this case (INFO). The fix (a producer boot epoch and an `(epoch, sequence)` guard) needs a contract change and an ADR, and is in the Phase 2 backlog. Until then, `FLUSHDB` the dev Redis (or delete `live:v1:*`) after restarting the simulator.
+- **A producer that resets its sequence WITHOUT a boot epoch** (a schema 1.0 producer) still freezes its robot's live state until the counter passes the stored `last_sequence`; the worker only logs it (INFO). Producers on schema 1.1 send `boot_epoch`, and a restart is followed at once (backlog P2-09, fixed 2026-12-14, ADR-0018). A robot that sent a boot epoch once and then sends none is refused for good (epoch 0 is older). To recover, `DEL live:v1:robot:<id>` **and** `ZREM live:v1:last_seen <id>`: a fresh hash takes the `ZADD GT` path, so an old high score would otherwise stay.
 - **No `dedupe:v1:{event_id}` key yet.** The sequence guard alone makes replays harmless for the live hash. Dedupe matters once MongoDB history is written (Phase 2).
 - **Connectivity is only ever set to `ONLINE`,** on a heartbeat. STALE and OFFLINE detection (the liveness monitor) is Phase 2. Live keys have no TTL yet.
 - **No backpressure** (`pause`/`resume`). The Redis write is the only side effect, and it is fast. Pause/resume arrives with the MongoDB batch writer in Phase 2.

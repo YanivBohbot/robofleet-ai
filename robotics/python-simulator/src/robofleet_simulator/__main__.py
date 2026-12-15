@@ -9,6 +9,8 @@ r"""Command line: run a scenario and print its events as JSON lines, or publish 
 SIM_API_BASE_URL), registers the scenario robots with the backend, then publishes to
 robot.telemetry.v1 on KAFKA_BOOTSTRAP_SERVERS. Logs are JSON lines on stderr. On failure it exits
 non-zero with one `robofleet-sim: error: ...` line on stderr.
+--boot-epoch N: payload.boot_epoch of every event (ADR-0018). Kafka mode defaults to its start
+time in Unix ms; stdout mode leaves the field out unless it is given (reproducible output).
 
 Exit codes: 0 success, 1 registration or Kafka failure, 2 usage or configuration error.
 """
@@ -22,6 +24,7 @@ from pathlib import Path
 from . import __version__
 from .config import ConfigError, KafkaModeConfig
 from .engine import Simulation
+from .events import MAX_BOOT_EPOCH
 from .kafka_mode import run_kafka_mode
 from .kafka_sink import KafkaSinkError
 from .logs import configure_logging
@@ -30,6 +33,17 @@ from .scenario import load_scenario
 from .sinks import JsonLinesSink
 
 _PROG = "robofleet-sim"
+
+
+def _boot_epoch(text: str) -> int:
+    """argparse type: an integer from 0 to 2^53 - 1 (the contract's range)."""
+    try:
+        value = int(text, 10)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be an integer") from None
+    if not 0 <= value <= MAX_BOOT_EPOCH:
+        raise argparse.ArgumentTypeError("must be from 0 to 2^53 - 1")
+    return value
 
 
 def _error(message: object) -> None:
@@ -53,6 +67,12 @@ def main(argv: list[str] | None = None) -> int:
         default="stdout",
         help="stdout: JSON lines (default); kafka: register the robots, then publish",
     )
+    parser.add_argument(
+        "--boot-epoch",
+        type=_boot_epoch,
+        default=None,
+        help="payload.boot_epoch (default: Unix ms at start with --sink kafka, none otherwise)",
+    )
     args = parser.parse_args(argv)
     configure_logging()
 
@@ -72,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             producer_instance=args.instance_id,
             producer_version=__version__,
             real_time_factor=args.real_time_factor,
+            boot_epoch=args.boot_epoch,
         )
         stats = asyncio.run(simulation.run(args.duration_s))
         print(
@@ -88,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
                 duration_s=args.duration_s,
                 real_time_factor=args.real_time_factor,
                 instance_id=args.instance_id,
+                boot_epoch=args.boot_epoch,
             )
         )
     except (RegistrationError, KafkaSinkError) as error:

@@ -103,3 +103,39 @@ def test_kafka_mode_success_prints_the_summary(
     assert seen["duration_s"] == 2.0
     assert seen["real_time_factor"] == 0.0
     assert seen["config"].credentials.password == PASSWORD
+    assert seen["boot_epoch"] is None  # kafka mode then reads the wall clock once, at boot
+
+
+def test_boot_epoch_option_reaches_kafka_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIM_API_PASSWORD", PASSWORD)
+    seen: dict[str, Any] = {}
+
+    async def fake_run(scenario: Any, config: Any, **kwargs: Any) -> KafkaRunReport:
+        seen.update(kwargs)
+        return KafkaRunReport(
+            stats=RunStats(steps=0, emitted=0, dropped=0), registered=[], delivered=0
+        )
+
+    monkeypatch.setattr(cli, "run_kafka_mode", fake_run)
+    assert main([*KAFKA_ARGS, "--boot-epoch", "1796981400000"]) == 0
+    assert seen["boot_epoch"] == 1_796_981_400_000
+
+
+def test_boot_epoch_option_stamps_stdout_events(capsys: pytest.CaptureFixture[str]) -> None:
+    assert (
+        main([str(SCENARIO), "--duration-s", "1", "--real-time-factor", "0", "--boot-epoch", "9"])
+        == 0
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines
+    assert {json.loads(line)["payload"]["boot_epoch"] for line in lines} == {9}
+
+
+@pytest.mark.parametrize("value", ["-1", "9007199254740992", "abc", "1.5"])
+def test_boot_epoch_option_refuses_values_outside_the_contract(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main([str(SCENARIO), "--boot-epoch", value])
+    assert exit_info.value.code == 2
+    assert "--boot-epoch" in capsys.readouterr().err

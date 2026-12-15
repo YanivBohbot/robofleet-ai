@@ -56,7 +56,12 @@
     "last_sequence": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)$",
-      "description": "payload.sequence of the newest event applied. The worker writes only when the incoming sequence is greater (sequence guard)."
+      "description": "payload.sequence of the newest event applied. The worker writes only when the incoming (boot_epoch, sequence) pair is greater than (last_boot_epoch, last_sequence) (ADR-0018)."
+    },
+    "last_boot_epoch": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$",
+      "description": "payload.boot_epoch of the newest event applied (\"0\" for an event without one). Absent in hashes written before ADR-0018: read as \"0\"."
     },
     "updated_at": {
       "$ref": "../common.v1.schema.json#/$defs/Timestamp",

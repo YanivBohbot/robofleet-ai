@@ -28,6 +28,8 @@ export interface LiveHashV1 {
   mission_progress_percent?: string;
   last_seen_at: string;
   last_sequence: string;
+  /** Absent in hashes written before ADR-0018 (producer boot epoch): read it as "0". */
+  last_boot_epoch?: string;
   updated_at: string;
 }
 
@@ -47,6 +49,7 @@ export const LIVE_HASH_FIELDS = [
   'mission_progress_percent',
   'last_seen_at',
   'last_sequence',
+  'last_boot_epoch',
   'updated_at',
 ] as const satisfies readonly Field[];
 
@@ -121,6 +124,7 @@ const CHECKS: Record<Field, Check> = {
   mission_progress_percent: decimal,
   last_seen_at: timestamp,
   last_sequence: matches(SEQUENCE),
+  last_boot_epoch: matches(SEQUENCE),
   updated_at: timestamp,
 };
 

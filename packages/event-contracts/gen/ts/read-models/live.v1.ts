@@ -39,9 +39,13 @@ export interface LiveRobotStateV1 {
    */
   last_seen_at: string;
   /**
-   * payload.sequence of the newest event applied. The worker writes only when the incoming sequence is greater (sequence guard).
+   * payload.sequence of the newest event applied. The worker writes only when the incoming (boot_epoch, sequence) pair is greater than (last_boot_epoch, last_sequence) (ADR-0018).
    */
   last_sequence: string;
+  /**
+   * payload.boot_epoch of the newest event applied ("0" for an event without one). Absent in hashes written before ADR-0018: read as "0".
+   */
+  last_boot_epoch?: string;
   /**
    * Worker wall-clock time of the last write.
    */

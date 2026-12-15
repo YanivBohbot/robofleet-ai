@@ -8,9 +8,11 @@
 //              its variables are missing or refused, the demo goes on without the
 //              maintenance-history tool and says why)
 //   2. start:  backend and telemetry worker; wait until the worker has consumed the backlog of
-//              earlier runs (otherwise it would rewrite old sequences after the reset)
-//   3. reset:  delete the Redis `live:v1:*` keys (known limitation P2-09: a restarted simulator
-//              starts its sequence at 0, and the worker would ignore it until it passed the old one)
+//              earlier runs (otherwise it would write old robots and poses back after the reset)
+//   3. reset:  delete the Redis `live:v1:*` keys, for a clean slate (no robot or pose left over
+//              from an earlier run). Not needed for the restart freeze any more (P2-09, fixed by
+//              ADR-0018): each simulator run carries a newer boot epoch, which the worker follows
+//              at once even with the keys kept (--keep-live-state)
 //   4. start:  AI assistant (the Strands fleet agent, ADR-0017, on 8100), dashboard, simulator
 //
 // Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.

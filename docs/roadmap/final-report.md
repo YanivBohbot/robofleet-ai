@@ -59,7 +59,7 @@ flowchart LR
 
 These parts have their full design in the docs and ADRs. None of their code exists:
 
-- **Phase 2, event hardening:** MongoDB history, dedupe, DLQ, backpressure, liveness monitor (STALE and OFFLINE), the sequence-reset fix (P2-09).
+- **Phase 2, event hardening:** MongoDB history, dedupe, DLQ, backpressure, liveness monitor (STALE and OFFLINE). The sequence-reset fix (P2-09) was built afterwards, on 2026-12-14 (ADR-0018).
 - **Phase 3, the rest:** the WebSocket gateway with conflation (the dashboard polls instead).
 - **Phase 4, missions and control:** state machines, outbox, control leases, the direct robot command channel, the simulated safety controller, teleoperation, incidents.
 - **Phase 5, service extraction:** API gateway, OIDC, service credentials.
@@ -72,7 +72,7 @@ These parts have their full design in the docs and ADRs. None of their code exis
 
 | Limitation | Effect | Planned fix |
 |---|---|---|
-| Sequence reset after a simulator restart (P2-09) | The live state freezes until the new sequence passes the stored one. `pnpm demo` deletes the `live:v1` keys at start to avoid it | A producer boot epoch in the contract and an `(epoch, sequence)` guard, with an ADR |
+| Sequence reset after a simulator restart (P2-09) | The live state froze until the new sequence passed the stored one. `pnpm demo` deleted the `live:v1` keys at start to avoid it | **Fixed 2026-12-14** ([ADR-0018](../architecture/adr/0018-producer-boot-epoch.md)): a producer boot epoch in the contract (1.1) and an `(epoch, sequence)` guard |
 | No STALE/OFFLINE | A robot that stopped sending stays ONLINE. The dashboard flags a robot more than 5 s behind the newest one, on the simulator clock | Liveness monitor (P2-06) |
 | Polling instead of WebSocket | One request per second per open dashboard | WebSocket gateway (Phase 3) |
 | No rate limit on the robot routes | Any authenticated caller can poll as fast as the server answers | Per-user limit in Redis before any non-local exposure |

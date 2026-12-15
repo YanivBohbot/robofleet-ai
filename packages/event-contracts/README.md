@@ -45,15 +45,15 @@ After any schema change, run `pnpm --filter @robofleet/event-contracts gen` and 
 4. **Units and frames.** SI units, with the unit as a field-name suffix (`_m`, `_mps`, `_rad`, `_c`, `_v`, `_ms`). Poses follow ROS REP-103 in the `map` frame (REP-105).
 5. **Faulted sensors.** A sensor value is `null` when that sensor is faulted, and the sensor's name appears in `sensor_faults`. Consumers must never read `null` as zero.
 6. **Every schema change comes with fixtures.** Add at least one valid fixture and one invalid fixture.
-7. **One sequence counter per robot.** Telemetry and heartbeat share `payload.sequence`: it increases strictly across both event types, so the `live:v1` sequence guard (write only if newer) is correct.
+7. **One sequence counter per robot and boot.** Telemetry and heartbeat share `payload.sequence`: it increases strictly across both event types within one producer boot. Since 1.1 they also carry an optional `payload.boot_epoch`, greater after every producer restart (absent = 0). Consumers order a robot's events by `(boot_epoch, sequence)`, so the `live:v1` guard (write only if newer) stays correct when a restarted producer starts its counter at 0 again ([ADR-0018](../../docs/architecture/adr/0018-producer-boot-epoch.md)).
 8. **Patterns are portable.** Every `pattern` runs on three regex engines (JS `u` mode, Python `re`, Rust `regex` in pydantic-core): use `[0-9]` instead of `\d`, anchor with `^…$`, and never use lookarounds or backreferences.
 
 ## Event coverage
 
 | Event type | Schema | Topic |
 |---|---|---|
-| robot.telemetry.received | ✅ v1 | robot.telemetry.v1 |
-| robot.heartbeat.received | ✅ v1 | robot.telemetry.v1 |
+| robot.telemetry.received | ✅ v1 (1.1: `boot_epoch`) | robot.telemetry.v1 |
+| robot.heartbeat.received | ✅ v1 (1.1: `boot_epoch`) | robot.telemetry.v1 |
 | robot.registered | ✅ v1 | robot.lifecycle.v1 |
 | robot.connected | ✅ v1 | robot.lifecycle.v1 |
 | robot.disconnected | ✅ v1 | robot.lifecycle.v1 |

@@ -27,8 +27,11 @@ SCHEMAS = ROOT / "packages" / "event-contracts" / "schemas"
 
 # Golden run: warehouse-1, seed 42, 180 simulated seconds. Changing a model on purpose means
 # updating this hash in the same PR, with the reason in the PR description (testing strategy).
+# 2026-12-14 (ADR-0018): schema_version "1.0" -> "1.1" is the only byte change (the golden run
+# injects no boot epoch); with the constant set back to "1.0" the run gives the previous hash
+# defc091b4c233ea9194a09cda0b0de571d8eb72848d866390f5924b83f357075.
 GOLDEN_DURATION_S = 180.0
-GOLDEN_SHA256 = "defc091b4c233ea9194a09cda0b0de571d8eb72848d866390f5924b83f357075"
+GOLDEN_SHA256 = "489942f88fd29cd4dd800a3a4960516dbac343ead0d31a54056c9e3590226358"
 GOLDEN_EMITTED = 2610
 
 Event = dict[str, Any]
@@ -185,3 +188,52 @@ def test_run_correlation_id_is_the_one_every_event_carries() -> None:
     # Used before the run (registration requests, logs), so it must match the events exactly.
     scenario = load_scenario(SCENARIO)
     assert {e["correlation_id"] for e in _events(_golden())} == {run_correlation_id(scenario)}
+
+
+# --- producer boot epoch (ADR-0018) ------------------------------------------------------------
+
+BOOT_EPOCH = 1_796_981_400_000
+
+
+def test_every_event_carries_the_injected_boot_epoch() -> None:
+    sink = InMemorySink()
+    simulation = Simulation(
+        load_scenario(SCENARIO), sink, real_time_factor=0, boot_epoch=BOOT_EPOCH
+    )
+    asyncio.run(simulation.run(5.0))
+    events = _events(sink)
+    assert {e["event_type"] for e in events} == {
+        "robot.telemetry.received",
+        "robot.heartbeat.received",
+    }
+    assert {e["payload"]["boot_epoch"] for e in events} == {BOOT_EPOCH}
+    assert {e["schema_version"] for e in events} == {"1.1"}
+    validators = _validators()
+    for event in events:
+        assert list(validators[event["event_type"]].iter_errors(event)) == []
+
+
+def test_the_boot_epoch_changes_nothing_else_in_a_run() -> None:
+    plain = _events(_run(load_scenario(SCENARIO), 5.0))
+    sink = InMemorySink()
+    asyncio.run(
+        Simulation(load_scenario(SCENARIO), sink, real_time_factor=0, boot_epoch=7).run(5.0)
+    )
+    with_epoch = _events(sink)
+    for event in with_epoch:
+        assert event["payload"].pop("boot_epoch") == 7
+    assert with_epoch == plain  # same sequences (from 0), times, ids and values
+
+
+def test_without_an_injected_boot_epoch_the_field_is_left_out() -> None:
+    # The deterministic default (stdout runs, golden hash): no wall clock, no boot epoch.
+    events = _events(_run(load_scenario(SCENARIO), 2.0))
+    assert events
+    assert all("boot_epoch" not in e["payload"] for e in events)
+    assert {e["schema_version"] for e in events} == {"1.1"}
+
+
+@pytest.mark.parametrize("boot_epoch", [-1, 2**53])
+def test_a_boot_epoch_outside_the_contract_is_refused(boot_epoch: int) -> None:
+    with pytest.raises(ValueError, match="boot_epoch"):
+        Simulation(load_scenario(SCENARIO), InMemorySink(), boot_epoch=boot_epoch)

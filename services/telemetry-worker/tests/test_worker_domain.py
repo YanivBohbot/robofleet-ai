@@ -191,3 +191,25 @@ def test_format_timestamp_converts_other_offsets_to_utc() -> None:
 def test_fixture_helper_builds_the_canonical_fixture() -> None:
     # Guard for the helper the other tests rely on.
     assert json.loads(telemetry_event())["payload"]["sequence"] == 1842
+
+
+# --- producer boot epoch (ADR-0018) ------------------------------------------------------------
+
+
+def test_telemetry_and_heartbeat_carry_the_producer_boot_epoch() -> None:
+    epoch = 1_796_981_400_000
+    assert from_telemetry(_telemetry(boot_epoch=epoch), NOW).boot_epoch == epoch
+    assert from_heartbeat(_heartbeat(boot_epoch=epoch), NOW).boot_epoch == epoch
+
+
+def test_an_event_without_a_boot_epoch_is_epoch_zero() -> None:
+    # Producers older than schema 1.1 send none: they compare as epoch 0.
+    assert from_telemetry(_telemetry(), NOW).boot_epoch == 0
+    assert from_heartbeat(_heartbeat(), NOW).boot_epoch == 0
+
+
+def test_the_boot_epoch_is_never_a_hash_field_of_the_update() -> None:
+    # The store writes last_boot_epoch itself, from update.boot_epoch, inside the guard.
+    update = from_telemetry(_telemetry(boot_epoch=7), NOW)
+    assert "last_boot_epoch" not in update.set_fields
+    assert "boot_epoch" not in update.set_fields

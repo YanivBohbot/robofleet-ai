@@ -140,6 +140,7 @@ describe('live-hash.ts mirrors live.v1.schema.json (drift guard)', () => {
       last_seen_at: TIMESTAMP_PATTERN,
       updated_at: TIMESTAMP_PATTERN,
       last_sequence: SEQUENCE_PATTERN,
+      last_boot_epoch: SEQUENCE_PATTERN,
     };
     for (const field of LIVE_HASH_FIELDS) {
       expect({ field, pattern: resolved(field).pattern }).toEqual({

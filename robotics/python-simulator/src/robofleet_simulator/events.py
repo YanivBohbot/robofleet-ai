@@ -16,7 +16,10 @@ from .ids import rfc3339_ms, unix_ms, uuid7
 from .robot import Mode, Robot
 from .scenario import Sensor
 
-SCHEMA_VERSION = "1.0"
+# 1.1: payload.boot_epoch (optional, ADR-0018). Declared even when a run has no boot epoch: this
+# producer implements the 1.1 contract, where the field is optional.
+SCHEMA_VERSION = "1.1"
+MAX_BOOT_EPOCH = 2**53 - 1  # the contract's maximum (exact in every language)
 PRODUCER_SERVICE = "python-simulator"
 # The schema bounds yaw to +-3.14159266; rounding pi to 6 decimals would exceed it.
 _YAW_LIMIT = 3.141592
@@ -36,7 +39,13 @@ def _status(robot: Robot) -> str:
 
 
 class EventFactory:
-    """Builds envelopes. One per run; the per-robot sequence counters live here."""
+    """Builds envelopes. One per run; the per-robot sequence counters live here.
+
+    `boot_epoch` (ADR-0018) identifies this producer run: the counters start at 0 on each run, so
+    consumers order a robot's events by (boot_epoch, sequence). It is producer identity, like the
+    instance id, and is injected (never read from a clock here). None leaves the field out.
+    Not to be confused with `epoch`, the wall-clock instant of sim time 0.
+    """
 
     def __init__(
         self,
@@ -44,7 +53,11 @@ class EventFactory:
         producer_instance: str,
         producer_version: str,
         correlation_id: str,
+        boot_epoch: int | None = None,
     ) -> None:
+        if boot_epoch is not None and not 0 <= boot_epoch <= MAX_BOOT_EPOCH:
+            raise ValueError("boot_epoch must be an integer from 0 to 2^53 - 1")
+        self._boot_epoch = boot_epoch
         self._epoch = epoch
         self._producer = {
             "service": PRODUCER_SERVICE,
@@ -62,6 +75,9 @@ class EventFactory:
         value = self._sequence.get(robot_id, -1) + 1
         self._sequence[robot_id] = value
         return value
+
+    def _boot(self) -> Json:
+        return {} if self._boot_epoch is None else {"boot_epoch": self._boot_epoch}
 
     def _envelope(
         self,
@@ -99,6 +115,7 @@ class EventFactory:
         motor_current_a = 0.4 + 2.0 * moving
         payload: Json = {
             "robot_id": robot.robot_id,
+            **self._boot(),
             "sequence": self.next_sequence(robot.robot_id),
             "pose": None
             if Sensor.pose in faulted
@@ -150,6 +167,7 @@ class EventFactory:
     def heartbeat(self, robot: Robot, now_ms: int, id_rng: np.random.Generator) -> Json:
         payload: Json = {
             "robot_id": robot.robot_id,
+            **self._boot(),
             "sequence": self.next_sequence(robot.robot_id),
             "uptime_s": _round(now_ms / 1000, 3),
             "operational_status": _status(robot),

@@ -22,7 +22,7 @@ uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehou
 
 1. The simulator logs in **once** with its service account (ADMIN role, ADR-0011).
 2. It registers each scenario robot with `POST /api/v1/robots`. A restart creates no duplicates: the backend answers 200 for an identical robot. A 409 (same serial, different attributes) stops the run.
-3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode.
+3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode run with the same `--boot-epoch`. Every Kafka-mode event carries `payload.boot_epoch`: the Unix time in ms at which the run started (or `--boot-epoch N`), so a restarted simulator updates the live state at once while its sequences start again at 0 (ADR-0018). Stdout mode leaves the field out unless `--boot-epoch` is given, so its output stays reproducible.
 4. At the end it flushes. If any event failed or stayed undelivered, it exits 1.
 
 | Variable | Default | Notes |
@@ -47,7 +47,7 @@ The capabilities sent for every simulated robot are fixed (`SIM_CAPABILITIES` in
 | `clock.py` | `SimClock`: fixed integer-millisecond steps, with optional real-time pacing |
 | `scenario.py` | Strict YAML scenario model: unknown keys and rates that are not a whole number of steps are errors |
 | `robot.py` | Unicycle kinematics, waypoint following with a proportional heading controller, return-to-dock and charging, first-order thermal model |
-| `events.py` | Envelopes for `robot.telemetry.received` and `robot.heartbeat.received`, with one per-robot sequence counter; canonical JSON |
+| `events.py` | Envelopes for `robot.telemetry.received` and `robot.heartbeat.received` (schema 1.1), with one per-robot sequence counter and the injected `boot_epoch` (ADR-0018); canonical JSON |
 | `ids.py` | Seeded UUIDv7, exact Unix milliseconds, and RFC 3339 timestamps with millisecond precision |
 | `sinks.py` | The `TelemetrySink` port, plus `InMemorySink` (with a digest) and `JsonLinesSink` |
 | `kafka_sink.py` | `KafkaSink`: classic `confluent_kafka.Producer`, `acks=all`, idempotence, a `poll(0)` task, flush in a thread at close |

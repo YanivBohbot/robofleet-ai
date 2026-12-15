@@ -21,10 +21,18 @@ class AggregateType(StrEnum):
 
 class Payload(BaseModel):
     robot_id: common_v1_schema.RobotId
+    boot_epoch: Annotated[
+        StrictInt | None,
+        Field(
+            description="Producer boot epoch (schema 1.1, optional): an opaque integer that is greater after every producer restart (the simulator uses the Unix time in milliseconds of its start; a real robot may use a persisted boot counter). The pair (boot_epoch, sequence) orders a robot's events: a newer boot_epoch wins and restarts the sequence (ADR-0018). Absent means epoch 0 (producers older than 1.1). At most 2^53 - 1, so every language reads it exactly.",
+            ge=0,
+            le=9007199254740991,
+        ),
+    ] = None
     sequence: Annotated[
         StrictInt,
         Field(
-            description="Per-robot counter shared by telemetry and heartbeat events: one counter per robot, strictly increasing across both event types. Consumers use it for gap detection and to ignore stale or redelivered samples (the live:v1 sequence guard).",
+            description="Per-robot counter shared by telemetry and heartbeat events: one counter per robot, strictly increasing across both event types within one boot_epoch (it may restart at 0 when boot_epoch grows). Consumers use it for gap detection and to ignore stale or redelivered samples (the live:v1 (boot_epoch, sequence) guard).",
             ge=0,
         ),
     ]

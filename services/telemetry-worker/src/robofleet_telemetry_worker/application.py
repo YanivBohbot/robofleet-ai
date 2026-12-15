@@ -19,7 +19,8 @@ Error classification (ADR-0006):
   such records to the DLQ instead.
 
 Delivery is at-least-once: a crash between the Redis write and the commit replays records, and the
-sequence guard turns the replays into no-ops (outcome `stale`).
+(boot_epoch, sequence) guard turns the replays into no-ops (outcome `stale`). A producer restart
+(a newer boot epoch, ADR-0018) wins at once, and the records of its previous boot are refused.
 """
 
 import asyncio
@@ -58,17 +59,33 @@ _log = get_logger("worker")
 
 class Outcome(StrEnum):
     APPLIED = "applied"
-    STALE = "stale"  # sequence guard: not newer than the stored last_sequence
+    STALE = "stale"  # guard: (boot_epoch, sequence) not newer than the stored pair
     INVALID = "invalid"
     IGNORED = "ignored"
 
 
 class WriteResult(StrEnum):
     APPLIED = "applied"
+    # Applied with a newer producer boot epoch than the stored one: the producer restarted, and its
+    # sequence started again (ADR-0018).
+    APPLIED_NEW_EPOCH = "applied_new_epoch"
     STALE = "stale"
-    # Stale by sequence, yet the event time is newer than the stored last_seen_at: the producer's
-    # counter was probably reset (simulator restart, robot reboot). See backlog P2 (sequence epoch).
+    # Same boot epoch and a stale sequence, yet the event time is newer than the stored
+    # last_seen_at: the producer probably reset its counter WITHOUT a new boot epoch (a producer
+    # older than schema 1.1, which sends no boot epoch).
     STALE_NEWER_EVENT_TIME = "stale_newer_event_time"
+    # Refused: an older boot epoch than the stored one (a record from before a producer restart).
+    STALE_OLD_EPOCH = "stale_old_epoch"
+
+
+_APPLIED = frozenset({WriteResult.APPLIED, WriteResult.APPLIED_NEW_EPOCH})
+_INFO_LOGS = {
+    WriteResult.APPLIED_NEW_EPOCH: "newer producer boot epoch: producer restart, sequence restarts",
+    WriteResult.STALE_OLD_EPOCH: "event refused: older producer boot epoch than the stored one",
+    WriteResult.STALE_NEWER_EVENT_TIME: (
+        "stale sequence with a newer event time in the same boot epoch: producer counter reset?"
+    ),
+}
 
 
 class StoreUnavailableError(Exception):
@@ -191,14 +208,16 @@ class RecordProcessor:
                 return Outcome.INVALID
             # StoreUnavailableError (retryable) and StoreRejectedError (poison) propagate.
             result = await self._store.apply(update)
-            outcome = Outcome.APPLIED if result is WriteResult.APPLIED else Outcome.STALE
-            if result is WriteResult.STALE_NEWER_EVENT_TIME:
+            outcome = Outcome.APPLIED if result in _APPLIED else Outcome.STALE
+            message = _INFO_LOGS.get(result)
+            if message is not None:
                 _log.info(
-                    "stale sequence with a newer event time: producer counter reset?",
+                    message,
                     extra={
                         "fields": {
                             **where,
                             "robot_id": update.robot_id,
+                            "boot_epoch": update.boot_epoch,
                             "sequence": update.sequence,
                         }
                     },
@@ -211,6 +230,7 @@ class RecordProcessor:
                         "outcome": outcome.value,
                         "event_type": event.event_type,
                         "robot_id": update.robot_id,
+                        "boot_epoch": update.boot_epoch,
                         "sequence": update.sequence,
                     }
                 },

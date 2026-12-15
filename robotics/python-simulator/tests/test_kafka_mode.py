@@ -196,3 +196,50 @@ def test_the_http_client_ignores_proxy_and_netrc_settings(monkeypatch: pytest.Mo
     [kwargs] = built
     assert kwargs["trust_env"] is False
     assert kwargs["base_url"] == CONFIG.api_base_url
+
+
+# --- producer boot epoch (ADR-0018) ------------------------------------------------------------
+
+
+def _run_with_epoch(producer: FakeProducer, **epoch_args: Any) -> None:
+    async def no_sleep(_: float) -> None:
+        return None
+
+    asyncio.run(
+        run_kafka_mode(
+            load_scenario(SCENARIO),
+            CONFIG,
+            duration_s=2.0,
+            real_time_factor=0,
+            instance_id="sim-1",
+            transport=FakeBackend().transport(),
+            producer_factory=lambda _servers, _client: producer,
+            retry=RetryPolicy(max_attempts=2, base_delay_s=0.0),
+            sleep=no_sleep,
+            **epoch_args,
+        )
+    )
+
+
+def test_kafka_mode_stamps_every_event_with_the_boot_time_in_ms() -> None:
+    producer = FakeProducer()
+    reads: list[int] = []
+
+    def wall_clock_ms() -> int:
+        reads.append(1)
+        return 1_796_981_400_123
+
+    _run_with_epoch(producer, wall_clock_ms=wall_clock_ms)
+    assert len(reads) == 1  # read once, at boot: one epoch for the whole run
+    epochs = {json.loads(r["value"])["payload"]["boot_epoch"] for r in producer.produced}
+    assert epochs == {1_796_981_400_123}
+
+
+def test_kafka_mode_uses_an_explicit_boot_epoch_instead_of_the_clock() -> None:
+    producer = FakeProducer()
+
+    def must_not_read() -> int:
+        raise AssertionError("the wall clock must not be read")
+
+    _run_with_epoch(producer, boot_epoch=42, wall_clock_ms=must_not_read)
+    assert {json.loads(r["value"])["payload"]["boot_epoch"] for r in producer.produced} == {42}
