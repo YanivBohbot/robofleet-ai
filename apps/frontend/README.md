@@ -204,15 +204,21 @@ The views only use APIs that already exist, and **they only display data**. Comm
 
 ![3D floor view, a robot selected in the scene](../../docs/assets/dashboard-3d.png)
 
-The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor with a 1 m grid (5 m major lines), the two docks, the A-B-C-D loop as dashed floor tape, waypoints A to E, and one stylised robot per known pose. The code is in `src/fleet3d/`.
+This screenshot still shows the code-built robots, without the warehouse scenery. `e2e/floor-3d.spec.ts` will replace it the next time it runs against the stack.
+
+The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor with a 1 m grid (5 m major lines), the two docks, the A-B-C-D loop as dashed floor tape, waypoints A to E, and one robot per known pose, drawn with a CC0 glTF model (2026-12-14, in review). Around them is a decorative warehouse: walls, loading doors, pallet racking, shelving and props (2026-12-15, in review, see [Warehouse scenery](#warehouse-scenery)). The code is in `src/fleet3d/`.
 
 - **Frame transform.** The API sends REP-103 poses in the `map` frame (x east, y north, yaw counter-clockwise about +z). three.js is y-up, so `sceneGeometry.ts` maps (x, y) to scene (x, 0, -y). That transform is a proper rotation (-90° about +x), so the yaw becomes the same angle about scene +y. The tests check this against three.js itself: yaw 0 faces +x, and yaw +π/2 faces map north, which is scene -z.
 - **Same constants as the 2D map.** The floor size, docks, waypoints and the route (`ROUTE_LOOP`) come from `src/fleet/mapGeometry.ts`. The status colours, the legend and the 5 s staleness rule are the 2D map's.
   - The colours are read at runtime from the CSS tokens of `styles.css`, through a probe element, so nothing is copied.
   - They follow the light or dark theme, and `flat` turns off tone mapping, so the colours match the legend.
 - **Robots.**
-  - A chassis in the status colour, a deck, a lidar puck, wheels, a nose wedge and a heading arrow on the floor. They are built in code, with no downloaded models.
-  - They are drawn about 1.3 times the size of a compact AMR so they stay readable. The table has the exact poses.
+  - Each robot is a glTF model: "Rover" by Quaternius, CC0 1.0, from [Poly Pizza](https://poly.pizza/m/tzOLXetacM). The file is `public/models/amr-rover.glb` (331 KB, 5,242 triangles, unmodified). Source, licence, date and SHA-256 are in [`public/models/LICENSE.md`](public/models/LICENSE.md). It is a stylised wheeled rover, not a real vendor's robot.
+  - Under each robot, a disc in the status colour and a heading arrow on the floor carry the status. The model keeps its own colours. The disc, the arrow and the selection ring sit just above the dock tops (0.03 m), so a robot on a dock or a waypoint keeps them visible.
+  - `RobotModel.tsx` loads the file once with drei's `useGLTF`, with Draco and meshopt off so no decoder is fetched from a CDN. The download is preloaded when the 3D chunk loads. Each robot draws a `scene.clone()`, so the 5 robots share one set of geometry, texture and materials. A stale robot gets translucent twins of those materials, built once.
+  - **Scale.** `robotModelFit.ts` reads the model's bounds once and scales it uniformly to 1.3 m along the heading, wheels included. That is close to the code-built robot (a 1.15 m chassis, 1.44 m to the nose tip). The width (about 1.15 m) and the height (about 1.2 m) follow from the model's own proportions. The footprint is centred, and the wheels rest on the floor. Robots are drawn about 1.3 times the size of a compact AMR so they stay readable. The table has the exact poses.
+  - **Heading.** The model's front (windshield and headlights) is its +z axis. A +π/2 turn about scene +y puts it on the robot's local +x, which is the REP-103 heading once the yaw is applied. A unit test checks the turn with three.js. Renders with mocked poses at yaw 0, π and -π/2 showed the windshield on the side of the floor arrow. At yaw π/2 (driving away from the camera), the rear faced the camera. The windshield is the large dark pane; in the source preview it is on the same face as the amber headlights.
+  - **Fallback.** While the model loads, or if it fails (404, network error, corrupt file), each robot is drawn with the code-built body. That body is a chassis in the status colour, a deck, a lidar puck, wheels and a nose wedge. The label, the click target, the selection ring and the glide sit outside that error boundary, so selection keeps working. A failure logs one console warning and is not retried before the next page load.
   - A label (01 to 05) floats above each robot. A robot more than 5 s behind the newest one becomes translucent. A robot with no pose is not drawn, and the legend counts it.
 - **Selection.** Clicking a robot selects it, through the same state as the table and the 2D map. The selected robot gets a floor ring and an outlined label.
   - Each robot has one invisible 10-sided cylinder as its click target. Only these cylinders are raycast, so pointer events stay cheap.
@@ -227,15 +233,49 @@ The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor w
   - "Reset view" goes back to the opening view.
 - **Labels.** The labels are plain DOM spans over the canvas, in the main React tree. Each rendered frame moves them to their projected position. drei's `<Html>` was tried first and dropped: it creates one React root per label, and under `StrictMode`'s double mount in dev one label could end up empty.
 
+### Warehouse scenery
+
+**Decoration only.** The simulator has no obstacles: robots do not see, avoid or bump into any of this. The scenery makes the view read as a warehouse. The legend says so too.
+
+- **What is drawn.**
+  - A concrete floor: a generated mottling texture, multiplied with the theme's floor colour.
+  - Yellow lane lines along the storage aisles.
+  - Hatched zones: around the docks, and in front of the two loading doors.
+  - Chargers on the west wall, behind the docks.
+  - Tall north and east walls. The north wall has two loading doors: Kenney door frames with roller shutters.
+  - Low south and west walls, so the opening camera never looks through a tall wall.
+  - Pallet racking with pallets and cartons. Light shelving with cartons. Stacked pallets, carton stacks and cones.
+  - Roof trusses along the tall walls and across the east storage, with pendant lamps under them.
+- **Placement from the scenario, not guessed.** `warehouseLayout.ts` copies each robot's start, route and dock from `warehouse-1.yaml`. A test checks that copy against the file.
+  - It computes where a robot can be: every drive (start to route[0], then around the loop), every straight dock return from any point of those drives (the triangles dock-P-Q), every drive back from the dock to a waypoint, the docks and the waypoints.
+  - Every solid item, lane line, loading zone and lamp keeps **1.5 m** from that area. That is the drawn robot's half-diagonal (about 0.87 m) plus the 0.8 m a corner can bulge at 1.2 m/s and 1.5 rad/s, rounded up.
+  - So the scenery sits in the free strips the scenario leaves: east of x = 31.5 m, north of y = 21.5 m (except near robot 5's start), and a wedge in the west, stepped back from the docks-to-D diagonal.
+  - The chargers and the dock hatch are the only items that touch a dock, on purpose.
+- **Models.** Eight CC0 glTF files: pallet, carton, carton stack, shelving unit, pendant lamp and roof truss by Quaternius, a door frame by Kenney, and a traffic cone by Quaternius. Together they weigh 135 KB. Sources, dates and SHA-256 are in [`public/models/LICENSE.md`](public/models/LICENSE.md).
+  - The pallet racking, walls, shutters, markings and chargers are built in code, because no CC0 racking or shutter model was found.
+  - Each model is loaded once and drawn as one `InstancedMesh` per material, whatever the copy count. Repeated boxes (uprights, beams, walls, lanes) are instanced too.
+  - Each model has its own error boundary. A missing file removes only that prop; robots and selection are not affected.
+- **Walls you can see through from outside.** The tall walls are one-sided planes that face the hall. Orbit behind one and it disappears (back-face culling), like a cut-away model, so it never hides the robots.
+- **Look.**
+  - Hemisphere light (cool sky, warm bounce) plus one warm key light with shadows. Shadows are cast only by robots, rack uprights, cartons, shelving and chargers.
+  - A light fog from 55 m to 170 m from the camera, so only the far end of the hall fades.
+  - Light and dark themes have their own wall colours and light levels. The racking, pallets and cartons keep their real colours.
+- **Cost, measured on 2026-12-15.**
+  - Method: headless Chromium on SwiftShader (software WebGL), mocked API, 5 robots. WebGL draw calls were counted per frame, all passes including the shadow map, at the opening view after "Reset view".
+  - Before the scenery (glTF robots only): 70 draw calls and 74,275 triangles per frame.
+  - With the scenery: 108 draw calls and 146,561 triangles per frame.
+  - `frameloop="demand"` is unchanged, so a still scene draws nothing.
+
 ### Lazy loading
 
-`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-13, after the colourful redesign. Before it, the entry chunk was 328.40 kB (98.32 kB gzip) and the CSS 27.21 kB (6.07 kB gzip):
+`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-13, after the colourful redesign. Before it, the entry chunk was 328.40 kB (98.32 kB gzip) and the CSS 27.21 kB (6.07 kB gzip). The 3D chunk was re-measured on 2026-12-14, after the glTF robots were added: it grew from 947.39 kB (251.81 kB gzip) because of the glTF loader. On 2026-12-15 the warehouse scenery added 11.2 kB more (1,022.59 kB to 1,033.80 kB). The entry chunk did not change:
 
 | Chunk | Size | gzip |
 |---|---|---|
 | `index-*.js` (initial) | 346.79 kB | 104.22 kB |
 | `index-*.css` | 37.93 kB | 8.26 kB |
-| `Warehouse3D-*.js` (on first 3D use) | 947.39 kB | 251.81 kB |
+| `Warehouse3D-*.js` (on first 3D use) | 1,033.80 kB | 278.24 kB |
+| `models/*.glb` (fetched with the 3D chunk: the robot, then 8 scenery models) | 466.49 kB (331.29 + 135.20) | not compressed by Vite |
 
 Vite warns that the 3D chunk is over 500 kB. The warning is left on, because that chunk is separate: it is fetched only when the 3D view is shown, and never without WebGL.
 
@@ -269,7 +309,7 @@ In the same run, the browser console showed:
 
 ### Limits
 
-- Fixed to warehouse-1, like the 2D map. There are no shelves or walls, because the scenario has none.
+- Fixed to warehouse-1, like the 2D map. The racks, walls and props are decoration placed around the scenario's paths. The scenario itself has no obstacles, and the robots do not see them.
 - The drawn pose lags the data by about the glide time constant. The table and the detail panel always show the raw values.
 - The click target is larger than the robot, so robots closer than about 2 m apart (for example two on one dock) can take each other's clicks. The table is exact.
 - No keyboard orbit controls. Use the table, or the 2D map, which is keyboard-selectable.
@@ -288,6 +328,16 @@ The unit and component tests cover:
   - the map-to-scene transform and the yaw sign, checked with three.js;
   - the angle wrap and the glide: frame-rate independence, the shortest arc, the snap on a far jump or with reduced motion, and settling;
   - the camera framing (every corner in view at 4 aspect ratios), the dashed route and the label projection;
+- the glTF robot fit (`robotModelFit.test.ts`): each forward axis turned onto the heading (checked with three.js), the uniform scale, the centring and the floor contact, and the footprint inside the click target and the selection ring;
+- the warehouse layout (`warehouseLayout.test.ts`):
+  - the distance helpers;
+  - the scenario copy checked against `warehouse-1.yaml`;
+  - the robots' keep-out area, including a dock return from mid-route;
+  - every rack, shelf, prop, lane, loading zone and lamp at least 1.5 m from it and inside the floor, with no two items overlapping;
+  - the chargers off the docks;
+  - deterministic pallet slots;
+  - five deliberately bad placements, each rejected;
+- the model fallback (`ModelBoundary.test.tsx`): the code-built robot replaces a model that throws, with one warning per error;
 - the 2D / 3D toggle in the dashboard, with the 3D chunk and the WebGL probe mocked (jsdom has no WebGL):
   - 3D is the default when WebGL is available;
   - switching to 2D and back to 3D;
