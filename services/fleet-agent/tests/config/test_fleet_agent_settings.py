@@ -296,3 +296,71 @@ def test_the_token_cache_ttl_defaults_to_60_s_and_is_bounded(
     monkeypatch.setenv("FLEET_AGENT_TOKEN_CACHE_TTL_S", "301")
     with pytest.raises(ValidationError):
         FleetAgentSettings()
+
+
+def test_the_memory_is_on_by_default_in_a_local_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = FleetAgentSettings()
+    assert settings.memory_enabled is True
+    assert settings.memory_dir == ".fleet-agent-memory"
+    monkeypatch.setenv("FLEET_AGENT_MEMORY_ENABLED", "false")
+    monkeypatch.setenv("FLEET_AGENT_MEMORY_DIR", "var/memory")
+    settings = FleetAgentSettings()
+    assert (settings.memory_enabled, settings.memory_dir) == (False, "var/memory")
+
+
+def test_the_mongo_tools_are_off_by_default() -> None:
+    assert FleetAgentSettings().mongo_mcp_url is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "mongodb://robofleet:pw@127.0.0.1:27017/?authSource=admin",  # the administrator
+        "mongodb://pw@127.0.0.1:27017/fleet_agent",  # no user name (a password only)
+        "mongodb://127.0.0.1:27017/fleet_agent",  # no credentials at all
+        "mongodb+srv://fleet_agent_mcp_reader:pw@cluster.example.net/fleet_agent",  # DNS lookup
+        "mongodb://fleet_agent_mcp_reader:pw@localhost:27017/fleet_agent",
+        "postgresql://fleet_agent_mcp_reader:pw@127.0.0.1/fleet_agent",
+        "mongodb://fleet_agent_mcp_reader:pw@127.0.0.1:99999/fleet_agent",  # invalid port
+    ],
+)
+def test_the_mongo_url_must_log_in_as_the_mcp_reader(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url)
+    with pytest.raises(ValidationError) as error:
+        FleetAgentSettings()
+    assert "pw@" not in str(error.value)
+
+
+def test_the_mongo_url_is_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "mongodb://fleet_agent_mcp_reader:mongo-pw-1234@127.0.0.1:27017/fleet_agent"
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url)
+    settings = FleetAgentSettings()
+    assert settings.mongo_mcp_url_value() == url
+    assert "mongo-pw-1234" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("url", "accepted"),
+    [
+        ("mongodb://fleet_agent_mcp_reader:pw@127.0.0.1:27017/fleet_agent", True),
+        ("mongodb://fleet_agent_mcp_reader:pw@[::1]:27017/fleet_agent", True),
+        ("mongodb://fleet_agent_mcp_reader:pw@db.example.net:27017/fleet_agent", False),
+        ("mongodb://fleet_agent_mcp_reader:pw@10.0.0.5:27017/fleet_agent?tls=false", False),
+        ("mongodb://fleet_agent_mcp_reader:pw@db.example.net:27017/fleet_agent?tls=true", True),
+    ],
+)
+def test_the_mongo_url_needs_a_loopback_host_or_tls(
+    monkeypatch: pytest.MonkeyPatch, url: str, accepted: bool
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url)
+    if accepted:
+        assert FleetAgentSettings().mongo_mcp_url_value() == url
+        return
+    with pytest.raises(ValidationError) as error:
+        FleetAgentSettings()
+    assert "must name 127.0.0.1 or ::1, or set tls=true" in str(error.value)
+    assert "pw@" not in str(error.value)

@@ -147,6 +147,10 @@ def grade_factual(grader: str, params: Mapping[str, Any], answer: str, snapshot:
         words = kind.replace("_", " ").split()
         kind_ok = all(word[:6] in answer.lower() for word in words)
         return Grade(kind_ok and mentions_date(answer, date), f"{kind} on {date}")
+    if grader == "incident_count":
+        # Fixed by the fictional MongoDB seed (mongo/demo_documents.py), read through MCP tools.
+        count = int(params["count"])
+        return Grade(_has_count(answer, count), f"{count} incidents")
     raise ValueError(f"unknown grader {grader!r}")
 
 
