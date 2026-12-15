@@ -22,7 +22,7 @@ from types import TracebackType
 from strands.types.agent import Limits
 
 MAX_TURNS = 8  # one turn = one model call + the tools it asked for
-MAX_TOTAL_TOKENS = 40_000  # input + output, summed over the request's model calls
+MAX_TOTAL_TOKENS = 60_000  # input + output, summed over the request's model calls
 MAX_STRUCTURED_OUTPUT_ATTEMPTS = 2
 MAX_OUTPUT_TOKENS_PER_CALL = 800  # set on the model (models/bedrock.py)
 MAX_ANSWER_CHARS = 4000  # the answer returned to the dashboard is cut here

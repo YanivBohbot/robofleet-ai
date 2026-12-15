@@ -44,7 +44,8 @@ def _jwt_claims(token: str) -> dict[str, object] | None:
     """The payload of a JWT, decoded WITHOUT checking the signature; None if it is not one.
 
     Only called after the backend has accepted the token, so the backend has already verified the
-    signature of these exact bytes. Never used to decide what the caller may see or do.
+    signature of these exact bytes. Never used to decide what the caller may see in the fleet; its
+    `sub` does select whose conversation memory is loaded (`jwt_subject` below).
     """
     segments = token.split(".")
     if len(segments) != 3:
@@ -83,7 +84,9 @@ def jwt_expiry(token: str) -> float | None:
 def jwt_subject(token: str) -> str | None:
     """The `sub` claim of an accepted JWT; None if there is none.
 
-    Only for grouping a user's tokens into one rate-limit bucket.
+    Two uses, both only AFTER the backend accepted the token (`api/chat_pipeline.py` step c):
+    grouping a user's tokens into one rate-limit bucket, and choosing whose conversation memory is
+    loaded (`memory/session_ids.py`, ADR-0019). Before that check the `sub` is attacker-chosen.
     """
     claims = _jwt_claims(token)
     if claims is None:

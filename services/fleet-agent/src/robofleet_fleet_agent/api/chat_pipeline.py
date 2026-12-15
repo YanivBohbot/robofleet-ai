@@ -23,7 +23,10 @@ cheap and safe:
    d. the per-user rate limit (JWT `sub`), else 429;
    e. GUARDRAIL: the deterministic control pre-check (`guardrails/refusal.py`). A clear control
       request is refused here, without the model. Control requests found in the client-supplied
-      history are dropped (with the reply that follows them) before the model sees it;
+      history are dropped (with the reply that follows them) before the model sees it. With the
+      server-side MEMORY on (ADR-0019) the client history is ignored altogether: the agent gets
+      the caller's remembered conversation (`memory/`), keyed by the JWT `sub` of the token the
+      backend accepted in step c, and the caller's runs take turns (a per-user lock);
    f. no AWS credentials found at startup: 503;
    g. the process-wide model budget, else 429;
    h. an agent slot (`FLEET_AGENT_MAX_CONCURRENT_RUNS`): the request waits for one, within the
@@ -34,6 +37,7 @@ cheap and safe:
 
 import asyncio
 import time
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -41,19 +45,25 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from strands.models import Model
+from strands.session import SnapshotSessionManager
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     EventLoopException,
     MaxTokensReachedException,
     ModelThrottledException,
+    SnapshotException,
+    StorageError,
     StructuredOutputException,
 )
+from strands.types.tools import AgentTool
 
 from ..agents.fleet_assistant import AgentDeadlineExceededError, run_fleet_agent
 from ..config.json_logs import get_logger
+from ..context.conversation import HistoryRole
 from ..context.request_context import FleetRequest
 from ..guardrails.fixed_answers import refusal_answer
 from ..guardrails.refusal import drop_control_turns, is_control_request
+from ..memory.conversation_memory import ConversationMemory
 from ..tools.api.backend_client import (
     BackendAuthError,
     BackendClient,
@@ -69,6 +79,7 @@ from .rate_limit import (
     RateLimiter,
     caller_key,
     jwt_expiry,
+    jwt_subject,
     retry_after_header,
     user_key,
 )
@@ -110,6 +121,7 @@ class Outcome:
     stop_reason: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    memory: bool | None = None  # True when the run used the server-side memory
 
 
 def _too_many(wait_s: float, outcome: str) -> Problem:
@@ -145,6 +157,8 @@ class ChatPipeline:
     llm_limiter: RateLimiter  # process-wide, one key, just before the model
     runs: asyncio.Semaphore  # agent runs at once; a request waits for a slot
     verified_tokens: VerifiedTokenCache  # hashes of tokens the backend accepted recently
+    memory: ConversationMemory | None = None  # None: no server-side memory (client history)
+    mcp_tools: tuple[AgentTool, ...] = ()  # listed by the app's MCP client (ADR-0019)
     overall_timeout_s: float = OVERALL_TIMEOUT_S
 
     async def chat(self, request: Request, correlation_id: str, outcome: Outcome) -> JSONResponse:
@@ -191,15 +205,7 @@ class ChatPipeline:
             ) from error
         message = chat_request.message
 
-        outcome.stage = "token_check"
-        if not self.verified_tokens.contains(caller):
-            await self._check_token(token, caller, correlation_id, outcome)
-
-        # The backend has verified this token's signature (now or within the cache TTL), so its
-        # `sub` is the real user.
-        wait_s = self.user_limiter.check(user_key(token))
-        if wait_s is not None:
-            raise _too_many(wait_s, "rate_limited_user")
+        await self._authenticate(token, caller, correlation_id, outcome)
 
         outcome.stage = "guardrail"
         if is_control_request(message):
@@ -232,12 +238,12 @@ class ChatPipeline:
             maintenance=self.maintenance,
             telemetry=self.telemetry,
         )
-        # Client-supplied: a forged control request (or a forged "done" reply) never reaches it.
-        history = drop_control_turns([(item.role, item.content) for item in chat_request.history])
+        history, session_manager, user_lock = self._conversation(chat_request, token)
+        outcome.memory = session_manager is not None
         outcome.stage = "waiting_for_slot"
         queued = time.perf_counter()
         try:
-            async with self.runs:
+            async with user_lock, self.runs:
                 outcome.slot_wait_ms = round((time.perf_counter() - queued) * 1000, 1)
                 outcome.stage = "agent"
                 remaining_s = self.overall_timeout_s - (time.monotonic() - started)
@@ -247,6 +253,8 @@ class ChatPipeline:
                     history=history,
                     request=fleet_request,
                     deadline_s=max(remaining_s - AGENT_DEADLINE_MARGIN_S, 0.1),
+                    session_manager=session_manager,
+                    mcp_tools=self.mcp_tools,
                 )
         except BackendAuthError as error:
             raise Problem(
@@ -259,6 +267,14 @@ class ChatPipeline:
             outcome.error_class = type(error).__name__
             raise Problem(
                 503, "The fleet backend is unavailable.", outcome="backend_unavailable"
+            ) from error
+        except (StorageError, SnapshotException) as error:
+            # The memory could not be read (while the agent was built) or saved (after the run).
+            # An unreadable snapshot at restore is already reset in `agents/fleet_assistant.py`;
+            # what reaches here is a storage failure, or a snapshot that could not be written.
+            outcome.error_class = type(error).__name__
+            raise Problem(
+                503, "The assistant's memory is unavailable.", outcome="memory_unavailable"
             ) from error
         except AgentDeadlineExceededError as error:
             outcome.error_class = "AgentDeadline"
@@ -296,6 +312,41 @@ class ChatPipeline:
             ),
             result=kind,
         )
+
+    def _conversation(
+        self, chat_request: ChatRequest, token: str
+    ) -> tuple[
+        list[tuple[HistoryRole, str]],
+        SnapshotSessionManager | None,
+        AbstractAsyncContextManager[None],
+    ]:
+        """The history to send, the memory session (or None) and the per-user lock to hold."""
+        if self.memory is None:
+            # Client-supplied: a forged control request (or a forged "done" reply) never reaches
+            # the model.
+            history = drop_control_turns(
+                [(item.role, item.content) for item in chat_request.history]
+            )
+            return history, None, nullcontext()
+        # Memory on: the client history is ignored (it could be forged), whatever happens next.
+        subject = jwt_subject(token)
+        if subject is None:
+            # No `sub` to key a memory on (the backend's tokens always have one): no history.
+            return [], None, nullcontext()
+        return [], self.memory.session_manager(subject), self.memory.hold(subject)
+
+    async def _authenticate(
+        self, token: str, caller: str, correlation_id: str, outcome: Outcome
+    ) -> None:
+        """Steps b to d: the backend accepts the token (or did recently), then the user limit."""
+        outcome.stage = "token_check"
+        if not self.verified_tokens.contains(caller):
+            await self._check_token(token, caller, correlation_id, outcome)
+        # The backend has verified this token's signature (now or within the cache TTL), so its
+        # `sub` is the real user.
+        wait_s = self.user_limiter.check(user_key(token))
+        if wait_s is not None:
+            raise _too_many(wait_s, "rate_limited_user")
 
     async def _check_token(
         self, token: str, caller: str, correlation_id: str, outcome: Outcome
