@@ -5,6 +5,8 @@
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:** step A1: [`services/fleet-agent`](../../services/fleet-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. **Not yet run**: the live smoke against the real stack after those fixes, and the eval. Since 2026-12-14 it is the dashboard's only AI assistant (see the update below).
 
+> **Update 2026-12-14 (step A2, [ADR-0019](0019-mcp-tool-sources-and-session-memory.md)):** the agent gains server-side memory (on by default, `FLEET_AGENT_MEMORY_ENABLED`) and four read-only MongoDB MCP tools. With the memory on, the client's history is ignored, which **closes the forged-history residual** below; with it off, that residual still applies.
+
 > **Update 2026-12-14 (owner decision): the LangChain assistant is removed.** `services/ai-assistant` (ADR-0016) was deleted, and the fleet agent is now the dashboard's assistant on 127.0.0.1:8100 (`pnpm demo` starts it). Two reasons:
 > - the owner wants to learn agent development with Strands, so one agent stack is enough;
 > - the old service pulled in `orjson` 3.13.0 (through `langsmith` and `langgraph-sdk`), which has four advisories (PYSEC-2026-4403 to PYSEC-2026-4406) with no fixed release. They failed CI's `pip-audit --strict` on every pull request.
@@ -34,7 +36,7 @@ Constraints:
   - The default is **Amazon Nova Lite** (`us.amazon.nova-lite-v1:0`). The alternative is `us.amazon.nova-micro-v1:0`, chosen with `FLEET_AGENT_BEDROCK_MODEL_ID`. Any other id is refused at start.
   - The region is `us-east-1` (`FLEET_AGENT_AWS_REGION`).
   - Temperature 0.1, at most 800 output tokens per call.
-  - Run limits: 8 turns and 40 000 total tokens per request.
+  - Run limits: 8 turns and 60 000 total tokens per request (raised from 40 000 on 2026-12-15 for the MCP tools, ADR-0019).
 - **Credentials:** the standard boto3 chain (profile, SSO or IAM role). No AWS key is written in `.env`, and credentials are never logged.
 - **Same HTTP contract** as `services/ai-assistant` (`POST /assistant/v1/chat`, `GET /health`, same JSON), so the dashboard is unchanged. Both services stayed until the old one was removed on 2026-12-14.
 - **Tools (read-only):**
@@ -68,7 +70,7 @@ Most input tokens are the system prompt plus the six tool schemas, re-sent on ea
 
 Cost at the default global cap of 60 model requests per minute (3 600 per hour):
 - **typical** (measured questions): about $1.5 per hour (3 600 × $0.0004);
-- **worst case** (an *estimate*: every request hits the 40 000-token run limit): about 144M tokens per hour. That is about $9 per hour at the input price, and up to about $13 per hour with output at its maximum (8 turns × 800 tokens).
+- **worst case** (an *estimate*: every request hits the 60 000-token run limit): about 216M tokens per hour. That is about $13 per hour at the input price, and up to about $17 per hour with output at its maximum (8 turns × 800 tokens).
 
 Set an AWS Budgets alert on the account. Measured usage per eval case is reported by the eval runner (`--agent-log`).
 

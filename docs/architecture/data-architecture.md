@@ -10,6 +10,9 @@
 | Postgres schema `fleet` | backend `fleet` module | — | robots (**implemented**, P1-07); sites, `robot_lifecycle_events`, `processed_events` (proposed) | durable |
 | Postgres `mission`, `control`, `incident`, `outbox` (P4) | owning module | — | missions, sessions, commands, incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
 | MongoDB db `telemetry` (P2) | telemetry-worker | analytics (read-only user, P4+) | time-series `samples`, `diagnostics` documents | TTL 30 days (proposed) |
+| Postgres schema `fleet_agent` | fleet agent's `robofleet-fleet-agent-db` (migrations, seed) | fleet agent (`fleet_agent_reader`: SELECT on `maintenance_event` only) | FICTIONAL maintenance events | durable (demo data) |
+| Local directory `FLEET_AGENT_MEMORY_DIR` (default `.fleet-agent-memory/`, gitignored) | fleet agent (Strands `SnapshotSessionManager` on `LocalFileStorage`, ADR-0019) | fleet agent only | one JSON conversation snapshot per user (hash of the JWT `sub`) | never purged automatically; delete the directory to forget |
+| MongoDB db `fleet_agent` | fleet agent's `robofleet-fleet-agent-mongo-db` (seed only) | MongoDB MCP server as `fleet_agent_mcp_reader` (role `read` on this db only, ADR-0019) | FICTIONAL `incident_notes`, `shift_reports` | durable (demo data) |
 | Redis `live:*` | telemetry-worker | backend `live-state` (read-only, **documented exception**) | latest state, last-seen index | ephemeral; rebuildable |
 | Redis `dedupe:*` | telemetry-worker | — | processed `event_id`s | TTL 15 min |
 | Redis `rt:*`, `rl:*`, `lease:*` | backend | — | socket adapter, rate limits, lease TTL mirror | ephemeral |
