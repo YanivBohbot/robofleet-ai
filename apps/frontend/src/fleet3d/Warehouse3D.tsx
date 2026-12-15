@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  Suspense,
   type ComponentRef,
   type RefObject,
 } from 'react';
@@ -29,6 +30,9 @@ import {
   type PlanarPose,
   type Vec3,
 } from './sceneGeometry';
+import { ModelBoundary } from './ModelBoundary';
+import { RobotModel } from './RobotModel';
+import { WarehouseScenery, concreteTexture } from './WarehouseScenery';
 import { readThemeColors, type ThemeColors } from './themeColors';
 import { useMediaQuery } from './useMediaQuery';
 
@@ -85,7 +89,8 @@ const STATIC_TAGS: readonly { key: string; text: string; anchor: Vec3 }[] = [
   { key: 'y', text: 'y north', anchor: mapToScene(0, H + 1.2) },
 ];
 
-/* Stylised AMR, in metres, drawn about 1.3x a real compact AMR so it reads at fleet scale.
+/* Primitive AMR (fallback body), in metres, drawn about 1.3x a real compact AMR so it reads at
+ * fleet scale. The glTF body (RobotModel) is fitted to the same 1.3 m length.
  * Local frame: +x is the robot's forward (its yaw), +y up. */
 const CHASSIS: Vec3 = [1.15, 0.3, 0.78];
 const CHASSIS_Y = 0.3;
@@ -103,6 +108,17 @@ const LABEL_HEIGHT_M = 1.7;
 const HIT_RADIUS_M = 0.95;
 const HIT_HEIGHT_M = 1.6;
 const STALE_OPACITY = 0.28;
+/** Fog distances from the camera (the opening view is about 45-60 m from the floor). */
+const FOG_NEAR_M = 55;
+const FOG_FAR_M = 170;
+/** Status disc under the robot: wider than the body (half-diagonal about 0.87 m), inside the
+ * selection ring (inner radius 1.05 m). */
+const STATUS_PAD_RADIUS_M = 0.98;
+/* Floor decals of a robot, stacked above the dock tops (0.03 m) and the waypoint marks
+ * (0.012 m) so a robot on a dock or a waypoint keeps them visible, with no z-fighting. */
+const PAD_Y_M = 0.035;
+const ARROW_Y_M = 0.04;
+const RING_Y_M = 0.045;
 const FLAT = -Math.PI / 2;
 
 const scratch = new Vector3();
@@ -123,16 +139,18 @@ function placeLabel(
   element.style.visibility = visible ? 'visible' : 'hidden';
 }
 
-function Lights() {
+/** Soft indoor light: a cool sky / warm floor bounce, plus one warm key light with shadows. */
+function Lights({ dark }: { dark: boolean }) {
   const [target] = useState(() => new Object3D());
   return (
     <>
-      <hemisphereLight args={['#ffffff', '#b9c2bd', 1.9]} />
+      <hemisphereLight args={['#f3f6ff', '#c2b9a8', dark ? 1.5 : 1.8]} />
       <primitive object={target} position={FLOOR_CENTRE} />
       <directionalLight
         target={target}
         position={LIGHT_POSITION}
-        intensity={1.5}
+        color="#fff4e2"
+        intensity={dark ? 1.2 : 1.5}
         castShadow
         shadow-mapSize={SHADOW_MAP_SIZE}
         shadow-bias={-0.0004}
@@ -185,7 +203,8 @@ function Floor({ colors, labels }: { colors: ThemeColors; labels: LabelRegistry 
     <group>
       <mesh rotation-x={FLAT} position={FLOOR_CENTRE} receiveShadow>
         <planeGeometry args={[W, H]} />
-        <meshLambertMaterial color={colors.floor} />
+        {/* Concrete: a generated mottling texture multiplied with the theme's floor colour. */}
+        <meshLambertMaterial color={colors.floor} map={concreteTexture()} />
       </mesh>
       <Grid
         args={[W, H]}
@@ -210,6 +229,50 @@ function Floor({ colors, labels }: { colors: ThemeColors; labels: LabelRegistry 
         <mesh key={name} rotation-x={FLAT} position={mapToScene(x, y, 0.012)}>
           <circleGeometry args={[0.42, 4]} />
           <meshBasicMaterial color={colors.mark} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+interface PrimitiveBodyProps {
+  color: string;
+  stale: boolean;
+  colors: ThemeColors;
+}
+
+/** The stylised robot drawn from primitives: the fallback while the glTF model loads or if it
+ * fails. Chassis in the status tone, nose wedge pointing along +x (the heading). */
+function PrimitiveBody({ color, stale, colors }: PrimitiveBodyProps) {
+  const surface = { transparent: true, opacity: stale ? STALE_OPACITY : 1, depthWrite: !stale };
+  return (
+    <group>
+      {/* Chassis, deck and lidar puck. */}
+      <mesh position={[0, CHASSIS_Y, 0]} castShadow={!stale}>
+        <boxGeometry args={CHASSIS} />
+        <meshStandardMaterial color={color} roughness={0.6} {...surface} />
+      </mesh>
+      <mesh position={[-0.08, CHASSIS_Y + CHASSIS[1] / 2 + DECK[1] / 2, 0]} castShadow={!stale}>
+        <boxGeometry args={DECK} />
+        <meshStandardMaterial color={colors.floor} roughness={0.9} {...surface} />
+      </mesh>
+      <mesh position={[0.34, CHASSIS_Y + CHASSIS[1] / 2 + 0.09, 0]} castShadow={!stale}>
+        <cylinderGeometry args={[0.12, 0.12, 0.13, 20]} />
+        <meshStandardMaterial color={colors.ink} roughness={0.5} {...surface} />
+      </mesh>
+      {/* Nose: a wedge on the front face, pointing along +x (the heading). */}
+      <mesh
+        position={[CHASSIS[0] / 2 + 0.14, CHASSIS_Y, 0]}
+        rotation-z={-Math.PI / 2}
+        castShadow={!stale}
+      >
+        <coneGeometry args={[0.22, 0.3, 4]} />
+        <meshStandardMaterial color={colors.ink} roughness={0.5} {...surface} />
+      </mesh>
+      {WHEEL_POSITIONS.map((position, index) => (
+        <mesh key={index} position={position} rotation-x={Math.PI / 2}>
+          <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, 0.1, 16]} />
+          <meshStandardMaterial color={colors.inkMuted} roughness={0.9} {...surface} />
         </mesh>
       ))}
     </group>
@@ -265,6 +328,8 @@ function Robot({ robot, stale, selected, colors, reducedMotion, labels, onSelect
   const color = colors[statusTone(robot.operational_status)];
   const surface = { transparent: true, opacity: stale ? STALE_OPACITY : 1, depthWrite: !stale };
 
+  const primitive = <PrimitiveBody color={color} stale={stale} colors={colors} />;
+
   function onClick(event: ThreeEvent<MouseEvent>) {
     event.stopPropagation();
     onSelect(robot.robot_id);
@@ -272,41 +337,25 @@ function Robot({ robot, stale, selected, colors, reducedMotion, labels, onSelect
 
   return (
     <group ref={group}>
-      {/* Chassis, deck and lidar puck. */}
-      <mesh position={[0, CHASSIS_Y, 0]} castShadow={!stale}>
-        <boxGeometry args={CHASSIS} />
-        <meshStandardMaterial color={color} roughness={0.6} {...surface} />
+      {/* Status pad: a disc in the status tone under the robot. The glTF body keeps its own
+          colours, so the pad (with the heading arrow and the label) carries the status. */}
+      <mesh position={[0, PAD_Y_M, 0]} rotation-x={FLAT}>
+        <circleGeometry args={[STATUS_PAD_RADIUS_M, 40]} />
+        <meshBasicMaterial color={color} {...surface} />
       </mesh>
-      <mesh position={[-0.08, CHASSIS_Y + CHASSIS[1] / 2 + DECK[1] / 2, 0]} castShadow={!stale}>
-        <boxGeometry args={DECK} />
-        <meshStandardMaterial color={colors.floor} roughness={0.9} {...surface} />
-      </mesh>
-      <mesh position={[0.34, CHASSIS_Y + CHASSIS[1] / 2 + 0.09, 0]} castShadow={!stale}>
-        <cylinderGeometry args={[0.12, 0.12, 0.13, 20]} />
-        <meshStandardMaterial color={colors.ink} roughness={0.5} {...surface} />
-      </mesh>
-      {/* Nose: a wedge on the front face, pointing along +x (the heading). */}
-      <mesh
-        position={[CHASSIS[0] / 2 + 0.14, CHASSIS_Y, 0]}
-        rotation-z={-Math.PI / 2}
-        castShadow={!stale}
-      >
-        <coneGeometry args={[0.22, 0.3, 4]} />
-        <meshStandardMaterial color={colors.ink} roughness={0.5} {...surface} />
-      </mesh>
-      {WHEEL_POSITIONS.map((position, index) => (
-        <mesh key={index} position={position} rotation-x={Math.PI / 2}>
-          <cylinderGeometry args={[WHEEL_RADIUS, WHEEL_RADIUS, 0.1, 16]} />
-          <meshStandardMaterial color={colors.inkMuted} roughness={0.9} {...surface} />
-        </mesh>
-      ))}
+      {/* glTF body; the primitive robot while it loads and if it cannot be loaded. */}
+      <ModelBoundary fallback={primitive}>
+        <Suspense fallback={primitive}>
+          <RobotModel stale={stale} staleOpacity={STALE_OPACITY} />
+        </Suspense>
+      </ModelBoundary>
       {/* Heading arrow on the floor, like the 2D map's. */}
-      <mesh position={[CHASSIS[0] / 2 + 0.75, 0.02, 0]} rotation-x={FLAT}>
+      <mesh position={[CHASSIS[0] / 2 + 0.75, ARROW_Y_M, 0]} rotation-x={FLAT}>
         <circleGeometry args={[0.28, 3]} />
         <meshBasicMaterial color={color} {...surface} />
       </mesh>
       {/* Selection ring. */}
-      <mesh position={[0, 0.018, 0]} rotation-x={FLAT} visible={selected}>
+      <mesh position={[0, RING_Y_M, 0]} rotation-x={FLAT} visible={selected}>
         <ringGeometry args={[1.05, 1.25, 48]} />
         <meshBasicMaterial color={colors.ink} />
       </mesh>
@@ -376,6 +425,7 @@ interface SceneProps {
   reducedMotion: boolean;
   resetToken: number;
   labels: LabelRegistry;
+  dark: boolean;
 }
 
 const Scene = memo(function Scene({
@@ -387,13 +437,17 @@ const Scene = memo(function Scene({
   reducedMotion,
   resetToken,
   labels,
+  dark,
 }: SceneProps) {
   const controls = useRef<OrbitControlsImpl>(null);
   return (
     <>
       <color attach="background" args={[colors.background]} />
-      <Lights />
+      {/* Subtle depth: only the far end of the hall fades toward the background colour. */}
+      <fog attach="fog" args={[colors.background, FOG_NEAR_M, FOG_FAR_M]} />
+      <Lights dark={dark} />
       <Floor colors={colors} labels={labels} />
+      <WarehouseScenery colors={colors} dark={dark} />
       {placed.map((robot) => (
         <Robot
           key={robot.robot_id}
@@ -484,6 +538,7 @@ function Warehouse3D({ items, newestMs, selectedId, onSelect }: WarehouseMapProp
                 reducedMotion={reducedMotion}
                 resetToken={resetToken}
                 labels={labels}
+                dark={dark}
               />
             </Canvas>
           )}
@@ -524,7 +579,7 @@ function Warehouse3D({ items, newestMs, selectedId, onSelect }: WarehouseMapProp
       </div>
       <MapLegend
         staleLabel="Translucent: possibly stale"
-        hint="Grid 1 m, north at the top. Drag to orbit, right-drag to pan, scroll to zoom. Robots are drawn larger than life; the table has the exact poses."
+        hint="Grid 1 m, north at the top. Drag to orbit, right-drag to pan, scroll to zoom. Robots are drawn larger than life; the table has the exact poses. Racks, walls and props are decoration: the simulated robots do not see them."
         unplaced={unplaced}
       />
     </figure>
