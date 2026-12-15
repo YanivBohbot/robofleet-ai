@@ -1,100 +1,103 @@
 # RoboFleet AI
 
-**Intelligent Robotic Fleet Management, Teleoperation and Analytics Platform.** It is simulation-first: no robot hardware is required.
+**A control room for a fleet of warehouse robots: live telemetry, a 3D floor view, role-based dashboards, and a read-only AI assistant built with Strands Agents on Amazon Bedrock.**
 
-> **Project status (2026-12-09):**
-> - **Built:** the full architecture (Phase 0) and a working, tested slice: a simulator, Kafka, a telemetry worker, Redis live state, a NestJS API with login and roles, a React dashboard, and a read-only AI fleet assistant.
-> - **Designed, not built:** everything else, kept as **Proposed** after an owner scope decision on 2026-12-09 ([roadmap](docs/roadmap/implementation-roadmap.md)): missions and control, history, ROS 2 and production engineering.
->
-> Every architecture document is marked **Proposed** or **Implemented**. Performance numbers are **targets** until measured.
+Everything runs on one laptop with a robot simulator, so no hardware is needed.
 
-RoboFleet AI is a centralized operations platform for fleets of autonomous mobile and humanoid robots in industrial warehouses. It covers fleet registry, real-time telemetry, missions, safe teleoperation, incidents, analytics, and an AI operations assistant. The architecture is polyglot (NestJS + Python) and event-driven (Kafka).
+![RoboFleet AI dashboard: fleet summary, 3D floor view, alerts and battery chart](docs/assets/dashboard.png)
 
-> Independent portfolio project, inspired by the engineering challenges of companies such as Mentee Robotics (Mobileye). It is **not affiliated** with Mobileye or Mentee Robotics.
-> **Safety disclaimer:** every safety mechanism here is a *simulated* safety controller for learning purposes. It is **not** a certified functional-safety system (ISO 13849 / IEC 61508) and must never be used to control physical machines.
+> Independent portfolio project. Safety features are **simulated only**: this is not a certified functional-safety system and must never control real machines.
 
-## Demo
+## What it does
 
-![Dashboard: hero card with fleet numbers, pastel tiles, 3D floor view, alerts and the session battery chart](docs/assets/dashboard.png)
+- **Watch the fleet live.** Five simulated robots stream telemetry: pose, battery, temperature and status. The dashboard updates every second.
+- **See the floor in 3D or 2D.** Click a robot in the scene to inspect it.
+- **Get a view per role.** Fleet operators, maintenance engineers, robotics engineers, admins and observers each get the screen they need.
+- **Ask the AI assistant.** "Which robot has the lowest battery?", "Show robot 2's maintenance history", "What is robot 3's battery trend?" It answers from live data and **refuses any request to move or stop a robot**.
 
-The 3D view is the default when the browser has WebGL; a 2D map is one click away. The 3D code is a separate chunk, so the 2D map does not download it. A click on a robot in the scene selects it:
+| 3D floor view | AI assistant |
+|---|---|
+| ![3D view with a selected robot](docs/assets/dashboard-3d.png) | ![Assistant answering from live data and refusing a control request](docs/assets/assistant.png) |
 
-![Dashboard in the 3D view: a robot selected by clicking it in the scene](docs/assets/dashboard-3d.png)
+## How it works
 
-The five simulated robots move on the map, and the dashboard polls the live state every second. The assistant answers fleet questions from read-only data. It refuses any request to control a robot:
+![System overview](docs/diagrams/01-system-overview.svg)
 
-![Assistant: an answer from live data, and a refused control request](docs/assets/assistant.png)
+1. **Simulator** (Python) moves five robots and publishes telemetry to **Kafka**.
+2. **Telemetry worker** (Python) consumes Kafka and keeps each robot's latest state in **Redis**. Old or duplicate events are ignored.
+3. **Backend** (NestJS) handles login, roles and the robot registry (**PostgreSQL**), and serves the live state.
+4. **Dashboard** (React, three.js) polls the backend and draws the fleet.
+5. **Fleet agent** (Strands Agents + Bedrock Nova Lite) answers questions. Its tools are read-only: the backend API, called with the user's own token, a maintenance table and the Kafka stream.
 
-Each role gets its own view, built on the existing read APIs: an operations view for fleet operators, a health watchlist for maintenance engineers, per-robot telemetry for robotics engineers, and the robot registry for admins. Observers see the overview only. The views display data; commands (missions, teleoperation, E-stop) are Phase 4 and not built. Details: [Views by role](apps/frontend/README.md#views-by-role).
+Four rules shape the design:
+- an LLM never controls a robot;
+- Kafka is never in a robot's control loop;
+- every database has a single writer;
+- safety is simulated, never certified.
 
-![Diagnostics view: one robot's telemetry in the map frame, its registry record, and the raw live JSON](docs/assets/view-diagnostics.png)
+### The AI agent
 
-Measured results, what stays Proposed, and the known limitations: [final report](docs/roadmap/final-report.md).
+Each question passes through a series of checks before and during the model run:
+- rate limits;
+- a control-request refusal before the model is called;
+- an allow-list and a call budget for the tools;
+- a robot-visibility check before data is read;
+- a read-only database role.
 
-## Architecture at a glance
+![Fleet agent request flow](docs/diagrams/06-agent-request-flow.svg)
 
-What runs today (solid lines) and what is designed but not built (dashed):
+More diagrams, each checked against the code: [telemetry flow](docs/diagrams/02-telemetry-flow.md), [login and roles](docs/diagrams/03-auth-and-roles.md), [use cases](docs/diagrams/04-use-cases.md), [local deployment](docs/diagrams/05-deployment-local.md), [agent components](docs/diagrams/07-agent-components.md), [agent security](docs/diagrams/08-agent-security.md). Start from the [diagram index](docs/diagrams/README.md).
 
-```mermaid
-flowchart LR
-  SIM[Python robot simulator] -- telemetry/heartbeat --> K[(Kafka)]
-  SIM -- registers robots --> BE
-  K --> TW[Python telemetry worker] --> R[(Redis live state)]
-  BE[NestJS modular backend] --> PG[(PostgreSQL)]
-  BE -- reads --> R
-  UI[React dashboard] -- REST, polled every 1 s --> BE
-  UI -- questions --> AI[AI fleet agent<br/>read-only, Strands + Bedrock]
-  AI -- GET only, caller's token --> BE
-  TW -. Proposed .-> M[(MongoDB history)]
-  BE <-. "Proposed: WebSocket, missions, control" .-> UI
-```
+## Tech stack
 
-Read [docs/architecture/system-design.md](docs/architecture/system-design.md) first, then the [ADRs](docs/architecture/adr/README.md). The skills each deliverable demonstrates are mapped in the [PRD](docs/product/PRD.md#8-portfolio-deliverables-mapped-to-target-role-skills).
+| Area | Tools |
+|---|---|
+| Backend | Node 24, NestJS, TypeScript strict, Prisma, PostgreSQL 18, JWT + role-based access |
+| Streaming | Kafka 4.4 (KRaft), Redis 8.12, versioned JSON Schema contracts with generated TS and Python types |
+| Python | Python 3.12 (uv), asyncio, Pydantic v2, FastAPI |
+| AI | Strands Agents, Amazon Bedrock (Nova Lite), structured output, hooks, evals |
+| Frontend | React 19, Vite, TanStack Query, three.js (react-three-fiber) |
+| Quality | 1,250+ automated tests (Jest, Vitest, pytest, Testcontainers, Playwright), ESLint, ruff, mypy strict, CodeQL, dependency audits in CI |
 
-## Repository map
+## Run it locally
 
-| Path | Content | Status |
-|---|---|---|
-| [docs/](docs/README.md) | Product, architecture, ADRs, contracts, roadmap, testing | Phase 0, done |
-| [packages/event-contracts/](packages/event-contracts/README.md) | JSON Schemas, golden fixtures, generated TS types and Pydantic models | **Implemented** (Phase 1) |
-| [apps/backend/](apps/backend/README.md) | NestJS modular monolith: config, logging, health, login and roles (JWT), robot registry, live robot state | **Implemented** (Phase 1) |
-| [robotics/python-simulator/](robotics/python-simulator/README.md) | Multi-robot simulator (sim clock, seeded scenarios, deterministic events), registers its robots and publishes to Kafka | **Implemented** (Phase 1) |
-| [services/telemetry-worker/](services/telemetry-worker/README.md) | Python Kafka consumer that keeps the Redis live state (sequence guard, at-least-once) | **Implemented** (Phase 1) |
-| [apps/frontend/](apps/frontend/README.md) | React + Vite dashboard: login, fleet table, warehouse map, robot detail, assistant chat, views by role | **Implemented**, thin (polling, no WebSocket) |
-| [services/fleet-agent/](services/fleet-agent/README.md) | The dashboard's read-only AI assistant: Strands Agents on Amazon Bedrock (Nova Lite), FastAPI; 6 read-only tools (backend GETs with the caller's token, its own PostgreSQL schema, the telemetry topic), refuses robot control (ADR-0017) | **Implemented** (step A1; eval not yet run) |
-| [infrastructure/compose/](infrastructure/compose/compose.yaml) | Docker Compose: Kafka KRaft, PostgreSQL, Redis | **Implemented** (Phase 1) |
-| [scripts/demo.mjs](scripts/demo.mjs) | `pnpm demo`: starts the whole demo with one command | **Implemented** |
-
-## Roadmap
-
-Phase 0 Architecture (done) → 1 Foundation (done) → 2 Event hardening → 3 Dashboard (**MVP**, thin version built) → 4 Missions & control → 5 Service extraction → 6 ROS 2 / Gazebo → 7 Agentic AI (compact Strands fleet agent built) → 8 Production engineering.
-On 2026-12-09 the scope was cut to fit the time left: the phases and parts not built stay **Proposed**, with their design in the docs. Details are in [docs/roadmap/implementation-roadmap.md](docs/roadmap/implementation-roadmap.md).
-
-## Prerequisites (verified on the dev machine on 2026-12-06)
-
-Node.js 24 LTS · pnpm · Python 3.12 (pinned through uv; the host default 3.14 is not used) · uv · Docker Desktop (WSL2 backend) · Git.
-Later phases: WSL2 Ubuntu 24.04 (ROS 2 / Gazebo), Terraform (Phase 8).
-
-## Getting started
-
-Requires Node 24, pnpm 12, uv and Docker Desktop (see Prerequisites).
+You need Node 24, pnpm, [uv](https://docs.astral.sh/uv/) and Docker Desktop. The AI assistant also needs AWS credentials with Bedrock access (`aws configure`); without them, the rest still runs.
 
 ```bash
-pnpm install   # TypeScript deps + git hooks (lefthook)
-uv sync        # Python 3.12 environment and dev tools
-pnpm verify    # lint, type-check and tests for both languages (same checks as CI)
-
-cp .env.example .env   # then fill in JWT_SECRET, the SEED_*_PASSWORD values and the FLEET_AGENT_DB_* values
-pnpm demo              # infra, migrations, seed, then backend, worker, assistant, dashboard and simulator
+pnpm install && uv sync   # dependencies and git hooks
+cp .env.example .env      # then set JWT_SECRET, the SEED_*_PASSWORD values and the FLEET_AGENT_DB_* values
+pnpm demo                 # starts the infrastructure, backend, worker, assistant, dashboard and simulator
 ```
 
-Then open http://127.0.0.1:5173 and log in as `observer@robofleet.local` with the `SEED_OBSERVER_PASSWORD` of your `.env`. The five simulated robots move on the map, and the assistant answers questions such as "Which robot has the lowest battery?". It refuses requests to move or stop a robot.
+Open http://127.0.0.1:5173 and log in as `observer@robofleet.local` with the `SEED_OBSERVER_PASSWORD` from your `.env`. The other roles use `admin@`, `fleet-operator@`, `maintenance-engineer@` and `robotics-engineer@robofleet.local`.
 
-`pnpm demo`:
-- Writes each app's logs to `.demo-logs/`.
-- Stops the apps on Ctrl+C. Run it from PowerShell or Windows Terminal: Git Bash does not forward Ctrl+C to native processes.
-- Leaves the infrastructure running. `pnpm infra:down` stops it.
-- First deletes the Redis `live:v1` keys. This works around known limitation P2-09: a restarted simulator starts its sequence at 0, and the worker would otherwise ignore it until it passed the old sequence. `--keep-live-state` skips this step.
-- `--help` lists all the options.
+- `pnpm verify` runs the same lint, type checks and tests as CI.
+- `pnpm infra:down` stops Docker.
+- Every command is listed in [CLAUDE.md](CLAUDE.md#commands).
 
-The assistant is the Strands fleet agent ([services/fleet-agent](services/fleet-agent/README.md)). It calls Amazon Bedrock with the AWS credentials of the standard boto3 chain (`aws configure` or `AWS_PROFILE`; never in `.env`). Without them it still starts: it refuses control requests, but every other question answers 503. `pnpm demo` also creates its own database schema and read-only role (`robofleet-fleet-agent-db`); if `FLEET_AGENT_DB_ADMIN_URL` / `FLEET_AGENT_DB_READER_PASSWORD` are missing or refused, it warns and starts the agent without its maintenance-history tool. The earlier LangChain/OpenAI assistant was removed on 2026-12-14 (ADR-0016, superseded by ADR-0017).
+## Project layout
+
+```
+apps/backend                NestJS API: auth, roles, robot registry, live state
+apps/frontend               React dashboard (2D/3D, views by role, assistant chat)
+services/fleet-agent        Strands AI agent on Amazon Bedrock
+services/telemetry-worker   Kafka → Redis live state
+robotics/python-simulator   deterministic multi-robot simulator
+packages/event-contracts    JSON Schemas, fixtures, generated types
+infrastructure/compose      Kafka, PostgreSQL, Redis (Docker)
+docs/                       architecture, ADRs, diagrams, roadmap
+```
+
+## Status and docs
+
+**Built and tested:**
+- the simulator, Kafka pipeline, live state, API with roles, dashboard and AI agent;
+- every design decision recorded as an [ADR](docs/architecture/adr/README.md).
+
+**Designed but not built:** labelled *Proposed* in the docs. This covers mission control and teleoperation, history storage, ROS 2/Gazebo and cloud deployment.
+
+Read more:
+- [system design](docs/architecture/system-design.md)
+- [roadmap](docs/roadmap/implementation-roadmap.md)
+- [final report with measured results](docs/roadmap/final-report.md)
+- [product requirements](docs/product/PRD.md)
