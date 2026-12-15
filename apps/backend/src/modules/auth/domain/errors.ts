@@ -18,3 +18,15 @@ export class InvalidAccessTokenError extends Error {
     this.name = 'InvalidAccessTokenError';
   }
 }
+
+/**
+ * The token is valid, but its subject is not (or no longer) a stored user: the account was deleted
+ * after the token was issued. Same message as InvalidAccessTokenError, so a 401 never tells a caller
+ * whether an account exists.
+ */
+export class UnknownUserError extends Error {
+  constructor() {
+    super('Missing or invalid access token.');
+    this.name = 'UnknownUserError';
+  }
+}

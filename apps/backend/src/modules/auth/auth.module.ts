@@ -16,6 +16,7 @@ import { JwtAuthGuard } from './adapters/http/jwt-auth.guard';
 import { RolesGuard } from './adapters/http/roles.guard';
 import { JwtAccessTokenService, jwtModuleOptions } from './adapters/jwt-access-token.service';
 import { PrismaUserRepository } from './adapters/prisma-user.repository';
+import { CurrentUserService } from './application/current-user.service';
 import { LoginService } from './application/login.service';
 import {
   ACCESS_TOKEN_SERVICE,
@@ -34,8 +35,8 @@ import {
 export const LOGIN_THROTTLE = { limit: 5, ttl: 60_000 } as const;
 
 /**
- * Authentication and authorization (ADR-0011, Phase 1): login, JWT access tokens and the two global
- * guards. Owns the `identity` schema (single writer).
+ * Authentication and authorization (ADR-0011, Phase 1): login, `GET /auth/me` (the caller's current
+ * role, for other services), JWT access tokens and the two global guards. Owns the `identity` schema (single writer).
  */
 @Module({
   imports: [
@@ -65,6 +66,11 @@ export const LOGIN_THROTTLE = { limit: 5, ttl: 60_000 } as const;
       inject: [USER_REPOSITORY, PASSWORD_HASHER, ACCESS_TOKEN_SERVICE],
       useFactory: (users: UserRepository, hasher: PasswordHasher, tokens: AccessTokenService) =>
         new LoginService(users, hasher, tokens),
+    },
+    {
+      provide: CurrentUserService,
+      inject: [USER_REPOSITORY],
+      useFactory: (users: UserRepository) => new CurrentUserService(users),
     },
     // Global guards run in registration order: authenticate first, then check the role. Reversing
     // them would answer 403 instead of 401 to a caller without a token.

@@ -6,8 +6,8 @@ info:
   description: |
     **Status: Proposed (Phase 0).** Endpoints are implemented in Phase 1 (auth, fleet, live state, health)
     and Phase 2 (lifecycle history). Missions, control and incidents are added in Phase 4.
-    Implemented so far: login (P1-06), the robot registry (P1-07), the live robot state (P1-11) and health
-    (P1-05). The lifecycle history is still proposed.
+    Implemented so far: login (P1-06), the caller's current role (`GET /auth/me`, for ADR-0020), the robot
+    registry (P1-07), the live robot state (P1-11) and health (P1-05). The lifecycle history is still proposed.
 
     Conventions:
     - Base path `/api/v1`. JSON only. Timestamps RFC 3339 UTC. SI units with suffixes (`_m`, `_rad`, `_c`).
@@ -57,6 +57,30 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentUser
+      summary: The caller's user id and current role.
+      description: |
+        Any authenticated role. The role is read from the user store at each call, not copied from the
+        token: it reflects a role change made after the token was issued. Other services that authorize
+        on the role ask here (the fleet agent's maintenance approval, ADR-0020). A valid token whose user
+        no longer exists gets 401. Sent with `Cache-Control: no-store`. Not rate-limited.
+      responses:
+        '200':
+          description: The caller, as stored now.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sub, role]
+                properties:
+                  sub: { type: string, format: uuid, description: 'User id (the token''s `sub` claim).' }
+                  role: { $ref: '#/components/schemas/Role' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
 
   /api/v1/robots:
     get:

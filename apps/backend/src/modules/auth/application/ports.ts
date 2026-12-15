@@ -11,6 +11,8 @@ import type { User } from '../domain/user';
 export interface UserRepository {
   /** `email` must already be normalized. */
   findByEmail(email: string): Promise<User | null>;
+  /** `null` when no user has this id, including when the id is not a UUID (never an error). */
+  findById(id: string): Promise<User | null>;
   /** Creates the user, or updates the hash and role of the existing one (keyed by email). */
   upsert(input: { email: string; passwordHash: string; role: Role }): Promise<User>;
 }
