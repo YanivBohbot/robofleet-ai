@@ -7,6 +7,7 @@ from robofleet_fleet_agent.config.settings import (
     NOVA_LITE,
     NOVA_MICRO,
     PUBLISHED_DEV_READER_PASSWORD,
+    PUBLISHED_DEV_WRITER_PASSWORD,
     DbAdminSettings,
     FleetAgentSettings,
     describe_errors,
@@ -364,3 +365,61 @@ def test_the_mongo_url_needs_a_loopback_host_or_tls(
         FleetAgentSettings()
     assert "must name 127.0.0.1 or ::1, or set tls=true" in str(error.value)
     assert "pw@" not in str(error.value)
+
+
+# --- the maintenance copilot's INSERT-only role (ADR-0020) -----------------------------------
+
+WRITER_URL = "postgresql://fleet_agent_work_order_writer:writer-sekrit@127.0.0.1/robofleet"
+
+
+def test_the_work_order_url_is_off_by_default_and_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert FleetAgentSettings().work_order_database_url_value() is None
+    monkeypatch.setenv("FLEET_AGENT_WORK_ORDER_DATABASE_URL", WRITER_URL)
+    settings = FleetAgentSettings()
+    assert settings.work_order_database_url_value() == WRITER_URL
+    assert "writer-sekrit" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://fleet_agent_reader:writer-sekrit@127.0.0.1/robofleet",
+        "postgresql://robofleet:writer-sekrit@127.0.0.1/robofleet",
+        WRITER_URL + "?user=robofleet",  # the query would override the user info
+    ],
+)
+def test_the_work_order_url_must_log_in_as_the_writer(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_WORK_ORDER_DATABASE_URL", url)
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    lines = " ".join(describe_errors(caught.value))
+    assert lines.startswith("FLEET_AGENT_WORK_ORDER_DATABASE_URL:")
+    assert "sekrit" not in lines
+
+
+def test_the_admin_url_may_not_be_the_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_DB_ADMIN_URL", WRITER_URL)
+    with pytest.raises(ValidationError):
+        DbAdminSettings()
+
+
+def test_the_writer_password_is_optional_and_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert DbAdminSettings().db_writer_password is None
+    monkeypatch.setenv("FLEET_AGENT_DB_WRITER_PASSWORD", PUBLISHED_DEV_WRITER_PASSWORD)
+    with pytest.raises(ValidationError):
+        DbAdminSettings()
+    monkeypatch.setenv("FLEET_AGENT_ALLOW_DEV_SECRETS", "true")
+    assert DbAdminSettings().db_writer_password is not None
+    monkeypatch.setenv("FLEET_AGENT_DB_WRITER_PASSWORD", "short")
+    with pytest.raises(ValidationError):
+        DbAdminSettings()
+
+
+def test_the_env_example_uses_the_published_dev_writer_password() -> None:
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parents[4] / ".env.example"
+    expected_line = f"FLEET_AGENT_DB_WRITER_PASSWORD={PUBLISHED_DEV_WRITER_PASSWORD}"
+    assert expected_line in example.read_text(encoding="utf-8").splitlines()

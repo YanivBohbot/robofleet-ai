@@ -1,4 +1,4 @@
-"""The maintenance store and the reader role against a real PostgreSQL (Testcontainers, Docker).
+"""The SQL stores and the two runtime roles against a real PostgreSQL (Testcontainers, Docker).
 
     uv run pytest -m integration -k fleet_agent
 
@@ -7,6 +7,8 @@ Applies the package's migration, fictional seed and reader role with the same co
 `robofleet-fleet-agent-db` (as the owner), creates stand-ins for the backend's `identity` and
 `fleet` schemas, then proves what the runtime role `fleet_agent_reader` can and cannot do, and
 that the store refuses to query when it is connected as anyone else (the owner, a superuser).
+The last section does the same for the INSERT-only role of approved maintenance work orders,
+`fleet_agent_work_order_writer` (ADR-0020), in the same container (one PostgreSQL is enough).
 """
 
 import asyncio
@@ -27,18 +29,25 @@ from robofleet_fleet_agent.tools.sql.maintenance_store import (
     MaintenanceStoreUnavailableError,
     PostgresMaintenanceStore,
 )
+from robofleet_fleet_agent.tools.sql.work_order_store import (
+    PostgresWorkOrderStore,
+    WorkOrder,
+    WorkOrderStoreUnavailableError,
+)
 
 pytestmark = pytest.mark.integration
 
 POSTGRES_IMAGE = "postgres:18.7-alpine"  # keep in step with infrastructure/compose/compose.yaml
 PASSWORD = "test-only-postgres-password"
 READER_PASSWORD = "test-only-reader-password"
+WRITER_PASSWORD = "test-only-writer-password"
 
 
 @dataclass(frozen=True)
 class Urls:
     admin: str
     reader: str
+    writer: str
     port: int
 
 
@@ -81,9 +90,13 @@ def urls() -> Iterator[Urls]:
                 "INSERT INTO fleet.robots VALUES ('rbt-sim-amr-0001');"
             )
         apply_files(
-            admin, sql_files("migrations") + sql_files("seed"), reader_password=READER_PASSWORD
+            admin,
+            sql_files("migrations") + sql_files("seed"),
+            reader_password=READER_PASSWORD,
+            writer_password=WRITER_PASSWORD,
         )
-        yield Urls(admin=admin, reader=_reader_url(port), port=port)
+        writer = f"postgresql://fleet_agent_work_order_writer:{WRITER_PASSWORD}@127.0.0.1:{port}/robofleet"
+        yield Urls(admin=admin, reader=_reader_url(port), writer=writer, port=port)
 
 
 def test_the_migration_seed_and_role_are_idempotent(urls: Urls) -> None:
@@ -109,7 +122,10 @@ def test_the_reader_role_has_no_special_attributes(urls: Urls) -> None:
             " FROM information_schema.role_table_grants WHERE grantee = 'fleet_agent_reader'"
         ).fetchall()
     assert row == (False, False, False, False, False, True)
-    assert grants == [("fleet_agent", "maintenance_event", "SELECT")]
+    assert sorted(grants) == [
+        ("fleet_agent", "maintenance_event", "SELECT"),
+        ("fleet_agent", "maintenance_work_order", "SELECT"),
+    ]
 
 
 def test_the_store_returns_newest_first_and_respects_the_limit(urls: Urls) -> None:
@@ -212,3 +228,105 @@ def test_the_role_query_sees_the_reader_as_a_non_superuser(urls: Urls) -> None:
     with psycopg.connect(urls.reader) as connection:
         row = connection.execute(ROLE_QUERY).fetchone()
     assert row == ("fleet_agent_reader", False)
+
+
+# --- the INSERT-only work-order writer (ADR-0020) -----------------------------------------------
+
+
+def _order(tool_use_id: str = "tooluse_test_1") -> WorkOrder:
+    return WorkOrder(
+        robot_id="rbt-sim-amr-0005",
+        summary="Inspect the motor cooling.",
+        priority="high",
+        proposed_by_sub_hash="a" * 32,
+        approved_by_sub_hash="a" * 32,
+        tool_use_id=tool_use_id,
+    )
+
+
+def _work_orders(urls: Urls, tool_use_id: str) -> int:
+    with psycopg.connect(urls.admin) as connection:
+        row = connection.execute(
+            "SELECT count(*) FROM fleet_agent.maintenance_work_order WHERE tool_use_id = %s",
+            (tool_use_id,),
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_the_writer_role_may_only_insert_into_its_table(urls: Urls) -> None:
+    with psycopg.connect(urls.admin) as connection:
+        row = connection.execute(
+            "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin"
+            " FROM pg_roles WHERE rolname = 'fleet_agent_work_order_writer'"
+        ).fetchone()
+        grants = connection.execute(
+            "SELECT table_schema, table_name, privilege_type FROM information_schema."
+            "role_table_grants WHERE grantee = 'fleet_agent_work_order_writer'"
+        ).fetchall()
+    assert row == (False, False, False, False, False, True)
+    assert grants == [("fleet_agent", "maintenance_work_order", "INSERT")]
+
+
+def test_the_store_inserts_once_even_when_the_approval_is_replayed(urls: Urls) -> None:
+    # INSERT ... ON CONFLICT DO NOTHING works with the INSERT privilege alone (no SELECT).
+    store = PostgresWorkOrderStore(urls.writer)
+    asyncio.run(store.insert(_order("tooluse_replayed")))
+    asyncio.run(store.insert(_order("tooluse_replayed")))
+    assert _work_orders(urls, "tooluse_replayed") == 1
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM fleet_agent.maintenance_work_order",
+        "UPDATE fleet_agent.maintenance_work_order SET priority = 'low'",
+        "DELETE FROM fleet_agent.maintenance_work_order",
+        "TRUNCATE fleet_agent.maintenance_work_order",
+        "SELECT * FROM fleet_agent.maintenance_event",
+        "INSERT INTO fleet_agent.maintenance_event (robot_id, occurred_at, kind, summary,"
+        " performed_by) VALUES ('rbt-sim-amr-0001', now(), 'inspection', 'x', 'y')",
+        "SELECT * FROM identity.users",
+        "SELECT * FROM fleet.robots",
+        "CREATE TABLE fleet_agent.planted (id int)",
+        "INSERT INTO fleet_agent.maintenance_work_order (robot_id, summary, priority,"
+        " proposed_by_sub_hash, approved_by_sub_hash, tool_use_id) VALUES ('rbt-sim-amr-0001',"
+        " 'x', 'low', repeat('a', 32), repeat('a', 32), 'tooluse_returning') RETURNING id",
+    ],
+)
+def test_the_writer_can_do_nothing_else(urls: Urls, statement: str) -> None:
+    with (
+        pytest.raises(psycopg.errors.InsufficientPrivilege),
+        psycopg.connect(urls.writer, autocommit=True) as connection,
+    ):
+        connection.execute(statement)
+
+
+def test_the_work_order_table_rejects_bad_rows(urls: Urls) -> None:
+    with (
+        pytest.raises(psycopg.errors.CheckViolation),
+        psycopg.connect(urls.writer) as connection,
+    ):
+        connection.execute(
+            "INSERT INTO fleet_agent.maintenance_work_order (robot_id, summary, priority,"
+            " proposed_by_sub_hash, approved_by_sub_hash, tool_use_id) VALUES"
+            " ('rbt-sim-amr-0001', 'x', 'urgent', repeat('a', 32), repeat('a', 32), 't')"
+        )
+
+
+def test_the_reader_can_read_the_work_orders(urls: Urls) -> None:
+    asyncio.run(PostgresWorkOrderStore(urls.writer).insert(_order("tooluse_readable")))
+    with psycopg.connect(urls.reader) as connection:
+        row = connection.execute(
+            "SELECT robot_id, priority FROM fleet_agent.maintenance_work_order"
+            " WHERE tool_use_id = 'tooluse_readable'"
+        ).fetchone()
+    assert row == ("rbt-sim-amr-0005", "high")
+
+
+def test_the_writer_store_refuses_to_write_as_the_owner(urls: Urls) -> None:
+    store = PostgresWorkOrderStore(urls.admin)
+    with pytest.raises(WorkOrderStoreUnavailableError) as raised:
+        asyncio.run(store.insert(_order("tooluse_as_owner")))
+    assert str(raised.value) == "UnexpectedWriterRoleError"
+    assert _work_orders(urls, "tooluse_as_owner") == 0

@@ -2,8 +2,8 @@
 // PostgreSQL and Redis containers, same images as infrastructure/compose. Needs Docker.
 // `pnpm --filter @robofleet/backend test:int` builds first. Before the backend starts, the suite
 // applies the committed migrations (`prisma migrate deploy`) and runs the seed, as an operator would.
-// The robot registry is tested over HTTP (login as the seeded users, then /api/v1/robots), and its
-// Prisma repository adapter directly, for the unique-violation mapping that races depend on.
+// The robot registry and GET /api/v1/auth/me are tested over HTTP (login as the seeded users), and
+// the Prisma robot repository adapter directly, for the unique-violation mapping races depend on.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -517,6 +517,82 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
 
       expect(res.status).toBe(403);
       expect((await call('GET', '/robots/rbt-obs-1', admin)).status).toBe(404);
+    });
+
+    describe("GET /auth/me (the caller's current role, read from identity.users)", () => {
+      /**
+       * An HS256 token signed with this run's secret, as the backend issues them, for any `sub`:
+       * a valid token for a user that does not exist, without spending the login budget.
+       */
+      function mintToken(sub: string, role: string): string {
+        const encode = (part: object) => Buffer.from(JSON.stringify(part)).toString('base64url');
+        const now = Math.floor(Date.now() / 1000);
+        const unsigned = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({
+          role,
+          sub,
+          iss: 'robofleet-backend',
+          aud: 'robofleet-api',
+          iat: now,
+          exp: now + 300,
+        })}`;
+        return `${unsigned}.${createHmac('sha256', JWT_SECRET).update(unsigned).digest('base64url')}`;
+      }
+
+      async function observerId(client: Client): Promise<string> {
+        const { rows } = await client.query<{ id: string }>(
+          "SELECT id FROM identity.users WHERE email = 'observer@robofleet.local'",
+        );
+        return rows[0]?.id ?? '';
+      }
+
+      it('answers the seeded OBSERVER with exactly { sub: its users.id, role }', async () => {
+        const client = new Client({ connectionString: databaseUrl });
+        await client.connect();
+        try {
+          const res = await call('GET', '/auth/me', observer);
+
+          expect(res.status).toBe(200);
+          expect(res.headers.get('cache-control')).toBe('no-store');
+          expect(await res.json()).toStrictEqual({
+            sub: await observerId(client),
+            role: 'OBSERVER',
+          });
+        } finally {
+          await client.end();
+        }
+      });
+
+      it('reports a role changed in the store after the token was issued', async () => {
+        const client = new Client({ connectionString: databaseUrl });
+        await client.connect();
+        const id = await observerId(client);
+        try {
+          await client.query(
+            "UPDATE identity.users SET role = 'MAINTENANCE_ENGINEER' WHERE id = $1",
+            [id],
+          );
+
+          // Same token (its claim still says OBSERVER): the answer follows the store.
+          const res = await call('GET', '/auth/me', observer);
+
+          expect(res.status).toBe(200);
+          expect(await res.json()).toStrictEqual({ sub: id, role: 'MAINTENANCE_ENGINEER' });
+        } finally {
+          await client.query("UPDATE identity.users SET role = 'OBSERVER' WHERE id = $1", [id]);
+          await client.end();
+        }
+      });
+
+      it.each([
+        ['a deleted user (valid token, unknown uuid)', '99999999-9999-4999-8999-999999999999'],
+        ['a sub that is not a uuid (never reaches PostgreSQL, so never a 500)', 'not-a-uuid'],
+      ])('answers %s with 401 problem details', async (_case, sub) => {
+        const res = await call('GET', '/auth/me', mintToken(sub, 'ADMIN'));
+
+        expect(res.status).toBe(401);
+        expect(res.headers.get('content-type')).toMatch(/^application\/problem\+json/);
+        expect(res.headers.get('www-authenticate')).toBe('Bearer');
+      });
     });
 
     it('stores capabilities as the fleet.Capability enum array', async () => {

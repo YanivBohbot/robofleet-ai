@@ -8,15 +8,20 @@ from robofleet_fleet_agent.db.apply import main, sql_files
 
 
 def test_the_files_are_found_in_order() -> None:
-    assert [f.name for f in sql_files("migrations")] == ["0001_maintenance_event.sql"]
+    assert [f.name for f in sql_files("migrations")] == [
+        "0001_maintenance_event.sql",
+        "0002_maintenance_work_order.sql",
+    ]
     assert [f.name for f in sql_files("seed")] == ["demo_maintenance_events.sql"]
 
 
-def test_the_migration_only_touches_its_own_schema() -> None:
-    sql = sql_files("migrations")[0].read_text(encoding="utf-8").lower()
-    assert "create schema if not exists fleet_agent" in sql
-    assert "drop " not in sql
-    assert "public." not in sql
+def test_the_migrations_only_touch_their_own_schema() -> None:
+    first, second = (f.read_text(encoding="utf-8").lower() for f in sql_files("migrations"))
+    assert "create schema if not exists fleet_agent" in first
+    assert "create table if not exists fleet_agent.maintenance_work_order" in second
+    for sql in (first, second):
+        assert "drop " not in sql
+        assert "public." not in sql
 
 
 def test_every_seed_row_is_fictional_demo_data() -> None:

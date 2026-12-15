@@ -1,4 +1,4 @@
-// In-process HTTP tests of login, the global guards and the login rate limit, through the real
+// In-process HTTP tests of login, GET /auth/me, the global guards and the login rate limit, through the real
 // AppModule and HTTP setup. The user and robot repositories are in-memory fakes (no database);
 // PostgreSQL and Redis are fakes as in app.e2e-spec.ts. Real argon2 and real JWTs. The guards are
 // exercised on the real POST /api/v1/robots (ADMIN only); fleet.e2e-spec.ts covers the registry.
@@ -61,7 +61,7 @@ interface TestApp {
   app: NestExpressApplication;
   logs: LogLine[];
   /** The fake repository's functions, as plain mocks (assertable without method binding). */
-  users: { findByEmail: jest.Mock; upsert: jest.Mock };
+  users: { findByEmail: jest.Mock; findById: jest.Mock; upsert: jest.Mock };
 }
 
 let seededUsers: User[] = [];
@@ -79,6 +79,9 @@ async function createApp(): Promise<TestApp> {
   const users: TestApp['users'] & UserRepository = {
     findByEmail: jest.fn((email: string) =>
       Promise.resolve(seededUsers.find((u) => u.email === email) ?? null),
+    ),
+    findById: jest.fn((id: string) =>
+      Promise.resolve(seededUsers.find((u) => u.id === id) ?? null),
     ),
     upsert: jest.fn(),
   };
@@ -118,6 +121,14 @@ async function tokenFor(t: TestApp, role: Role): Promise<string> {
   return (await tokens.issue({ id: `user-${role}`, role })).accessToken;
 }
 
+/** A token for a given user id: GET /auth/me reads the user the token's `sub` names. */
+async function tokenAs(t: TestApp, id: string, role: Role): Promise<string> {
+  const tokens = t.app.get<AccessTokenService>(ACCESS_TOKEN_SERVICE);
+  return (await tokens.issue({ id, role })).accessToken;
+}
+
+const OBSERVER_ID = '22222222-2222-4222-8222-222222222222';
+
 beforeAll(async () => {
   const hasher = new Argon2PasswordHasher();
   seededUsers = [
@@ -128,7 +139,7 @@ beforeAll(async () => {
       role: 'ADMIN',
     },
     {
-      id: '22222222-2222-4222-8222-222222222222',
+      id: OBSERVER_ID,
       email: 'observer@robofleet.local',
       passwordHash: await hasher.hash(OBSERVER_PASSWORD),
       role: 'OBSERVER',
@@ -240,6 +251,65 @@ describe('POST /api/v1/auth/login input validation (400)', () => {
     expect(problem.errors.map((e) => e.field)).toContain(field);
     // Validation runs before the use case: no lookup, no argon2.
     expect(t.users.findByEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/v1/auth/me', () => {
+  let t: TestApp;
+
+  beforeAll(async () => {
+    t = await createApp();
+  });
+
+  afterAll(async () => {
+    await t.app.close();
+  });
+
+  const me = () => request(t.app.getHttpServer()).get('/api/v1/auth/me');
+
+  it('answers an OBSERVER with exactly { sub, role }, never cached', async () => {
+    const res = await me()
+      .set('Authorization', `Bearer ${await tokenAs(t, OBSERVER_ID, 'OBSERVER')}`)
+      .expect(200)
+      .expect('Content-Type', /^application\/json/)
+      .expect('Cache-Control', 'no-store');
+
+    expect(res.body).toStrictEqual({ sub: OBSERVER_ID, role: 'OBSERVER' });
+    expect(t.users.findById).toHaveBeenLastCalledWith(OBSERVER_ID);
+  });
+
+  it('reports the STORED role, not the one in the token (a demoted user)', async () => {
+    // The token still says ADMIN; the store says OBSERVER.
+    const res = await me()
+      .set('Authorization', `Bearer ${await tokenAs(t, OBSERVER_ID, 'ADMIN')}`)
+      .expect(200);
+
+    expect(res.body).toStrictEqual({ sub: OBSERVER_ID, role: 'OBSERVER' });
+  });
+
+  it.each([
+    ['a deleted user (valid token, unknown uuid)', '99999999-9999-4999-8999-999999999999'],
+    ['a sub that is not a uuid', 'user-ADMIN'],
+  ])('answers %s with the invalid-token 401 problem details', async (_case, sub) => {
+    const res = await me()
+      .set('Authorization', `Bearer ${await tokenAs(t, sub, 'ADMIN')}`)
+      .expect(401)
+      .expect('Content-Type', PROBLEM_JSON);
+
+    expect(res.headers['www-authenticate']).toBe('Bearer');
+    expect(res.body).toMatchObject({
+      status: 401,
+      detail: 'Missing or invalid access token.',
+      instance: '/api/v1/auth/me',
+    });
+  });
+
+  it('answers no token with 401, before any lookup', async () => {
+    t.users.findById.mockClear();
+
+    await me().expect(401).expect('Content-Type', PROBLEM_JSON);
+
+    expect(t.users.findById).not.toHaveBeenCalled();
   });
 });
 

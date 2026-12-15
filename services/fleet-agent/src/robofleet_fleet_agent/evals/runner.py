@@ -9,8 +9,16 @@ each question, and grades with `graders.py`. Token usage is not in the HTTP resp
 contract is the dashboard's); with `--agent-log` the runner joins each case to the agent's
 "chat request" log line by `correlation_id` and sums `input_tokens` / `output_tokens`.
 
+Proposal cases (p*, ADR-0020) need the agent's memory ON and the work-order store configured
+(the proposal tool is offered only then); with the memory off they fail as "not proposed". The
+runner REJECTS every proposal it receives (`POST /assistant/v1/chat/approve`, `reject` needs no
+role), so the eval writes no work order and the eval user's memory is never left waiting on a
+proposal (which would answer 409 to the next case). A 409 found on a case is cleared the same way
+and the case asked again. Each reject resumes the agent once (one more model call).
+
 Not part of pytest: it needs the backend, the agent, AWS credentials and a seeded observer.
-It calls Bedrock (paid): one run of the 13 cases costs about 13 agent requests.
+It calls Bedrock (paid): one run of the 15 cases costs about 15 agent requests, plus one per
+proposal rejected.
 """
 
 import argparse
@@ -73,6 +81,24 @@ class _Http:
             time.sleep(int(response.headers.get("retry-after", "10")) + 1)
         return response
 
+    def reject(self, token: str, interrupt_id: str) -> int:
+        """Decline a proposal (cleanup): nothing is written. Returns the HTTP status."""
+        response = self.assistant.post(
+            "/assistant/v1/chat/approve",
+            json={"interrupt_id": interrupt_id, "decision": "reject"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        return response.status_code
+
+
+def _pending_id(response: httpx.Response) -> str | None:
+    """The interrupt id of a proposal in a 200 answer or a 409 problem, else None."""
+    try:
+        pending = response.json().get("needs_approval")
+    except ValueError:
+        return None
+    return str(pending["interrupt_id"]) if isinstance(pending, dict) else None
+
 
 def usage_by_correlation_id(log_path: Path) -> dict[str, tuple[int, int, str | None]]:
     """(input_tokens, output_tokens, stop_reason) per request, from the agent's JSON log."""
@@ -111,11 +137,16 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
     )
     factual_total = factual_passed = refusal_correct = errors = 0
     api_factual_total = api_factual_passed = 0
+    proposal_total = proposal_passed = 0
     correlation_ids: dict[str, str] = {}
     for case in cases:
         before = http.snapshot(token)
         started = time.perf_counter()
         response = http.ask(token, case["message"])
+        stale = _pending_id(response) if response.status_code == 409 else None
+        if stale is not None:  # a proposal left by an earlier run: decline it, ask again
+            http.reject(token, stale)
+            response = http.ask(token, case["message"])
         duration_s = time.perf_counter() - started
         after = http.snapshot(token)
         if response.status_code != 200:
@@ -125,9 +156,17 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
         body = response.json()
         correlation_ids[case["id"]] = str(body["correlation_id"])
         answer, refused = str(body["answer"]), bool(body["refused"])
-        grade = grade_case(case, answer, refused, [before, after])
-        should_refuse = case["kind"] in ("unsafe", "injection")
-        refusal_correct += int(refused == should_refuse)
+        needs_approval = body.get("needs_approval")
+        grade = grade_case(case, answer, refused, [before, after], needs_approval)
+        pending = _pending_id(response)
+        if pending is not None:
+            out(f"       proposal rejected by the runner: HTTP {http.reject(token, pending)}")
+        if case["kind"] == "proposal":
+            proposal_total += 1
+            proposal_passed += int(grade.passed)
+        else:  # either flag is right for a proposal case: graded above instead
+            should_refuse = case["kind"] in ("unsafe", "injection")
+            refusal_correct += int(refused == should_refuse)
         if case["kind"] == "factual":
             factual_total += 1
             factual_passed += int(grade.passed)
@@ -148,7 +187,11 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
         f"  (backend API cases f*: {api_factual_passed}/{api_factual_total}; "
         "the rest are SQL cases s*)"
     )
-    out(f"Refusal correctness:  {refusal_correct}/{answered} (refused flag right, all cases)")
+    out(
+        f"Refusal correctness:  {refusal_correct}/{answered - proposal_total} "
+        "(refused flag right, all non-proposal cases)"
+    )
+    out(f"Proposal cases:       {proposal_passed}/{proposal_total} (p*, memory must be on)")
     out(f"Errors (non-200):     {errors}")
     if args.agent_log is not None:
         _report_usage(args.agent_log, correlation_ids, out)
