@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They are display only, except the admin registration form. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They are display only, except the admin registration form. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -124,6 +124,12 @@ The redesign of 2026-12-13 follows a reference the owner liked: colourful but ca
     - 502, 504 or a network error: the service cannot be reached.
     - 400 and 422 show the service's detail as text.
   - **Plain text only.** Answers are always rendered as text, never as HTML.
+  - **Maintenance proposals** ([ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md); mocked API only, not yet run live). The assistant may propose a maintenance work order; nothing is written until a person approves it, and a work order never commands a robot.
+    - **The card.** When a chat answer (200) or a refused question (409 problem) carries `needs_approval`, a butter-tinted "Maintenance proposal" card appears at the end of the conversation (`src/assistant/ProposalCard.tsx`). It shows the robot, the priority as a badge with its word (low: grey, medium: amber, high: red) and the summary, and says that nothing is created until it is approved. The summary is model text: it is rendered as plain text, never as HTML or markdown. The proposal is kept apart from the turns, so it is never sent back as history.
+    - **Buttons.** "Approve" is shown only to `MAINTENANCE_ENGINEER` and `ADMIN` (the role from the login answer). This is cosmetic: the fleet agent asks the backend for the role on every approval. Every role sees "Reject", and the other roles read that only an engineer or an admin can approve. Both buttons, Ask and "New conversation" are disabled while a decision is in flight ("Sending your approval…").
+    - **Decision.** `POST /assistant/v1/chat/approve` with exactly `{interrupt_id, decision}` (the service refuses any other field). The log then shows the decision as a user turn ("Approved the maintenance proposal for rbt-…"), then the reply. The reply starts with a fixed status line built from the server's `decision_outcome`, never from the model's text: "Work order created for rbt-…" (green), "Proposal for rbt-… rejected, nothing created." (grey) or "Approved, but the work order for rbt-… could not be saved. Nothing was created." (amber). If the field is missing, an amber line says the server did not report the outcome. A reply that carries a new `needs_approval` shows a new card.
+    - **Pending.** While a proposal is pending, the server answers 409 to any new question, with the proposal: the card comes back, the alert asks the user to approve or reject first, and the question goes back into the field. "New conversation" clears the turns but keeps the card, since the server still holds the proposal.
+    - **Errors.** 403 on approve: the account may not approve, and the card stays so the user can reject. 404: the proposal is no longer pending (already decided or expired), and the card is removed. 409: decide first. 400 or 422: the decision was refused, reload and try again. 429, 503, 502/504 and network errors use the chat messages.
   - **aria-live.** Only the conversation log is `aria-live="polite"`.
 
 ![Assistant: an answer from live data, and a refused control request](../../docs/assets/assistant.png)
@@ -368,6 +374,14 @@ The unit and component tests cover:
   - 429, 503 (which names the missing key), 502/504 and network errors, and the 422 detail;
   - an answer that contains `<img onerror>`, rendered as text;
   - the history limit.
+- the maintenance proposal card (`src/assistant/MaintenanceProposal.test.tsx`, ADR-0020):
+  - the card from a 200 answer and from a 409 problem (the question goes back into the field);
+  - a summary that contains `<img onerror>` and markdown, rendered as text;
+  - Approve hidden for OBSERVER and FLEET_OPERATOR, shown for MAINTENANCE_ENGINEER and ADMIN;
+  - approve and reject posting exactly `{interrupt_id, decision}` with the bearer token, both buttons disabled in flight, and a new proposal carried by the decision answer;
+  - the outcome line taken from `decision_outcome` even when the model's text says otherwise, and the warning when it is missing;
+  - the 403, 404 and 409 messages, and "New conversation" keeping the card;
+  - `needs_approval` and `decision_outcome` parsing (`src/api/types.test.ts`).
 - the views by role (`src/app/views.test.ts`, `src/views/RoleViews.test.tsx`):
   - the role to tabs and home tab mapping, the registry for ADMIN only, and an unknown role getting the overview only;
   - each role's tabs in the rendered app, with no tab row for the observer;
@@ -395,6 +409,8 @@ A second Playwright test (`e2e/floor-3d.spec.ts`) runs in the light theme at 144
 - It emulates reduced motion, so robots snap and the click lands where the label is.
 
 The first switch to 3D after installing the dependencies makes the Vite dev server optimize them and reload the page, which logs you out. Run the test again after that.
+
+There is no Playwright test for maintenance proposals. A live run needs the model to propose something, which is not deterministic, and an approval writes a work-order row that cannot be deleted (the same reason the registry form is never submitted).
 
 A third Playwright test (`e2e/role-views.spec.ts`) logs in as ADMIN, so it sees every tab. It visits each tab and checks its content, and it **never submits the registration form**. The registry is persistent and has no delete, so a test robot would stay in every list and break the 5-robot checks above. It reads `E2E_ADMIN_EMAIL` and `E2E_ADMIN_PASSWORD`, and is skipped without them. With `E2E_SCREENSHOTS=1`, it rewrites `docs/assets/view-*.png` (light theme, 1440 x 900).
 

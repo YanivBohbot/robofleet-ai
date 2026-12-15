@@ -24,6 +24,7 @@
 | [0017](0017-strands-agents-on-bedrock.md) | Strands Agents on Amazon Bedrock (Nova Lite) for the agentic layer | Accepted (owner, 2026-12-13); the dashboard's assistant since 2026-12-14 | Phase 7, step A1 (`services/fleet-agent`) |
 | [0018](0018-producer-boot-epoch.md) | Producer boot epoch in telemetry and heartbeats (contract 1.1) and an `(epoch, sequence)` guard for `live:v1` | Accepted (owner, 2026-12-14) | Backlog P2-09 |
 | [0019](0019-mcp-tool-sources-and-session-memory.md) | Fleet agent: server-side session memory (SnapshotSessionManager on LocalFileStorage) and the official MongoDB MCP server (read-only) | Accepted (owner, 2026-12-14) | Phase 7, step A2 (`services/fleet-agent`) |
+| [0020](0020-maintenance-proposals-human-approval.md) | Fleet agent: maintenance work-order proposals, written only after a human approves (Strands interrupts, INSERT-only role) | Accepted (owner, 2026-12-15) | Phase 7, step B (`services/fleet-agent`) |
 
 ## Template
 
