@@ -10,7 +10,10 @@ Role in the test suite: every unit test builds the real app or the real agent wi
   (including `GET /api/v1/robots/{id}`, the access check of the SQL and Kafka tools), checks the
   bearer token (401 unknown, 403 for `forbidden_tokens` and `forbidden_robots`) and records
   every request.
-- `FakeMaintenanceStore` and `FakeTelemetrySource` replace PostgreSQL and Kafka.
+- `FakeMaintenanceStore` and `FakeTelemetrySource` replace PostgreSQL and Kafka;
+  `FakeWorkOrderStore` replaces the INSERT-only work-order table (ADR-0020) and records the rows.
+- `FakeBackend` also serves the PROPOSED `GET /api/v1/auth/me` (`{sub, role}`, the role from
+  `roles`, OBSERVER by default) that the approval route asks before an approval (ADR-0020).
 - `FakeMcpClient` stands in for Strands' `MCPClient` (strands 1.69.0,
   `strands/tools/mcp/mcp_client.py`: `start`, `list_tools_sync`, `stop`, `call_tool_async`): it
   lists MCP tools and answers calls with MCP-shaped results (`content`, `structuredContent`,
@@ -42,6 +45,7 @@ from strands.types.tools import AgentTool
 
 from robofleet_fleet_agent.agents.answer import AgentAnswer
 from robofleet_fleet_agent.agents.fleet_assistant import run_fleet_agent
+from robofleet_fleet_agent.api.rate_limit import jwt_subject
 from robofleet_fleet_agent.api.routes import create_app
 from robofleet_fleet_agent.config.json_logs import configure_logging
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
@@ -50,6 +54,10 @@ from robofleet_fleet_agent.tools.api.backend_client import BackendClient, create
 from robofleet_fleet_agent.tools.sql.maintenance_store import (
     MaintenanceEvent,
     MaintenanceStoreUnavailableError,
+)
+from robofleet_fleet_agent.tools.sql.work_order_store import (
+    WorkOrder,
+    WorkOrderStoreUnavailableError,
 )
 from robofleet_fleet_agent.tools.streaming.kafka_reader import (
     TelemetrySample,
@@ -197,10 +205,11 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
 
-def fake_jwt(sub: str, *, iat: int = 1_765_000_000) -> str:
-    """A JWT-shaped token (unsigned, test only). The service only decodes `sub` for rate limits."""
+def fake_jwt(sub: str, *, iat: int = 1_765_000_000, role: str = "OBSERVER") -> str:
+    """A JWT-shaped token (unsigned, test only). The service only decodes `sub` (rate limits,
+    memory); its `role` claim is never trusted (the approval asks the backend)."""
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-    payload = _b64url(json.dumps({"sub": sub, "role": "OBSERVER", "iat": iat}).encode())
+    payload = _b64url(json.dumps({"sub": sub, "role": role, "iat": iat}).encode())
     return f"{header}.{payload}.{_b64url(b'test-only-sig')}"
 
 
@@ -271,6 +280,8 @@ class FakeBackend:
         # are valid but whose role the backend refuses everywhere (403, not 401).
         self.forbidden_robots: set[str] = set()
         self.forbidden_tokens: set[str] = set()
+        self.roles: dict[str, str] = {}  # token -> role reported by GET /api/v1/auth/me
+        self.me_missing = False  # True: /auth/me answers 404, as the backend does today
         self.down = False
         self.down_after_token_check = False
         self.refuse_after_token_check = False
@@ -294,6 +305,12 @@ class FakeBackend:
         if authorization not in {f"Bearer {t}" for t in self.tokens}:
             return httpx.Response(401, json={"status": 401, "title": "Unauthorized"})
         path = request.url.path
+        if path == "/api/v1/auth/me":
+            if self.me_missing:
+                return httpx.Response(404, json={"status": 404, "title": "Not Found"})
+            token = (authorization or "").removeprefix("Bearer ")
+            role = self.roles.get(token, "OBSERVER")
+            return httpx.Response(200, json={"sub": jwt_subject(token) or token, "role": role})
         robot_path = re.fullmatch(r"/api/v1/robots/(rbt-[a-z0-9-]{1,40})(/live)?", path)
         if robot_path and robot_path.group(1) in self.forbidden_robots:
             return httpx.Response(403, json={"status": 403, "title": "Forbidden"})
@@ -342,6 +359,17 @@ class FakeMaintenanceStore:
             raise MaintenanceStoreUnavailableError("OperationalError")
         matching = [event for event in self.events if event.robot_id == robot_id]
         return sorted(matching, key=lambda event: event.occurred_at, reverse=True)[:limit]
+
+
+class FakeWorkOrderStore:
+    def __init__(self) -> None:
+        self.orders: list[WorkOrder] = []
+        self.down = False
+
+    async def insert(self, order: WorkOrder) -> None:
+        if self.down:
+            raise WorkOrderStoreUnavailableError("OperationalError")
+        self.orders.append(order)
 
 
 def default_maintenance_events() -> list[MaintenanceEvent]:
@@ -434,6 +462,7 @@ def make_app(
     clock: Callable[[], float] = time.monotonic,
     memory_dir: str | None = None,
     mcp_client: "FakeMcpClient | None" = None,
+    work_orders: FakeWorkOrderStore | None = None,
 ) -> FastAPI:
     app = create_app(
         make_settings(
@@ -451,6 +480,7 @@ def make_app(
         overall_timeout_s=overall_timeout_s,
         clock=clock,
         mcp_client=cast(MCPClient | None, mcp_client),
+        work_orders=work_orders,
     )
     return app
 

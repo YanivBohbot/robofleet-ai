@@ -11,18 +11,35 @@ role, and the backend stays the only authority. (Checked in strands 1.69.0:
 
 The object also collects what the API reports back: the tools used, and a backend failure that
 must become a 401 or 503 instead of a model answer.
+
+For the maintenance copilot (ADR-0020) it carries the caller's `user_hash` and `may_approve`.
+Only the approve route sets `may_approve`, after the backend reported an allowed role: it is the
+second lock on the work-order insert, after the interrupt response that only that route builds.
+The tool writes what it did into `decision` (a `Decision`): the approve route reports THAT to the
+client as `decision_outcome`, never the model's wording of it (security review, ADR-0020).
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from ..tools.api.backend_client import BackendClient, BackendError
 from ..tools.sql.maintenance_store import MaintenanceStore
+from ..tools.sql.work_order_store import WorkOrderStore
 from ..tools.streaming.kafka_reader import TelemetrySource
 
 INVOCATION_STATE_KEY = "fleet_request"
 MAX_TOOL_CALLS = 6
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What `propose_maintenance` did with a human decision: code facts, not model text."""
+
+    decision: Literal["approve", "reject"]
+    robot_id: str
+    work_order_created: bool
+    summary: str = field(repr=False)  # only to answer in the proposal's language
 
 
 @dataclass
@@ -34,6 +51,11 @@ class FleetRequest:
     correlation_id: str
     maintenance: MaintenanceStore | None  # None when FLEET_AGENT_DATABASE_URL is not set
     telemetry: TelemetrySource
+    work_orders: WorkOrderStore | None = None  # None: the copilot is off (no proposal tool)
+    user_hash: str | None = None  # `memory/session_ids.py` user_hash of the caller's `sub`
+    may_approve: bool = False  # True only on an approval the backend's role check allowed
+    proposal_made: bool = False  # one proposal per run: a second one in the run is refused
+    decision: Decision | None = None  # set by the proposal tool once a human decision applied
     max_tool_calls: int = MAX_TOOL_CALLS
     tools_used: list[str] = field(default_factory=list)
     tool_calls_spent: int = 0

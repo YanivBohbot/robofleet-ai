@@ -62,6 +62,11 @@ export interface Problem {
   detail?: string;
   /** Field-level problems (400 validation, 409 differing attributes). `field` is a dotted path. */
   errors?: ProblemFieldError[];
+  /**
+   * RFC 9457 extension of the fleet agent's 409 (ADR-0020): the maintenance proposal that is
+   * still waiting for this user's decision.
+   */
+  needs_approval?: NeedsApproval;
 }
 
 export interface ProblemFieldError {
@@ -74,12 +79,41 @@ export interface ChatHistoryItem {
   content: string;
 }
 
-/** 200 body of POST /assistant/v1/chat. */
+export const PROPOSAL_PRIORITIES = ['low', 'medium', 'high'] as const;
+export type ProposalPriority = (typeof PROPOSAL_PRIORITIES)[number];
+
+/**
+ * A maintenance work order the fleet agent proposes and a human must decide on (ADR-0020,
+ * `NeedsApproval` in services/fleet-agent .../api/schemas.py). `summary` is model text: untrusted,
+ * always rendered as plain text. `interrupt_id` is opaque and only sent back.
+ */
+export interface NeedsApproval {
+  interrupt_id: string;
+  robot_id: string;
+  summary: string;
+  priority: ProposalPriority;
+}
+
+/**
+ * What a decision did, built by the server from the facts, never by the model (approve responses
+ * of POST /assistant/v1/chat/approve). The UI states the outcome from this, not from `answer`.
+ */
+export interface DecisionOutcome {
+  decision: 'approve' | 'reject';
+  robot_id: string;
+  work_order_created: boolean;
+}
+
+/** 200 body of POST /assistant/v1/chat and of POST /assistant/v1/chat/approve. */
 export interface ChatAnswer {
   answer: string;
   refused: boolean;
   tools_used: string[];
   correlation_id: string;
+  /** Present only when the run stopped on a maintenance proposal (ADR-0020). */
+  needs_approval?: NeedsApproval;
+  /** Present on decision answers only. */
+  decision_outcome?: DecisionOutcome;
 }
 
 /** The payload did not match the contract. */
@@ -201,11 +235,58 @@ export function parseChatAnswer(value: unknown): ChatAnswer {
   ) {
     throw new ContractError('chat answer');
   }
-  return {
+  const answer: ChatAnswer = {
     answer: value.answer,
     refused: value.refused,
     tools_used: value.tools_used,
     correlation_id: typeof value.correlation_id === 'string' ? value.correlation_id : '',
+  };
+  if (value.needs_approval !== undefined && value.needs_approval !== null) {
+    const proposal = parseNeedsApproval(value.needs_approval);
+    if (proposal === null) {
+      throw new ContractError('needs_approval');
+    }
+    answer.needs_approval = proposal;
+  }
+  if (value.decision_outcome !== undefined && value.decision_outcome !== null) {
+    answer.decision_outcome = parseDecisionOutcome(value.decision_outcome);
+  }
+  return answer;
+}
+
+function parseDecisionOutcome(value: unknown): DecisionOutcome {
+  if (
+    !isRecord(value) ||
+    !oneOf(['approve', 'reject'] as const, value.decision) ||
+    typeof value.robot_id !== 'string' ||
+    typeof value.work_order_created !== 'boolean'
+  ) {
+    throw new ContractError('decision_outcome');
+  }
+  return {
+    decision: value.decision,
+    robot_id: value.robot_id,
+    work_order_created: value.work_order_created,
+  };
+}
+
+/** A well-formed `needs_approval`, or null. Every field is checked: the card shows them all. */
+export function parseNeedsApproval(value: unknown): NeedsApproval | null {
+  if (
+    !isRecord(value) ||
+    typeof value.interrupt_id !== 'string' ||
+    value.interrupt_id === '' ||
+    typeof value.robot_id !== 'string' ||
+    typeof value.summary !== 'string' ||
+    !oneOf(PROPOSAL_PRIORITIES, value.priority)
+  ) {
+    return null;
+  }
+  return {
+    interrupt_id: value.interrupt_id,
+    robot_id: value.robot_id,
+    summary: value.summary,
+    priority: value.priority,
   };
 }
 
@@ -236,6 +317,11 @@ export function parseProblem(value: unknown): Problem | null {
       }
     }
     problem.errors = errors;
+  }
+  // Advisory like `errors`: a malformed proposal is dropped, never thrown (shared parser).
+  const proposal = parseNeedsApproval(value.needs_approval);
+  if (proposal !== null) {
+    problem.needs_approval = proposal;
   }
   return problem;
 }

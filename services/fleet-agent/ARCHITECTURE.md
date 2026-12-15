@@ -1,6 +1,6 @@
 # Fleet agent architecture
 
-> **Status: Implemented (step A1, 2026-12-13)**; what has and has not been verified yet is in the [README](README.md). Decision record: [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). How to run it: [README.md](README.md). Library: `strands-agents` 1.69.0. Every Strands API named here was checked in the installed source (`.venv/Lib/site-packages/strands/...`); the module is given for each one.
+> **Status: Implemented (step A1, 2026-12-13; step B, maintenance proposals, 2026-12-15, ADR-0020: Proposed)**; what has and has not been verified yet is in the [README](README.md). Decision record: [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). How to run it: [README.md](README.md). Library: `strands-agents` 1.69.0. Every Strands API named here was checked in the installed source (`.venv/Lib/site-packages/strands/...`); the module is given for each one.
 
 ## 1. The path of one question
 
@@ -73,6 +73,40 @@ Step by step:
 
 Failures: if the backend is down or refuses the token (401) during a tool call, the agent is cancelled (`tools/api/backend_failure.py`) and the API answers 503 or 401. A **403** during a tool call is not a failure of the request: the tool tells the model "forbidden" and the run goes on. If the SQL or Kafka source is down, the tool returns `{"error": "... unavailable right now"}` as data, and the model can still answer from the other tools. Every adapter (`backend_client.py`, `maintenance_store.py`, `kafka_reader.py`) maps **any** exception, expected or not, to its own error type carrying the class name only, so no raw exception text reaches Strands, which would show it to the model. Model errors give a 503, and the overall deadline gives a 504.
 
+## 1b. A maintenance proposal and its approval (step B, ADR-0020)
+
+The docs' "Session Management" example for interrupts, with the dashboard as the client:
+
+```
+ chat: "Robot 5 runs hot?"
+   -> Agent (restored from the user's snapshot) -> model calls propose_maintenance(robot_id, summary, priority)
+        tool: checks args, GET /robots/{id} with the caller's token, then
+              approval = tool_context.interrupt("maintenance-approval", reason={...})   -> raises
+   <- AgentResult: stop_reason == "interrupt", result.interrupts = [Interrupt(id, name, reason)]
+      SnapshotSessionManager saves the snapshot WITH interrupt_state
+ 200 {answer: fixed text, needs_approval: {interrupt_id, robot_id, summary, priority}}   (nothing written)
+
+ any chat while pending -> 409 + needs_approval (Strands accepts only interrupt responses then)
+
+ POST /chat/approve {interrupt_id, decision}
+   (holding the user's lock)
+   approve: GET /api/v1/auth/me (backend) -> role MAINTENANCE_ENGINEER or ADMIN, else 403
+   interrupt_id pending in THIS user's snapshot, else 404
+   -> Agent restored, invoke_async([{"interruptResponse": {"interruptId": id, "response": "approve"}}])
+        Strands re-runs the tool from the top with the approver's invocation_state:
+        interrupt() now RETURNS "approve"; with FleetRequest.may_approve the tool INSERTs
+        (role fleet_agent_work_order_writer: INSERT only, ON CONFLICT DO NOTHING)
+        and records FleetRequest.decision (what it did)
+   -> model writes the final FleetAnswer
+ 200 {answer, refused, tools_used, correlation_id,
+      decision_outcome: {decision, robot_id, work_order_created}}   <- from the tool's record
+     (a model error or deadline AFTER the decision: still 200, fixed answer, same outcome)
+```
+
+A deadline during the resume can leave Strands' interrupt state open (strands 1.69.0 skips `end_tool_cycle` on a cancelled run): the proposal then stays pending and decidable, or, if the tool had already applied the decision, the user's conversation is reset (`agents/fleet_assistant.py` module header; ADR-0020 security review M1).
+
+Who can write a work order: only that resume path, with `"approve"` built by the API **and** `may_approve` set after the backend's role check. The model has no argument that carries the decision, and the chat route sends only a plain string.
+
 ## 2. Strands concepts used here
 
 | Concept | Where in this service | Strands module (1.69.0) |
@@ -86,6 +120,8 @@ Failures: if the backend is down or refuses the token (401) during a tool call, 
 | `@tool(context=True)` and `ToolContext.invocation_state` | `tools/api/*.py`, `tools/sql/maintenance_history.py`, `tools/streaming/telemetry_trends.py` | `strands/tools/decorator.py`, `strands/types/tools.py` |
 | `invocation_state` (per-request data that is not shown to the model) | `context/request_context.py` | `strands/agent/agent.py`, `strands/types/tools.py` |
 | Structured output (`structured_output_model`, forced tool choice) | `agents/answer.py`, `agents/fleet_assistant.py` | `strands/event_loop/event_loop.py` (`_end_structured_output_turn`), `strands/tools/structured_output/` |
+| Interrupts from a tool (`tool_context.interrupt(name, reason=...)`, `result.stop_reason == "interrupt"`, `result.interrupts`, resume with `interruptResponse`; persisted by the session manager) | `tools/sql/propose_maintenance.py`, `agents/fleet_assistant.py` | `strands/interrupt.py`, `strands/types/interrupt.py`, `strands/types/tools.py` (`ToolContext._interrupt_id`), `strands/types/_snapshot.py` (preset `session` includes `interrupt_state`) |
+| `Agent.take_snapshot(preset="session")` (read pending interrupts through the public API) | `agents/fleet_assistant.py` | `strands/agent/agent.py` |
 | Hooks (`HookProvider`, `BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent`) | `hooks/tool_guard.py`, `hooks/audit_log.py` | `strands/hooks/events.py`, `strands/hooks/registry.py` |
 | Run limits (`Limits`: turns, total tokens, structured-output attempts) | `resilience/limits.py` | `strands/types/agent.py` |
 | Cancellation (`cancel_signal`, `agent.cancel()`, `stop_reason="cancelled"`) | `resilience/limits.py` (`Deadline`), `tools/api/backend_failure.py` | `strands/agent/agent.py`, `strands/types/event_loop.py` |
@@ -103,7 +139,8 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 
 | Threat | Mitigation | File |
 |---|---|---|
-| The LLM moves a robot | No tool writes. The backend client has GET calls only, and a test checks this. Control requests are refused before the model | `tools/api/backend_client.py`, `guardrails/refusal.py` |
+| The LLM moves a robot | No tool commands anything. The backend client has GET calls only, and a test checks this. Control requests are refused before the model | `tools/api/backend_client.py`, `guardrails/refusal.py` |
+| The LLM writes a work order on its own, or approves its own proposal | The tool only raises an interrupt; the decision is not a tool argument. Only `POST /chat/approve` builds the `interruptResponse`, after the backend reports an approver role (`GET /api/v1/auth/me`, fails closed), and the tool also needs `may_approve`. Resume works only in the caller's own session (404 otherwise). The DB role may only INSERT into one table | `tools/sql/propose_maintenance.py`, `api/chat_pipeline.py`, `db/writer_role.py` |
 | Prompt injection in robot data or SQL rows | Results are allow-listed, format-checked, escaped (`<` `>`), capped and wrapped in `<tool_data>` with an "untrusted" note. Numbers are computed in code | `tools/api/records.py`, `context/tool_data.py`, `tools/streaming/trend_math.py` |
 | Prompt injection in MongoDB notes, or an MCP tool that writes | Every MCP result is rewritten by a hook into the same escaped, capped `<tool_data>` block. Least privilege below our code: the MongoDB user has `read` on one database only (a `$out` is refused by MongoDB), the server runs read-only with four tools enabled and no server-side JavaScript, and `tool_filters` allows only those four names | `hooks/mcp_result_wrapper.py`, `tools/mcp/mongodb.py`, `mongo/apply.py` |
 | One user reading another user's memory | The session id is a hash of the JWT `sub` of a token the backend accepted; the client cannot name a session | `memory/session_ids.py`, `api/chat_pipeline.py` |

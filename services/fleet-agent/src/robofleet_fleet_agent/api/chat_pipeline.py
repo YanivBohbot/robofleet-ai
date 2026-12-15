@@ -32,11 +32,28 @@ cheap and safe:
    h. an agent slot (`FLEET_AGENT_MAX_CONCURRENT_RUNS`): the request waits for one, within the
       deadline;
    i. the AGENT runs (`agents/fleet_assistant.py`) with the caller's token in the per-request
-      context, its hooks, tools and limits, and returns the structured answer.
+      context, its hooks, tools and limits, and returns the structured answer. If it stopped on a
+      maintenance proposal (a Strands interrupt, ADR-0020) the answer carries `needs_approval`;
+      if a proposal of this user is still pending, the run does not start: 409 with it.
+
+`decide()` is `POST /assistant/v1/chat/approve` (ADR-0020), the ONLY place a human decision
+enters the agent. Same steps 1, 2, 3a to 3d, f to h, then, holding the user's lock:
+   - `approve` only: the backend reports the caller's role (`GET /api/v1/auth/me`, asked every
+     time, never cached, right before the resume so a role removed while the request waited for
+     the lock counts); not `MAINTENANCE_ENGINEER` or `ADMIN`: 403. `reject` needs no role:
+     whoever got a proposal may decline it (else a role that cannot approve stays stuck on it);
+   - the proposal must be pending in the CALLER's memory, else 404 (another user's id is simply
+     not in this user's session: same answer, nothing leaks);
+   - the agent resumes with the decision (`agents/fleet_assistant.py` `resume_fleet_agent`).
+The response carries `decision_outcome`, built from what the proposal tool recorded
+(`FleetRequest.decision`), never from the model's text. If the run fails AFTER the decision was
+applied (model error, deadline), the answer is still 200 with it and a fixed text: a retry would
+find nothing pending (404) while the work order exists.
 """
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 
@@ -44,6 +61,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from strands.interrupt import Interrupt
 from strands.models import Model
 from strands.session import SnapshotSessionManager
 from strands.types.exceptions import (
@@ -57,20 +75,30 @@ from strands.types.exceptions import (
 )
 from strands.types.tools import AgentTool
 
-from ..agents.fleet_assistant import AgentDeadlineExceededError, run_fleet_agent
+from ..agents.answer import AgentAnswer
+from ..agents.fleet_assistant import (
+    AgentDeadlineExceededError,
+    ApprovalPendingError,
+    UnknownApprovalError,
+    resume_fleet_agent,
+    run_fleet_agent,
+)
 from ..config.json_logs import get_logger
 from ..context.conversation import HistoryRole
 from ..context.request_context import FleetRequest
-from ..guardrails.fixed_answers import refusal_answer
+from ..guardrails.fixed_answers import decision_answer, refusal_answer
 from ..guardrails.refusal import drop_control_turns, is_control_request
 from ..memory.conversation_memory import ConversationMemory
+from ..memory.session_ids import user_hash
 from ..tools.api.backend_client import (
     BackendAuthError,
     BackendClient,
     BackendError,
     BackendForbiddenError,
 )
+from ..tools.registry import PROPOSAL_TOOL
 from ..tools.sql.maintenance_store import MaintenanceStore
+from ..tools.sql.work_order_store import WorkOrderStore
 from ..tools.streaming.kafka_reader import TelemetrySource
 from .auth import bearer_token
 from .problems import Problem, validation_errors
@@ -83,7 +111,14 @@ from .rate_limit import (
     retry_after_header,
     user_key,
 )
-from .schemas import MAX_BODY_BYTES, ChatRequest, ChatResponse
+from .schemas import (
+    MAX_BODY_BYTES,
+    ApprovalRequest,
+    ChatRequest,
+    ChatResponse,
+    DecisionOutcome,
+    NeedsApproval,
+)
 from .token_cache import VerifiedTokenCache
 
 OVERALL_TIMEOUT_S = 30.0
@@ -99,6 +134,10 @@ MODEL_ERRORS = (
     BotoCoreError,
     ClientError,
 )
+
+# Roles the backend must report for an approval (ADR-0020). Same spelling as the backend's `Role`.
+APPROVER_ROLES = frozenset({"MAINTENANCE_ENGINEER", "ADMIN"})
+NOT_FOUND_DETAIL = "No pending maintenance proposal has this id."
 
 # RFC 6750 section 3: a 401 tells the client which scheme to use, and why the token failed.
 INVALID_TOKEN_CHALLENGE = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
@@ -122,6 +161,7 @@ class Outcome:
     input_tokens: int | None = None
     output_tokens: int | None = None
     memory: bool | None = None  # True when the run used the server-side memory
+    decision: str | None = None  # approve or reject, on the approval route only
 
 
 def _too_many(wait_s: float, outcome: str) -> Problem:
@@ -159,9 +199,23 @@ class ChatPipeline:
     verified_tokens: VerifiedTokenCache  # hashes of tokens the backend accepted recently
     memory: ConversationMemory | None = None  # None: no server-side memory (client history)
     mcp_tools: tuple[AgentTool, ...] = ()  # listed by the app's MCP client (ADR-0019)
+    work_orders: WorkOrderStore | None = None  # None: no maintenance proposals (ADR-0020)
     overall_timeout_s: float = OVERALL_TIMEOUT_S
 
     async def chat(self, request: Request, correlation_id: str, outcome: Outcome) -> JSONResponse:
+        return await self._guarded(request, correlation_id, outcome, self._answer)
+
+    async def decide(self, request: Request, correlation_id: str, outcome: Outcome) -> JSONResponse:
+        return await self._guarded(request, correlation_id, outcome, self._decide)
+
+    async def _guarded(
+        self,
+        request: Request,
+        correlation_id: str,
+        outcome: Outcome,
+        handler: Callable[[Request, str, str, str, Outcome, float], Awaitable[JSONResponse]],
+    ) -> JSONResponse:
+        """Steps 1 to 3 shared by both routes: token shape, per-token limit, overall deadline."""
         token = bearer_token(request)
         caller = caller_key(token)
         outcome.caller = caller[:12]
@@ -173,7 +227,7 @@ class ChatPipeline:
         deadline: asyncio.Timeout | None = None
         try:
             async with asyncio.timeout(self.overall_timeout_s) as deadline:
-                return await self._answer(request, token, caller, correlation_id, outcome, started)
+                return await handler(request, token, caller, correlation_id, outcome, started)
         except TimeoutError as error:
             if deadline is not None and deadline.expired():
                 outcome.error_class = "OverallTimeout"
@@ -221,7 +275,8 @@ class ChatPipeline:
                 result="refused_precheck",
             )
 
-        if self.model is None:
+        model = self.model
+        if model is None:
             _log.error("chat unavailable: no AWS credentials were found at startup")
             outcome.error_class = "NoAwsCredentials"
             raise Problem(503, "The assistant is unavailable.", outcome="llm_not_configured")
@@ -231,15 +286,197 @@ class ChatPipeline:
         if wait_s is not None:
             raise _too_many(wait_s, "rate_limited_global")
 
-        fleet_request = FleetRequest(
+        history, session_manager, user_lock = self._conversation(chat_request, token)
+        outcome.memory = session_manager is not None
+        fleet_request = self._fleet_request(token, correlation_id)
+
+        async def run(deadline_s: float) -> AgentAnswer:
+            return await run_fleet_agent(
+                model,
+                message=message,
+                history=history,
+                request=fleet_request,
+                deadline_s=deadline_s,
+                session_manager=session_manager,
+                mcp_tools=self.mcp_tools,
+            )
+
+        result = await self._run_agent(run, fleet_request, user_lock, caller, outcome, started)
+        outcome.stop_reason = result.stop_reason
+        outcome.input_tokens = result.input_tokens
+        outcome.output_tokens = result.output_tokens
+        if result.approval is not None:
+            kind = "needs_approval"
+        elif result.refused:
+            kind = "refused_model"
+        elif result.complete:
+            kind = "answered"
+        else:
+            kind = "incomplete"
+        return _ok(
+            correlation_id,
+            outcome,
+            ChatResponse(
+                answer=result.answer,
+                refused=result.refused,
+                tools_used=result.tools_used,
+                correlation_id=correlation_id,
+                needs_approval=None
+                if result.approval is None
+                else _needs_approval(result.approval),
+            ),
+            result=kind,
+        )
+
+    async def _decide(
+        self,
+        request: Request,
+        token: str,
+        caller: str,
+        correlation_id: str,
+        outcome: Outcome,
+        started: float,
+    ) -> JSONResponse:
+        """`POST /assistant/v1/chat/approve`: a human's decision on a pending proposal."""
+        outcome.stage = "body"
+        raw = await _read_body(request)
+        try:
+            body = ApprovalRequest.model_validate_json(raw)
+        except ValidationError as error:
+            raise Problem(
+                422,
+                "The request is invalid.",
+                outcome="invalid_body",
+                errors=validation_errors(error),
+            ) from error
+        approve = body.decision == "approve"
+        outcome.decision = body.decision
+
+        await self._authenticate(token, caller, correlation_id, outcome)
+        subject = jwt_subject(token)
+        if self.memory is None or subject is None:
+            # Without the memory no proposal can be pending (the tool is not even offered).
+            raise Problem(404, NOT_FOUND_DETAIL, outcome="approval_not_found")
+        model = self.model
+        if model is None:
+            outcome.error_class = "NoAwsCredentials"
+            raise Problem(503, "The assistant is unavailable.", outcome="llm_not_configured")
+        # Resuming calls the model once (it reports the outcome): counted like a chat run.
+        wait_s = self.llm_limiter.check(GLOBAL_KEY)
+        if wait_s is not None:
+            raise _too_many(wait_s, "rate_limited_global")
+
+        outcome.memory = True
+        session_manager = self.memory.session_manager(subject)
+        fleet_request = self._fleet_request(token, correlation_id)
+        fleet_request.may_approve = approve  # the role check above passed (or it is a reject)
+
+        async def run(deadline_s: float) -> AgentAnswer:
+            if approve:  # inside the user's lock, right before the resume (module docstring)
+                await self._check_approver(token, subject, correlation_id, outcome)
+            return await resume_fleet_agent(
+                model,
+                interrupt_id=body.interrupt_id,
+                approve=approve,
+                request=fleet_request,
+                deadline_s=deadline_s,
+                session_manager=session_manager,
+                mcp_tools=self.mcp_tools,
+            )
+
+        try:
+            result = await self._run_agent(
+                run, fleet_request, self.memory.hold(subject), caller, outcome, started
+            )
+        except UnknownApprovalError as error:
+            raise Problem(404, NOT_FOUND_DETAIL, outcome="approval_not_found") from error
+        except Problem as problem:
+            decided = fleet_request.decision
+            if decided is None:
+                raise  # nothing was decided: the error stands
+            # The decision was applied, then the run failed: report the decision, not an error.
+            outcome.stage = f"after_decision:{problem.outcome}"
+            return _ok(
+                correlation_id,
+                outcome,
+                ChatResponse(
+                    answer=decision_answer(decided.summary, decided.work_order_created),
+                    refused=False,
+                    tools_used=[PROPOSAL_TOOL.tool_name],
+                    correlation_id=correlation_id,
+                    decision_outcome=_decision_outcome(fleet_request),
+                ),
+                result=f"{decided.decision}d_after_error",
+            )
+        outcome.stop_reason = result.stop_reason
+        outcome.input_tokens = result.input_tokens
+        outcome.output_tokens = result.output_tokens
+        return _ok(
+            correlation_id,
+            outcome,
+            ChatResponse(
+                answer=result.answer,
+                refused=result.refused,
+                tools_used=result.tools_used,
+                correlation_id=correlation_id,
+                needs_approval=None
+                if result.approval is None
+                else _needs_approval(result.approval),
+                decision_outcome=_decision_outcome(fleet_request),
+            ),
+            result="needs_approval" if result.approval is not None else f"{body.decision}d",
+        )
+
+    async def _check_approver(
+        self, token: str, subject: str | None, correlation_id: str, outcome: Outcome
+    ) -> None:
+        """The backend, not the JWT, says who the caller is and which role they have."""
+        outcome.stage = "role_check"
+        try:
+            sub, role = await self.backend.caller_role(token=token, correlation_id=correlation_id)
+        except BackendAuthError as error:
+            raise Problem(
+                401,
+                "The token was refused.",
+                outcome="token_refused",
+                headers=INVALID_TOKEN_CHALLENGE,
+            ) from error
+        except BackendForbiddenError as error:
+            raise Problem(
+                403, "This account may not approve maintenance.", outcome="approver_forbidden"
+            ) from error
+        except BackendError as error:
+            outcome.error_class = type(error).__name__
+            raise Problem(
+                503, "The fleet backend is unavailable.", outcome="backend_unavailable"
+            ) from error
+        if role not in APPROVER_ROLES or sub != subject:
+            raise Problem(
+                403, "This account may not approve maintenance.", outcome="approver_forbidden"
+            )
+
+    def _fleet_request(self, token: str, correlation_id: str) -> FleetRequest:
+        subject = jwt_subject(token)
+        return FleetRequest(
             backend=self.backend,
             token=token,
             correlation_id=correlation_id,
             maintenance=self.maintenance,
             telemetry=self.telemetry,
+            work_orders=self.work_orders,
+            user_hash=None if subject is None else user_hash(subject),
         )
-        history, session_manager, user_lock = self._conversation(chat_request, token)
-        outcome.memory = session_manager is not None
+
+    async def _run_agent(
+        self,
+        run: Callable[[float], Awaitable[AgentAnswer]],
+        fleet_request: FleetRequest,
+        user_lock: AbstractAsyncContextManager[None],
+        caller: str,
+        outcome: Outcome,
+        started: float,
+    ) -> AgentAnswer:
+        """Steps h and i: wait for the user's turn and a slot, run, map the errors."""
         outcome.stage = "waiting_for_slot"
         queued = time.perf_counter()
         try:
@@ -247,15 +484,14 @@ class ChatPipeline:
                 outcome.slot_wait_ms = round((time.perf_counter() - queued) * 1000, 1)
                 outcome.stage = "agent"
                 remaining_s = self.overall_timeout_s - (time.monotonic() - started)
-                result = await run_fleet_agent(
-                    self.model,
-                    message=message,
-                    history=history,
-                    request=fleet_request,
-                    deadline_s=max(remaining_s - AGENT_DEADLINE_MARGIN_S, 0.1),
-                    session_manager=session_manager,
-                    mcp_tools=self.mcp_tools,
-                )
+                return await run(max(remaining_s - AGENT_DEADLINE_MARGIN_S, 0.1))
+        except ApprovalPendingError as error:
+            raise Problem(
+                409,
+                "A maintenance proposal is waiting for a decision: approve or reject it first.",
+                outcome="approval_pending",
+                extensions={"needs_approval": _needs_approval(error.pending).model_dump()},
+            ) from error
         except BackendAuthError as error:
             raise Problem(
                 401,
@@ -291,27 +527,6 @@ class ChatPipeline:
             # whatever ended the run afterwards (a model error, the deadline, a cancellation).
             if isinstance(fleet_request.failure, BackendAuthError):
                 self.verified_tokens.discard(caller)
-
-        outcome.stop_reason = result.stop_reason
-        outcome.input_tokens = result.input_tokens
-        outcome.output_tokens = result.output_tokens
-        if result.refused:
-            kind = "refused_model"
-        elif result.complete:
-            kind = "answered"
-        else:
-            kind = "incomplete"
-        return _ok(
-            correlation_id,
-            outcome,
-            ChatResponse(
-                answer=result.answer,
-                refused=result.refused,
-                tools_used=result.tools_used,
-                correlation_id=correlation_id,
-            ),
-            result=kind,
-        )
 
     def _conversation(
         self, chat_request: ChatRequest, token: str
@@ -380,9 +595,29 @@ class ChatPipeline:
         self.verified_tokens.add(caller, ticket=ticket, expires_at_epoch_s=jwt_expiry(token))
 
 
+def _needs_approval(interrupt: Interrupt) -> NeedsApproval:
+    """The Strands interrupt as the API shows it: its opaque id and its `reason` (the proposal)."""
+    return NeedsApproval.model_validate({"interrupt_id": interrupt.id, **interrupt.reason})
+
+
+def _decision_outcome(fleet_request: FleetRequest) -> DecisionOutcome | None:
+    """The tool's record of what it did (None if the tool did not get to apply a decision)."""
+    decided = fleet_request.decision
+    if decided is None:
+        return None
+    return DecisionOutcome(
+        decision=decided.decision,
+        robot_id=decided.robot_id,
+        work_order_created=decided.work_order_created,
+    )
+
+
 def _ok(correlation_id: str, outcome: Outcome, body: ChatResponse, *, result: str) -> JSONResponse:
     outcome.status = 200
     outcome.outcome = result
     outcome.refused = body.refused
     outcome.tools_used = body.tools_used
-    return JSONResponse(body.model_dump(), headers={"X-Correlation-Id": correlation_id})
+    # `exclude_none`: `needs_approval` is left out of an ordinary answer (the old contract).
+    return JSONResponse(
+        body.model_dump(exclude_none=True), headers={"X-Correlation-Id": correlation_id}
+    )

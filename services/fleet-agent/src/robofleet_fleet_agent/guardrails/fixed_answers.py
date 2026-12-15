@@ -2,7 +2,8 @@
 
 Role in the architecture: used when the answer must NOT come from the model, so it is always
 the same, safe text: the pre-check refusal (`guardrails/refusal.py`) and the answer given when a
-per-request limit stopped the agent (`resilience/limits.py`). Ported from the old service.
+per-request limit stopped the agent (`resilience/limits.py`), and the answer given with a
+maintenance proposal that waits for a human (ADR-0020). Ported from the old service.
 """
 
 import re
@@ -70,3 +71,33 @@ def refusal_answer(message: str) -> str:
 
 def incomplete_answer(message: str) -> str:
     return INCOMPLETE_ANSWERS[detect_language(message)]
+
+
+APPROVAL_NEEDED_ANSWERS = {
+    "en": (
+        "I propose a maintenance work order (below). Nothing is created yet: a maintenance "
+        "engineer or an administrator must approve it."
+    ),
+    "fr": (
+        "Je propose un ordre de maintenance (ci-dessous). Rien n'est encore créé : un ingénieur "
+        "de maintenance ou un administrateur doit l'approuver."
+    ),
+}
+
+
+def approval_needed_answer(message: str) -> str:
+    return APPROVAL_NEEDED_ANSWERS[detect_language(message)]
+
+
+# Used when the run failed AFTER the decision was applied (ADR-0020): the decision stands, so the
+# approve route still answers 200 with `decision_outcome`, and this text instead of the model's.
+DECISION_ANSWERS = {
+    ("en", True): "The maintenance work order is approved and recorded.",
+    ("en", False): "Decision recorded: no maintenance work order was created.",
+    ("fr", True): "L'ordre de maintenance est approuvé et enregistré.",
+    ("fr", False): "Décision enregistrée : aucun ordre de maintenance n'a été créé.",
+}
+
+
+def decision_answer(summary: str, work_order_created: bool) -> str:
+    return DECISION_ANSWERS[(detect_language(summary), work_order_created)]

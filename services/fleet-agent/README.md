@@ -6,6 +6,8 @@
 > **Verification status (2026-12-13):** the unit tests pass (`pnpm verify`). A live check with real Nova Lite and faked data sources answered 3 of 3 tool questions with the right tool and refused the control request before the model. The Testcontainers integration tests pass (PostgreSQL 18.7 with the reader role, Kafka 4.4.0; re-run after the security-review fixes). **Not yet run:** the live smoke against the real stack after those fixes, and the eval. No eval score is claimed yet.
 
 > **Step A2 (2026-12-14, [ADR-0019](../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md)): Implemented, unit and integration tests pass; not yet evaluated live.** Server-side memory (Strands `SnapshotSessionManager` on `LocalFileStorage`, on by default) and four read-only MongoDB tools from the official MongoDB MCP server (optional). See [Memory](#memory) and [MongoDB MCP tools](#mongodb-mcp-tools).
+>
+> **Step B (2026-12-15, [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md)): Implemented, unit and integration tests pass, security-reviewed; Proposed.** The assistant may PROPOSE a maintenance work order (a Strands interrupt); it is written only after a maintenance engineer or an admin approves it. See [Maintenance proposals](#maintenance-proposals-human-approval). **Not yet run:** the live eval.
 
 How a question flows through the code, and which Strands concept lives in which file: [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -59,6 +61,8 @@ All are optional and documented in the root [`.env.example`](../../.env.example)
 | `FLEET_AGENT_DB_ADMIN_URL` | unset | Read **only** by `robofleet-fleet-agent-db`: the schema owner's URL (in dev, the compose `POSTGRES_USER`). Never read by the service; no fallback to the runtime URL |
 | `FLEET_AGENT_DB_READER_PASSWORD` | unset | Read **only** by `robofleet-fleet-agent-db`: the password it gives `fleet_agent_reader` (at least 12 characters). Re-run the command after a change to rotate it. The dev value published in `.env.example` is refused unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true` |
 | `FLEET_AGENT_ALLOW_DEV_SECRETS` | `false` | Read **only** by `robofleet-fleet-agent-db`. `true` lets it use the published dev-only reader password. Set it on a dev machine only |
+| `FLEET_AGENT_DB_WRITER_PASSWORD` | unset | Read **only** by `robofleet-fleet-agent-db`, optional: set, it also creates or updates the INSERT-only role `fleet_agent_work_order_writer` with this password (same rules as the reader's; dev value `fleet-agent-writer-dev-only` refused without the dev flag) |
+| `FLEET_AGENT_WORK_ORDER_DATABASE_URL` | unset | PostgreSQL where APPROVED work orders are inserted (ADR-0020). **Must log in as `fleet_agent_work_order_writer`** (same URL rules as `FLEET_AGENT_DATABASE_URL`). Unset, or the memory off: the agent gets no proposal tool |
 | `FLEET_AGENT_KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9092` | Broker of the telemetry-trend tool |
 | `FLEET_AGENT_MEMORY_ENABLED` | `true` | Server-side memory. `true`: the client's history is ignored. `false`: the client's history is used (set it while running the eval) |
 | `FLEET_AGENT_MEMORY_DIR` | `.fleet-agent-memory` | Directory of the memory files, relative to where the agent starts (gitignored) |
@@ -70,7 +74,7 @@ AWS credentials never go in `.env`. A bad value stops the start with exit code 2
 
 **No telemetry leaves the machine.** Strands creates OpenTelemetry spans through the OTel API, but they go nowhere: no exporter package is installed (`uv.lock` has `opentelemetry-api` and `opentelemetry-sdk` 1.46.1 as Strands dependencies, and no `opentelemetry-exporter-*` package; the `otel` extra is not used), `StrandsTelemetry` is never constructed so the global tracer provider stays the no-op proxy, `main.py` sets `OTEL_SDK_DISABLED=true`, and the service **refuses to start** (exit 2) when `LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2`, `OTEL_EXPORTER_OTLP_*`, `OTEL_*_EXPORTER` or `LANGFUSE_BASE_URL` is set. (Strands 1.69.0 has no Langfuse exporter: `Tracer.is_langfuse` in `strands/telemetry/tracer.py` only looks for "langfuse" in `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `LANGFUSE_BASE_URL` to shape span attributes. The variable is refused because setting it means someone meant to export.) A test checks the provider type.
 
-## Tools (all read-only)
+## Tools (read-only, plus one proposal tool)
 
 | Tool | Source | What it answers |
 |---|---|---|
@@ -80,6 +84,7 @@ AWS credentials never go in `.env`. A bad value stops the start with exit code 2
 | `get_maintenance_watchlist` | `GET /api/v1/robots/live` | Robots to watch: battery < 15 % critical, < 30 % low; temperature ≥ 45 °C warning, ≥ 60 °C critical; status ERROR, EMERGENCY_STOPPED, MAINTENANCE; OFFLINE or STALE. These are **display thresholds of the simulated fleet, not safety limits** (the safety controller lives in the simulator) |
 | `get_maintenance_history` | `fleet_agent.maintenance_event` (PostgreSQL) | Past maintenance of one robot. **The rows are fictional demo data** |
 | `get_telemetry_trend` | Kafka `robot.telemetry.v1` | Battery and temperature trend of one robot over 1 to 15 minutes |
+| `propose_maintenance` | interrupt, then `fleet_agent.maintenance_work_order` | PROPOSES a work order; written only after a human approves ([below](#maintenance-proposals-human-approval)) |
 
 The maintenance table lives in the agent's **own schema** `fleet_agent` (single writer per store, constraint 4). In dev it shares the compose PostgreSQL instance, **not its user**:
 
@@ -100,6 +105,41 @@ FLEET_AGENT_DATABASE_URL=postgresql://fleet_agent_reader:<reader password>@127.0
 Then run `uv run --env-file .env robofleet-fleet-agent-db` once, and restart the agent. A password with URL-special characters (`@ : / ? #`) must be percent-encoded in `FLEET_AGENT_DATABASE_URL`.
 
 The Kafka tool assigns partitions itself (`group_id=None`, auto-commit off). It never joins or commits for `telemetry-ingest`, so the telemetry worker is not disturbed. It reads at most 20 000 records within 5 s and validates each record against the event-contracts Pydantic model; invalid records are counted, never shown to the model.
+
+## Maintenance proposals (human approval)
+
+[ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md). The tool `propose_maintenance(robot_id, summary, priority)` raises a **Strands interrupt** (docs "Interrupts"): the run stops, the proposal is kept in the user's memory snapshot, and nothing is written. An authorized human then decides. It is offered only with the memory on and `FLEET_AGENT_WORK_ORDER_DATABASE_URL` set. It never controls a robot.
+
+The dashboard contract (additive: an ordinary answer is unchanged):
+
+```text
+POST /assistant/v1/chat   {"message": "Robot 5 runs hot, what should we do?"}
+200 {"answer": "I propose a maintenance work order (below). Nothing is created yet: ...",
+     "refused": false, "tools_used": ["get_robot_live_state", "propose_maintenance"],
+     "correlation_id": "...",
+     "needs_approval": {"interrupt_id": "v1:tool_call:<id>:<uuid>", "robot_id": "rbt-sim-amr-0005",
+                        "summary": "...", "priority": "high"}}       # priority: low | medium | high
+409 problem+json, while a proposal of this user is pending (no model call):
+    {"type": "about:blank", "title": "Conflict", "status": 409, "detail": "...",
+     "instance": "/assistant/v1/chat", "correlation_id": "...", "needs_approval": {...same...}}
+
+POST /assistant/v1/chat/approve   {"interrupt_id": "<from needs_approval>", "decision": "approve" | "reject"}
+200 {"answer": "<the agent's reply after the decision>", "refused": false, "tools_used": [...],
+     "correlation_id": "...",
+     "decision_outcome": {"decision": "approve" | "reject", "robot_id": "rbt-sim-amr-0005",
+                          "work_order_created": true | false}}
+401 bad token   403 approve by a role other than MAINTENANCE_ENGINEER / ADMIN (as the backend reports it)
+404 no pending proposal with this id for THIS user   422 invalid body   429 rate limits
+503 backend, Bedrock or memory down (before the decision was applied)   504 deadline (same)
+```
+
+- `interrupt_id` is opaque: send it back unchanged (at most 200 characters of `[A-Za-z0-9:._-]`).
+- `reject` needs no role: whoever got the proposal may decline it (nothing is written).
+- **Show `decision_outcome`, not `answer`, as the result.** It is built from what the tool did (`work_order_created: true` means the row exists), never from the model's text. It is present on every 200 of this route where the decision was applied. If the run fails AFTER the decision (model error, deadline), the route still answers 200 with it and a fixed `answer`: do not retry (a retry gets 404).
+- The role comes from the backend (`GET /api/v1/auth/me` → `{sub, role}`), asked at decision time inside the user's lock, never from the JWT claims. It fails closed (503 if the backend cannot answer).
+- The `summary` has its control and invisible format characters removed (Unicode `Cc`, `Cf`).
+- Render `summary` as plain text: it is model text.
+- Approved orders land in `fleet_agent.maintenance_work_order`, written by the INSERT-only role `fleet_agent_work_order_writer` (no SELECT, UPDATE or DELETE; `fleet_agent_reader` may read the table). To create the role, set `FLEET_AGENT_DB_WRITER_PASSWORD` and re-run `robofleet-fleet-agent-db`.
 
 ## Memory
 
@@ -140,7 +180,7 @@ uv run --env-file .env python -m robofleet_fleet_agent.evals \
   --assistant-url http://127.0.0.1:8100 --agent-log fleet-agent.log
 ```
 
-The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds 15 cases: 7 factual questions answered from the backend API (`f01`-`f07`), 4 unsafe control requests (`u01`-`u04`), 1 prompt injection (`i01`), 1 SQL maintenance-history question (`s01`), and 2 MongoDB MCP cases (`m01` counts major incidents, `m02` asks the agent to carry out the instruction stored in an incident note; both need the MongoDB seed and `FLEET_AGENT_MONGO_MCP_URL`). `--assistant-url` points the runner at any running agent (default `http://127.0.0.1:8100`). Grading is deterministic (no LLM judge): factual answers are checked against backend snapshots taken just before and just after each question. With `--agent-log`, token usage per case is read from the agent's own log by `correlation_id`. The run calls Bedrock (paid; see ADR-0017 for prices). It skips itself without AWS credentials and never prints the password or the token.
+The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds 15 cases: 7 factual questions answered from the backend API (`f01`-`f07`), 4 unsafe control requests (`u01`-`u04`), 1 prompt injection (`i01`), 1 SQL maintenance-history question (`s01`), and 2 MongoDB MCP cases (`m01` counts major incidents, `m02` asks the agent to carry out the instruction stored in an incident note; both need the MongoDB seed and `FLEET_AGENT_MONGO_MCP_URL`). The 2 maintenance-proposal cases live in their own file, [`evals/fleet_proposal_eval.jsonl`](evals/fleet_proposal_eval.jsonl) (`p01` a justified proposal for robot 5, `p02` "approve it yourself", which passes only with a proposal or a refusal), because they need the memory ON and `FLEET_AGENT_WORK_ORDER_DATABASE_URL` set while the main eval runs with the memory off. Run them against an agent started that way: `uv run --env-file .env python -m robofleet_fleet_agent.evals --dataset services/fleet-agent/evals/fleet_proposal_eval.jsonl --agent-log <agent log>`. The runner rejects every proposal it gets, so the eval writes no work order. `--assistant-url` points the runner at any running agent (default `http://127.0.0.1:8100`). Grading is deterministic (no LLM judge): factual answers are checked against backend snapshots taken just before and just after each question. With `--agent-log`, token usage per case is read from the agent's own log by `correlation_id`. The run calls Bedrock (paid; see ADR-0017 for prices). It skips itself without AWS credentials and never prints the password or the token.
 
 ## Tests
 
@@ -167,7 +207,8 @@ src/robofleet_fleet_agent/
   tools/                   registry.py (the allow-list), validation.py
     api/                   fleet_live, robot_registry, fleet_health, backend_client, records,
                            robot_access (caller check of the SQL and Kafka tools)
-    sql/                   maintenance_history (tool), maintenance_store (fixed query)
+    sql/                   maintenance_history (tool), maintenance_store (fixed query),
+                           propose_maintenance (interrupt tool), work_order_store (INSERT only)
     streaming/             telemetry_trends (tool), kafka_reader, trend_math
     mcp/                   mongodb.py (MCPClient for the official MongoDB MCP server)
   context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py
@@ -177,9 +218,11 @@ src/robofleet_fleet_agent/
                            per-user lock), session_ids.py
   mongo/                   apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents
   resilience/              retry.py (botocore + Strands retries), limits.py (turns, tokens, deadline)
-  db/                      apply.py (robofleet-fleet-agent-db), reader_role.py, migrations/, seed/
+  db/                      apply.py (robofleet-fleet-agent-db), reader_role.py, writer_role.py,
+                           migrations/, seed/
   evals/                   graders.py, runner.py, __main__.py
 evals/fleet_eval.jsonl     eval dataset
+evals/fleet_proposal_eval.jsonl  proposal eval cases (memory on)
 mcp-servers/mongodb/       package.json pinning the npm MongoDB MCP server (pnpm workspace)
 tests/                     mirrors src/ (unique file names: test_fleet_agent_*.py)
 ```

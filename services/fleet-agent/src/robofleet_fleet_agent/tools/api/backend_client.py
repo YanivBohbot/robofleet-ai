@@ -125,6 +125,23 @@ class BackendClient:
             "/api/v1/robots", token=token, correlation_id=correlation_id, params={"limit": 1}
         )
 
+    async def caller_role(self, *, token: str, correlation_id: str) -> tuple[str, str]:
+        """`(sub, role)` of the caller, as the backend reports them: `GET /api/v1/auth/me`.
+
+        The approve route's authorization (ADR-0020): the role comes from the backend, which is
+        the only authority (ADR-0011), not from the JWT claims this service cannot verify. Asked
+        on every approval, never cached. Fails closed: 401 raises `BackendAuthError`, anything
+        but a 200 with two non-empty strings raises `BackendUnavailableError`.
+
+        The backend reads the role from its user store on every call (openapi `getCurrentUser`)."""
+        body = _required(
+            await self._get("/api/v1/auth/me", token=token, correlation_id=correlation_id)
+        )
+        sub, role = body.get("sub"), body.get("role")
+        if not isinstance(sub, str) or not isinstance(role, str) or not sub or not role:
+            raise BackendUnavailableError("GET /api/v1/auth/me: unexpected body")
+        return sub, role
+
     async def robot(
         self, *, token: str, correlation_id: str, robot_id: str
     ) -> dict[str, Any] | None:

@@ -1,6 +1,6 @@
 # @robofleet/backend
 
-> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review).
+> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review).
 
 NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-modular-monolith-first.md)). It compiles to CommonJS with plain `tsc` ([ADR-0014](../../docs/architecture/adr/0014-toolchain-version-pins.md)).
 
@@ -14,6 +14,7 @@ pnpm --filter @robofleet/backend build          # runs prisma generate, then tsc
 pnpm --filter @robofleet/backend start          # reads the root .env (see .env.example)
 curl -i http://127.0.0.1:3000/health/ready
 curl -i -X POST http://127.0.0.1:3000/api/v1/auth/login   -H 'content-type: application/json'   -d '{"email":"admin@robofleet.local","password":"<SEED_ADMIN_PASSWORD>"}'
+curl -i http://127.0.0.1:3000/api/v1/auth/me -H "authorization: Bearer $TOKEN"
 curl -i -X POST http://127.0.0.1:3000/api/v1/robots   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json'   -d '{"serial_number":"SIM-AMR-0001","model":"sim-amr-v1","site_id":"warehouse-1","capabilities":["navigate"]}'
 curl -i 'http://127.0.0.1:3000/api/v1/robots?limit=2' -H "authorization: Bearer $TOKEN"
 curl -i 'http://127.0.0.1:3000/api/v1/robots/live?site_id=warehouse-1' -H "authorization: Bearer $TOKEN"
@@ -50,6 +51,7 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
 - **Validation:** one global `ValidationPipe` (class-validator, whitelist). An unknown field is a 400, not silently dropped. A 400 lists `errors: [{ field, message }]` (openapi `Problem`, nested fields dotted), never the rejected values. An unknown field gets the fixed message "This field is not allowed.", and a key that is not plain `[A-Za-z0-9_.-]{1,64}` is reported as `(unknown field)`: caller-chosen keys are not echoed. No implicit conversion: a numeric query parameter needs `@Type(() => Number)`.
 - **Auth** (`src/modules/auth`, ADR-0011):
   - `POST /api/v1/auth/login` returns `{ access_token, token_type: "Bearer", expires_in_s: 900, role }`. The token is HS256, signed with `JWT_SECRET`, and carries `sub`, `role`, `iss` and `aud`. Passwords are argon2id (19 MiB, t=2, p=1). Unknown email and wrong password get the same 401.
+  - `GET /api/v1/auth/me` (any role) returns exactly `{ sub, role }`: the caller's user id and the role **stored now** in `identity.users`, not the token's claim, so a role change shows at once. The fleet agent's maintenance approval asks here before resuming (ADR-0020). A valid token whose user no longer exists, or whose `sub` is not a UUID, gets the same 401 as an invalid token (`WWW-Authenticate: Bearer`). `Cache-Control: no-store`. Not rate-limited, like every authenticated route. The `User` model has no "disabled" flag yet: deleting the user is the only way to revoke it here.
   - Limited to 5 requests per minute per client IP; the 6th gets 429 problem details.
   - Two global guards run on every route: a valid Bearer token (else 401), then the route's `@Roles(...)` (else 403). A route without `@Roles` is denied to everyone (fail closed). `@Public()` (health, login) skips both.
   - Startup refuses the `.env.example` `JWT_SECRET` unless `NODE_ENV=development`.
@@ -67,13 +69,13 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
   - Redis unreachable, timed out (1 s per read) or answering an error other than WRONGTYPE: 503 problem details with no cause; the error class and message are logged server-side with the correlation id.
   - **Phase 1 limitation:** `connectivity` becomes `ONLINE` on a heartbeat and never turns `STALE` or `OFFLINE` (liveness monitor: Phase 2, P2-06). A robot that stopped sending keeps its last values and `ONLINE`; `last_seen_at` shows how old they are.
   - **Validator:** the backend does not depend on Ajv, so `live-hash.ts` is a hand-written validator of the schema's small keyword set. `live-hash.contract.spec.ts` checks it against `packages/event-contracts` (same fields, order, required list, patterns, enums and keywords; every golden fixture gets the Ajv/Pydantic verdict), so a schema change fails CI until the validator follows.
-- **Business routes** live under `/api/v1` (login, robots, live state).
+- **Business routes** live under `/api/v1` (login, `auth/me`, robots, live state).
 
 ## Tests
 
 | Command | Needs |
 |---|---|
 | `pnpm --filter @robofleet/backend test`: unit + in-process e2e with fake dependencies | nothing |
-| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, a 503 after Redis stops) | Docker |
+| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, `GET /auth/me` including a role changed in the database after login, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, a 503 after Redis stops) | Docker |
 
 Details: [testing strategy](../../docs/testing/testing-strategy.md).

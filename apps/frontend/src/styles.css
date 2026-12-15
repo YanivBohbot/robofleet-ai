@@ -2132,6 +2132,86 @@ figure {
   }
 }
 
+/* Maintenance proposal (ADR-0020): butter, the "waiting for a person" tint, with an amber rule. */
+.chat__turn--proposal {
+  max-width: 100%;
+  width: 100%;
+}
+
+.proposal {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 14px 12px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--butter-deep);
+  background: var(--butter);
+  box-shadow: inset 3px 0 0 var(--tone-warn);
+}
+
+.proposal__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.proposal__title {
+  font-weight: 700;
+  color: var(--butter-ink);
+}
+
+.proposal__priority {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.proposal__facts {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.proposal__facts dt {
+  color: var(--ink-muted);
+}
+
+.proposal__robot {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.proposal__note {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.proposal__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.chat__outcome {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: normal;
+  align-items: baseline;
+}
+
+.chat__outcome::before {
+  transform: translateY(-1px);
+}
+
+.proposal__sending {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
 .chat-error {
   padding: 8px 12px;
   border-radius: var(--radius-m);

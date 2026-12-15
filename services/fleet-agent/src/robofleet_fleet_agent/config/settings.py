@@ -47,11 +47,15 @@ DEFAULT_KAFKA_BOOTSTRAP = "127.0.0.1:9092"
 # The login role the RUNNING agent uses: USAGE on schema `fleet_agent`, SELECT on its one table,
 # nothing else (created and kept in shape by `db/apply.py`). The runtime URL must name it.
 READER_ROLE = "fleet_agent_reader"
+# The INSERT-only login role of approved maintenance work orders (ADR-0020, `db/writer_role.py`).
+# The work-order URL must name it: it may add a row to one table and do nothing else.
+WRITER_ROLE = "fleet_agent_work_order_writer"
 MIN_READER_PASSWORD_CHARS = 12
 # The reader password published in `.env.example`. Anyone can read it, so the migration command
 # refuses to give it to the role unless FLEET_AGENT_ALLOW_DEV_SECRETS=true says "dev machine".
 # Not a secret: the very value this check exists to refuse.
 PUBLISHED_DEV_READER_PASSWORD = "fleet-agent-reader-dev-only"  # noqa: S105
+PUBLISHED_DEV_WRITER_PASSWORD = "fleet-agent-writer-dev-only"  # noqa: S105  (same rule)
 # Where the conversation memory's files live (ADR-0019), relative to the working directory.
 DEFAULT_MEMORY_DIR = ".fleet-agent-memory"
 # The MongoDB user the MCP server logs in as (ADR-0019): role `read` on the `fleet_agent` database
@@ -119,6 +123,10 @@ class FleetAgentSettings(BaseSettings):
     # URL must log in as the read-only role `fleet_agent_reader`, never as the database owner.
     # Unset: the SQL tool answers "not configured". SecretStr: it holds a password, never logged.
     database_url: SecretStr | None = None
+    # The maintenance copilot (ADR-0020): where an APPROVED work order is inserted. The URL must
+    # log in as the INSERT-only role `fleet_agent_work_order_writer`. Unset: the agent cannot
+    # propose maintenance (the tool is not offered). SecretStr: it holds a password.
+    work_order_database_url: SecretStr | None = None
     kafka_bootstrap_servers: str = DEFAULT_KAFKA_BOOTSTRAP
 
     # --- Server-side conversation memory (ADR-0019) -------------------------------------------
@@ -167,6 +175,15 @@ class FleetAgentSettings(BaseSettings):
             raise ValueError(f"must log in as the read-only role {READER_ROLE}")
         return value
 
+    @field_validator("work_order_database_url")
+    @classmethod
+    def _writer_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        if postgres_conninfo(value).get("user") != WRITER_ROLE:
+            raise ValueError(f"must log in as the insert-only role {WRITER_ROLE}")
+        return value
+
     @field_validator("mongo_mcp_url")
     @classmethod
     def _mongo_reader_url(cls, value: SecretStr | None) -> SecretStr | None:
@@ -189,6 +206,11 @@ class FleetAgentSettings(BaseSettings):
 
     def database_url_value(self) -> str | None:
         return None if self.database_url is None else self.database_url.get_secret_value()
+
+    def work_order_database_url_value(self) -> str | None:
+        if self.work_order_database_url is None:
+            return None
+        return self.work_order_database_url.get_secret_value()
 
     def mongo_mcp_url_value(self) -> str | None:
         return None if self.mongo_mcp_url is None else self.mongo_mcp_url.get_secret_value()
@@ -263,18 +285,25 @@ class DbAdminSettings(BaseSettings):
     # validator can read this flag from `info.data`.
     allow_dev_secrets: bool = False
     db_reader_password: SecretStr | None = None
+    # Optional (ADR-0020): set, the command also creates the INSERT-only work-order role.
+    db_writer_password: SecretStr | None = None
 
     @field_validator("db_admin_url")
     @classmethod
     def _admin_url(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is not None and postgres_conninfo(value).get("user") == READER_ROLE:
-            raise ValueError(f"must be the schema owner, not {READER_ROLE}")
+        if value is not None and postgres_conninfo(value).get("user") in (READER_ROLE, WRITER_ROLE):
+            raise ValueError("must be the schema owner, not one of the agent's runtime roles")
         return value
 
     @field_validator("db_reader_password")
     @classmethod
     def _reader_password(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
         return check_role_password(value, PUBLISHED_DEV_READER_PASSWORD, info)
+
+    @field_validator("db_writer_password")
+    @classmethod
+    def _writer_password(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
+        return check_role_password(value, PUBLISHED_DEV_WRITER_PASSWORD, info)
 
 
 def check_role_password(

@@ -225,6 +225,7 @@ describe('seedUsers', () => {
     return {
       rows,
       findByEmail: (email) => Promise.resolve(rows.get(email) ?? null),
+      findById: (id) => Promise.resolve([...rows.values()].find((u) => u.id === id) ?? null),
       upsert: (input) => {
         const existing = rows.get(input.email);
         const user: User = { id: existing?.id ?? `id-${String(rows.size + 1)}`, ...input };

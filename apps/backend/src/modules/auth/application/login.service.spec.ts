@@ -14,7 +14,7 @@ function setup() {
   const findByEmail = jest.fn((email: string) =>
     Promise.resolve(email === ALICE.email ? ALICE : null),
   );
-  const users: UserRepository = { findByEmail, upsert: jest.fn() };
+  const users: UserRepository = { findByEmail, findById: jest.fn(), upsert: jest.fn() };
   const hasher = {
     hash: jest.fn((plain: string) => Promise.resolve(`hash-of(${plain})`)),
     verify: jest.fn((hash: string, plain: string) => Promise.resolve(hash === `hash-of(${plain})`)),
