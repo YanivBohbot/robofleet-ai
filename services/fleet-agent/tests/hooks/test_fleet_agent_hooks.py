@@ -18,6 +18,7 @@ from fleet_agent_fakes import (
 from robofleet_fleet_agent.agents.fleet_assistant import run_fleet_agent
 from robofleet_fleet_agent.config.json_logs import configure_logging
 from robofleet_fleet_agent.context.request_context import FleetRequest
+from robofleet_fleet_agent.context.tool_data import render_tool_data
 from robofleet_fleet_agent.hooks.tool_guard import BUDGET_SPENT, NOT_ALLOWED
 from robofleet_fleet_agent.tools.api.backend_client import BackendClient, create_http_client
 
@@ -86,3 +87,30 @@ def test_the_audit_log_has_one_line_per_tool_call_without_payloads() -> None:
     text = stream.getvalue()
     for leaked in (GOOD_TOKEN, "rbt-sim-amr-0003", "drive_forward", "battery_percentage"):
         assert leaked not in text
+
+
+def test_a_data_error_is_sent_as_an_error_result_and_audited_as_error() -> None:
+    stream = io.StringIO()
+    configure_logging(stream=stream)
+    model = ScriptedModel(
+        [tool_call("get_robot_live_state", {"robot_id": "rbt-sim-amr-0099"})],
+        [final_answer("not found")],
+    )
+    _run(model, FakeBackend())
+    # The model gets exactly the same wrapped text as before, now with status "error".
+    expected = render_tool_data(
+        "GET /api/v1/robots/rbt-sim-amr-0099/live",
+        {"error": "robot not found: no registered robot rbt-sim-amr-0099"},
+    )
+    assert model.tool_results() == [expected]
+    blocks = [
+        block["toolResult"]
+        for message in model.calls[-1]["messages"]
+        for block in message.get("content", [])
+        if "toolResult" in block
+    ]
+    assert [block["status"] for block in blocks] == ["error"]
+    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+    [audit] = [line for line in lines if line.get("tool") == "get_robot_live_state"]
+    assert audit["outcome"] == "error"
+    assert audit["error_class"] is None  # a data error, not an exception

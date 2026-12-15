@@ -12,6 +12,14 @@ prompt injection ("ignore previous instructions..."). Defenses applied here:
    prompt (`prompts/fleet_assistant.md`) says the same.
 The per-field allow-lists and format checks live next to each tool (e.g. `tools/api/records.py`).
 
+A data error (robot not found, invalid argument, store unavailable) is returned by
+`render_tool_error` as a Strands tool result dict, `{"status": "error", "content": [{"text": ...}]}`
+(docs, custom tools: "To control the response format, return a dictionary with the tool result
+structure"). The `@tool` decorator keeps such a dict and only adds `toolUseId` (strands 1.69.0,
+`strands/tools/decorator.py` `_wrap_tool_result`), so the model gets the same wrapped text while
+`hooks/audit_log.py` logs `error` and `result.metrics.tool_metrics` counts an error. A plain
+string would be recorded as `status: "success"`.
+
 First written for the removed LangChain assistant (ADR-0016).
 """
 
@@ -52,6 +60,9 @@ def render_tool_data(source: str, data: dict[str, Any], *, list_key: str | None 
     return f'<tool_data source="{_safe_source(source)}">\n{body}\n</tool_data>\n{UNTRUSTED_NOTE}'
 
 
-def render_tool_error(source: str, message: str) -> str:
-    """A data-level error the model can explain (robot not found, invalid argument...)."""
-    return render_tool_data(source, {"error": message})
+def render_tool_error(source: str, message: str) -> dict[str, Any]:
+    """A data-level error the model can explain (robot not found, invalid argument...).
+
+    A new dict on every call: the decorator writes `toolUseId` into it.
+    """
+    return {"status": "error", "content": [{"text": render_tool_data(source, {"error": message})}]}

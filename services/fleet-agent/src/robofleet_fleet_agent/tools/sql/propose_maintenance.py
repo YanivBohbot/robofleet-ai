@@ -39,7 +39,7 @@ builds (the chat path sends a plain string, and refuses to run while a proposal 
 """
 
 import unicodedata
-from typing import Literal
+from typing import Any, Literal
 
 from strands import tool
 from strands.types.tools import ToolContext  # the import of the docs' example
@@ -84,7 +84,7 @@ async def propose_maintenance(
     summary: str,
     priority: Literal["low", "medium", "high"],
     tool_context: ToolContext,
-) -> str:
+) -> str | dict[str, Any]:
     """Propose a maintenance work order for one robot, when the data justify it (for example a
     low battery health trend, a high temperature, overdue maintenance). It does NOT create the
     work order: a maintenance engineer or an administrator must approve it first. Never a

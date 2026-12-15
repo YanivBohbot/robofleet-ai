@@ -94,7 +94,9 @@ THRESHOLDS = {
 
 
 @tool(context=True)
-async def get_maintenance_watchlist(tool_context: ToolContext, site_id: str | None = None) -> str:
+async def get_maintenance_watchlist(
+    tool_context: ToolContext, site_id: str | None = None
+) -> str | dict[str, Any]:
     """Robots that need attention now, computed from the live state with fixed display rules:
     battery critical (<15 %) or low (<30 %), temperature warning (>=45 °C) or critical (>=60 °C),
     status ERROR / EMERGENCY_STOPPED / MAINTENANCE, connectivity OFFLINE / STALE. Each entry has

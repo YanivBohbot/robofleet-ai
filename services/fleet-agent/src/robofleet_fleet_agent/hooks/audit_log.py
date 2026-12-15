@@ -10,6 +10,10 @@ outcome (`ok`, `error`, `cancelled`) and an exception class name. A name that is
 allow-list is chosen by the model (it could be injected text), so it is logged as `not_allowed`
 and never returned in `tools_used`.
 
+`error` covers an exception and a data error alike: our tools return a data error (robot not
+found, invalid argument, store unavailable) as a result with `status: "error"`
+(`context/tool_data.py` `render_tool_error`), so it is audited as `error` with no `error_class`.
+
 Strands concept shown here: `AfterToolCallEvent` fires after every tool call, successful or not,
 with `duration` (seconds), `result` (the ToolResult, with `status`), `exception` and
 `cancel_message` (strands 1.69.0, `strands/hooks/events.py`).
