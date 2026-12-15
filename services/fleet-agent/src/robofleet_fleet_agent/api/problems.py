@@ -3,7 +3,8 @@
 Role in the architecture: every error the API returns goes through `problem_response`, so the
 shape is the same as the backend's. A `Problem` carries the status, a
 public detail and an internal `outcome` label for the log line. Error bodies never carry
-internal details (no exception text, no rejected input).
+internal details (no exception text, no rejected input). `extensions` adds RFC 9457 extension
+members, e.g. the pending `needs_approval` of a 409 (ADR-0020).
 """
 
 from http import HTTPStatus
@@ -24,8 +25,10 @@ class Problem(Exception):
         outcome: str,
         headers: dict[str, str] | None = None,
         errors: list[dict[str, str]] | None = None,
+        extensions: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(detail)
+        self.extensions = extensions
         self.status = status
         self.detail = detail
         self.outcome = outcome
@@ -41,6 +44,7 @@ def problem_response(
     correlation_id: str | None,
     headers: dict[str, str] | None = None,
     errors: list[dict[str, str]] | None = None,
+    extensions: dict[str, Any] | None = None,
 ) -> JSONResponse:
     body: dict[str, Any] = {
         "type": "about:blank",
@@ -53,6 +57,7 @@ def problem_response(
         body["correlation_id"] = correlation_id
     if errors:
         body["errors"] = errors
+    body.update(extensions or {})
     all_headers = dict(headers or {})
     if correlation_id is not None:
         all_headers["X-Correlation-Id"] = correlation_id

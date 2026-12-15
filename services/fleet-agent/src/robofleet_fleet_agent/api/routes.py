@@ -1,22 +1,24 @@
-"""The FastAPI app: `GET /health` and `POST /assistant/v1/chat`.
+"""The FastAPI app: `GET /health`, `POST /assistant/v1/chat` and `POST .../chat/approve`.
 
 Role in the architecture: the HTTP entry point (contract in the README). `create_app()` wires the
 long-lived objects once (in the app lifespan): the backend HTTP client, the shared Bedrock model,
 the SQL and Kafka data sources, the conversation memory and the MongoDB MCP client with its
-tools (both ADR-0019), the rate limiters, the cache of recently accepted token hashes
-and the agent slots. Each request then goes through `api/chat_pipeline.py`. Tests call
+tools (both ADR-0019), the INSERT-only work-order store of the maintenance copilot (ADR-0020),
+the rate limiters, the cache of recently accepted token hashes and the agent slots. Each request
+then goes through `api/chat_pipeline.py`. Tests call
 `create_app()` with fakes (a scripted model, an `httpx.MockTransport` backend, in-memory data
 sources, no MCP source), so no test needs the network or AWS.
 
-The route writes ONE log line per chat request: status, outcome, refused, tool names, stop
-reason, token usage, duration, stage, a 12-character caller hash and the error class. Never the
-message, the answer or the token. An unexpected error becomes a generic 500 here (not re-raised,
-so uvicorn never logs its traceback, which could echo request data).
+Both POST routes go through `_serve` and write ONE log line per request: status, outcome,
+refused, tool names, stop reason, token usage, the approval decision, duration, stage, a
+12-character caller hash and the error class. Never the message, the answer or the token. An
+unexpected error becomes a generic 500 here (not re-raised, so uvicorn never logs its traceback,
+which could echo request data).
 """
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
@@ -34,8 +36,9 @@ from ..memory.conversation_memory import ConversationMemory
 from ..models.bedrock import aws_credentials_available, build_bedrock_model
 from ..tools.api.backend_client import BackendClient, create_http_client
 from ..tools.mcp.mongodb import mongodb_client, start_mcp_tools, stop_mcp_client
-from ..tools.registry import ALLOWED_TOOL_NAMES
+from ..tools.registry import ALLOWED_TOOL_NAMES, PROPOSAL_TOOL
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
+from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
 from ..tools.streaming.kafka_reader import KafkaTelemetryReader, TelemetrySource
 from .auth import correlation_id as read_correlation_id
 from .chat_pipeline import OVERALL_TIMEOUT_S, ChatPipeline, Outcome
@@ -44,6 +47,8 @@ from .rate_limit import RateLimiter
 from .token_cache import VerifiedTokenCache
 
 CHAT_PATH = "/assistant/v1/chat"
+APPROVE_PATH = "/assistant/v1/chat/approve"
+PipelineStep = Callable[[ChatPipeline, Request, str, Outcome], Awaitable[Response]]
 ModelFactory = Callable[[], Model | None]  # tests return a scripted model, or None
 
 _log = get_logger("api")
@@ -64,6 +69,7 @@ def create_app(
     maintenance: MaintenanceStore | None = None,
     telemetry: TelemetrySource | None = None,
     mcp_client: MCPClient | None = None,
+    work_orders: WorkOrderStore | None = None,
     overall_timeout_s: float = OVERALL_TIMEOUT_S,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
@@ -78,6 +84,10 @@ def create_app(
         if store is None and database_url is not None:
             store = PostgresMaintenanceStore(database_url)
         memory = ConversationMemory(settings.memory_dir) if settings.memory_enabled else None
+        orders = work_orders
+        work_order_url = settings.work_order_database_url_value()
+        if orders is None and work_order_url is not None:
+            orders = PostgresWorkOrderStore(work_order_url)
         mongo_url = settings.mongo_mcp_url_value()
         client = mcp_client
         if client is None and mongo_url is not None:
@@ -97,6 +107,7 @@ def create_app(
             verified_tokens=VerifiedTokenCache(settings.token_cache_ttl_s, clock=clock),
             memory=memory,
             mcp_tools=mcp_tools,
+            work_orders=orders,
             overall_timeout_s=overall_timeout_s,
         )
         _log.info(
@@ -109,7 +120,14 @@ def create_app(
                     "llm_configured": model is not None,
                     "maintenance_history_configured": store is not None,
                     "memory_configured": memory is not None,
-                    "tools": sorted(ALLOWED_TOOL_NAMES | {t.tool_name for t in mcp_tools}),
+                    # Proposals need both: the memory keeps the pending interrupt (ADR-0020).
+                    "maintenance_proposals_configured": orders is not None and memory is not None,
+                    "tools": sorted(
+                        ALLOWED_TOOL_NAMES
+                        | {t.tool_name for t in mcp_tools}
+                        # The proposal tool is offered only when it can be resumed.
+                        | ({PROPOSAL_TOOL.tool_name} if orders is not None and memory else set())
+                    ),
                     "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
                     "rate_limit_per_minute": per_caller,
                     "preauth_per_minute": settings.preauth_per_minute,
@@ -138,36 +156,36 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post(CHAT_PATH)
-    async def chat(request: Request) -> Response:
+    async def _serve(request: Request, path: str, step: PipelineStep) -> Response:
         correlation_id = read_correlation_id(request)
         reset_token = correlation_id_var.set(correlation_id)
         started = time.perf_counter()
         outcome = Outcome()
         pipeline: ChatPipeline = request.app.state.pipeline
         try:
-            return await pipeline.chat(request, correlation_id, outcome)
+            return await step(pipeline, request, correlation_id, outcome)
         except Problem as error:
             outcome.status = error.status
             outcome.outcome = error.outcome
             return problem_response(
                 error.status,
                 error.detail,
-                instance=CHAT_PATH,
+                instance=path,
                 correlation_id=correlation_id,
                 headers=error.headers,
                 errors=error.errors,
+                extensions=error.extensions,
             )
         except Exception as error:
             outcome.status = 500
             outcome.outcome = "error"
             outcome.error_class = type(error).__name__
             return problem_response(
-                500, "Internal error.", instance=CHAT_PATH, correlation_id=correlation_id
+                500, "Internal error.", instance=path, correlation_id=correlation_id
             )
         finally:
             _log.info(
-                "chat request",
+                "chat request" if path == CHAT_PATH else "approval request",
                 extra={
                     "fields": {
                         "status": outcome.status,
@@ -178,6 +196,7 @@ def create_app(
                         "input_tokens": outcome.input_tokens,
                         "output_tokens": outcome.output_tokens,
                         "memory": outcome.memory,
+                        "decision": outcome.decision,
                         "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                         "stage": outcome.stage,
                         "slot_wait_ms": outcome.slot_wait_ms,
@@ -187,6 +206,14 @@ def create_app(
                 },
             )
             correlation_id_var.reset(reset_token)
+
+    @app.post(CHAT_PATH)
+    async def chat(request: Request) -> Response:
+        return await _serve(request, CHAT_PATH, ChatPipeline.chat)
+
+    @app.post(APPROVE_PATH)
+    async def approve(request: Request) -> Response:
+        return await _serve(request, APPROVE_PATH, ChatPipeline.decide)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_problem(request: Request, error: StarletteHTTPException) -> JSONResponse:

@@ -4,11 +4,15 @@ Role in the architecture: the contract between the model and the code. The model
 `FleetAnswer {answer, refused}` (Strands `structured_output_model`), so the API never has to
 parse free text. `refused` is the SECOND safety layer, after the deterministic pre-check of
 `guardrails/refusal.py`: it catches indirect control requests the pre-check lets through.
+
+`AgentAnswer.approval` (ADR-0020) is the Strands `Interrupt` a run stopped on (the maintenance
+proposal), as `result.interrupts` gives it: the API turns it into `needs_approval`.
 """
 
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
+from strands.interrupt import Interrupt
 
 
 class FleetAnswer(BaseModel):
@@ -36,3 +40,4 @@ class AgentAnswer:
     stop_reason: str
     input_tokens: int
     output_tokens: int
+    approval: Interrupt | None = None  # the interrupt, when the run stopped on a proposal
