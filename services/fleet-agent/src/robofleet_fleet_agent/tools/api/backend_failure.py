@@ -13,6 +13,8 @@ read that resource. The tool answers "forbidden" to the model (`forbidden_tool_e
 goes on; it never lands in `FleetRequest.failure`, so it can never turn into a 401 or a 503.
 """
 
+from typing import Any
+
 from strands import ToolContext
 
 from ...context.request_context import FleetRequest
@@ -27,11 +29,11 @@ def stop_for_backend_failure(
     tool_context: ToolContext,
     error: BackendAuthError | BackendUnavailableError,
     source: str,
-) -> str:
+) -> dict[str, Any]:
     request.failure = error
     tool_context.agent.cancel()
     return render_tool_error(source, "the fleet backend is unavailable")
 
 
-def forbidden_tool_error(source: str) -> str:
+def forbidden_tool_error(source: str) -> dict[str, Any]:
     return render_tool_error(source, FORBIDDEN_MESSAGE)

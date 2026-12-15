@@ -64,7 +64,9 @@ def fleet_live_data(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(context=True)
-async def get_fleet_live_state(tool_context: ToolContext, site_id: str | None = None) -> str:
+async def get_fleet_live_state(
+    tool_context: ToolContext, site_id: str | None = None
+) -> str | dict[str, Any]:
     """Latest live state of every registered robot, with a summary.
 
     Returns each robot's connectivity, operational_status (IDLE, MOVING, EXECUTING_MISSION,
@@ -94,7 +96,7 @@ async def get_fleet_live_state(tool_context: ToolContext, site_id: str | None = 
 
 
 @tool(context=True)
-async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str:
+async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str | dict[str, Any]:
     """Latest live state of one robot: connectivity, operational_status, pose (x_m, y_m, yaw_rad,
     map frame), battery_percentage, charging, temperature_c, mission, last_seen_at (simulated
     time).

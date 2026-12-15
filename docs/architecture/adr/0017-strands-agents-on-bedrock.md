@@ -92,6 +92,7 @@ Set an AWS Budgets alert on the account. Measured usage per eval case is reporte
 - The agent loop, hooks, limits and structured output are library code. The tests drive them with a scripted `Model`.
 - The caller's token travels in `invocation_state`, outside the model's view.
 - Two new data-source patterns (SQL, streaming) behind the same untrusted-data wrapping.
+- Prompt caching is on (`CacheConfig(strategy="auto")`, 2026-12-15); measured live on Nova Lite (3 questions, 2026-12-15): the first wrote 54,627 tokens to the cache; the next two read 45,088 and 37,974 cached tokens (writing 1,522 and 6,799), so most input after the first question is billed at the cache-read rate. With caching on, Bedrock reports `inputTokens` as 0 and counts the input in the two cache fields, so input usage is `input_tokens + cache_read_tokens + cache_write_tokens`. Latency and the exact cost saving are **not measured**.
 
 **Cons**
 - A second assistant service existed until the old one was removed (2026-12-14).

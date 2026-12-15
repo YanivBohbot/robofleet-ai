@@ -12,6 +12,8 @@ An unreachable broker is NOT a whole-request failure: the tool answers that tele
 unavailable and the model can still answer with the live-state tools.
 """
 
+from typing import Any
+
 from strands import ToolContext, tool
 
 from ...context.request_context import fleet_request_from
@@ -27,7 +29,9 @@ SOURCE = f"kafka {TELEMETRY_TOPIC}"
 
 
 @tool(context=True)
-async def get_telemetry_trend(robot_id: str, tool_context: ToolContext, minutes: int = 5) -> str:
+async def get_telemetry_trend(
+    robot_id: str, tool_context: ToolContext, minutes: int = 5
+) -> str | dict[str, Any]:
     """Trend of one robot's battery_percentage and temperature_c over the last N minutes, from
     the telemetry stream: first, last, min, max, change and change per minute, plus the
     operational statuses seen. Use it for questions like "is robot 2 draining fast?" or "is

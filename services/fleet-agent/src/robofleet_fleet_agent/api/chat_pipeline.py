@@ -160,6 +160,8 @@ class Outcome:
     stop_reason: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
     memory: bool | None = None  # True when the run used the server-side memory
     decision: str | None = None  # approve or reject, on the approval route only
 
@@ -305,6 +307,8 @@ class ChatPipeline:
         outcome.stop_reason = result.stop_reason
         outcome.input_tokens = result.input_tokens
         outcome.output_tokens = result.output_tokens
+        outcome.cache_read_tokens = result.cache_read_tokens
+        outcome.cache_write_tokens = result.cache_write_tokens
         if result.approval is not None:
             kind = "needs_approval"
         elif result.refused:
@@ -411,6 +415,8 @@ class ChatPipeline:
         outcome.stop_reason = result.stop_reason
         outcome.input_tokens = result.input_tokens
         outcome.output_tokens = result.output_tokens
+        outcome.cache_read_tokens = result.cache_read_tokens
+        outcome.cache_write_tokens = result.cache_write_tokens
         return _ok(
             correlation_id,
             outcome,

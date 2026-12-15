@@ -30,7 +30,7 @@ REGISTRY_SOURCE = "GET /api/v1/robots"
 @tool(context=True)
 async def list_registered_robots(
     tool_context: ToolContext, site_id: str | None = None, model: str | None = None
-) -> str:
+) -> str | dict[str, Any]:
     """Registered robots from the fleet registry: robot_id, serial_number, model, site_id,
     capabilities, firmware and software versions, lifecycle_state (ACTIVE, MAINTENANCE,
     DECOMMISSIONED) and registered_at. No live data: use get_fleet_live_state for that.

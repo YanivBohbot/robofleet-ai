@@ -14,11 +14,20 @@ thread-safe); each request builds its own `Agent` around it (`agents/fleet_assis
   text (strands 1.69.0, `strands/event_loop/event_loop.py` `_end_structured_output_turn`).
   Checked live with Nova Lite on 2026-12-13.
 
+- **Prompt caching:** `cache_config=CacheConfig(strategy="auto")`, as in the docs (model
+  providers, prompt caching). On Nova Lite and Nova Micro, "auto" resolves to cache points
+  (`BedrockModel._cache_strategy`, `_NOVA_CACHE_POINT_MODELS`): one after the system prompt and
+  up to three after the text of recent user messages; none on the tool definitions and no TTL,
+  which Nova rejects. The cache token counts are logged per request (`api/routes.py`).
+  Bedrock keeps cache entries per AWS account and matches only an exact prefix, so the shared
+  system prompt must stay free of per-user data (tokens travel in `invocation_state`).
+
 Verified BedrockModel parameters in strands 1.69.0 (`strands/models/bedrock.py`): `model_id`,
-`region_name`, `boto_client_config`, `temperature`, `max_tokens`.
+`region_name`, `boto_client_config`, `temperature`, `max_tokens`, `cache_config` (`CacheConfig`
+from `strands.models`, defined in `strands/models/model.py`).
 """
 
-from strands.models import BedrockModel
+from strands.models import BedrockModel, CacheConfig
 
 from ..config.settings import FleetAgentSettings
 from ..resilience.limits import MAX_OUTPUT_TOKENS_PER_CALL
@@ -34,6 +43,7 @@ def build_bedrock_model(settings: FleetAgentSettings) -> BedrockModel:
         boto_client_config=bedrock_client_config(),
         temperature=TEMPERATURE,
         max_tokens=MAX_OUTPUT_TOKENS_PER_CALL,
+        cache_config=CacheConfig(strategy="auto"),
     )
 
 

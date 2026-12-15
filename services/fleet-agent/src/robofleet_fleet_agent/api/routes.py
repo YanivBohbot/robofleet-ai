@@ -195,6 +195,8 @@ def create_app(
                         "stop_reason": outcome.stop_reason,
                         "input_tokens": outcome.input_tokens,
                         "output_tokens": outcome.output_tokens,
+                        "cache_read_tokens": outcome.cache_read_tokens,
+                        "cache_write_tokens": outcome.cache_write_tokens,
                         "memory": outcome.memory,
                         "decision": outcome.decision,
                         "duration_ms": round((time.perf_counter() - started) * 1000, 1),

@@ -40,4 +40,6 @@ class AgentAnswer:
     stop_reason: str
     input_tokens: int
     output_tokens: int
+    cache_read_tokens: int | None  # prompt caching (models/bedrock.py); None: no cache use
+    cache_write_tokens: int | None
     approval: Interrupt | None = None  # the interrupt, when the run stopped on a proposal

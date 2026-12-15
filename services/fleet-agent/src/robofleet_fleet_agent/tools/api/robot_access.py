@@ -15,6 +15,8 @@ Fails closed: the store is read only when the backend answered 200.
 - 401 or backend down: the whole request stops (`stop_for_backend_failure`: 401 or 503).
 """
 
+from typing import Any
+
 from strands import ToolContext
 
 from ...context.request_context import FleetRequest
@@ -30,7 +32,7 @@ from .backend_failure import forbidden_tool_error, stop_for_backend_failure
 
 async def robot_access_error(
     request: FleetRequest, tool_context: ToolContext, robot_id: str, source: str
-) -> str | None:
+) -> dict[str, Any] | None:
     """None when the caller may see `robot_id` (already validated); else the tool's answer."""
     try:
         robot = await request.backend.robot(

@@ -97,11 +97,13 @@ class ScriptedModel(Model):
         delay_s: float = 0.0,
         error: Exception | None = None,
         usage: tuple[int, int] = (100, 20),
+        cache_usage: tuple[int, int] | None = None,  # (read, write) prompt-cache tokens
     ) -> None:
         self.responses = list(responses)
         self.delay_s = delay_s
         self.error = error
         self.usage = usage
+        self.cache_usage = cache_usage
         self.calls: list[dict[str, Any]] = []
         self.in_flight = 0
         self.peak_in_flight = 0
@@ -175,6 +177,14 @@ class ScriptedModel(Model):
                     "inputTokens": input_tokens,
                     "outputTokens": output_tokens,
                     "totalTokens": input_tokens + output_tokens,
+                    **(
+                        {}
+                        if self.cache_usage is None
+                        else {
+                            "cacheReadInputTokens": self.cache_usage[0],
+                            "cacheWriteInputTokens": self.cache_usage[1],
+                        }
+                    ),
                 },
                 "metrics": {"latencyMs": 1},
             }

@@ -40,7 +40,9 @@ def event_record(event: MaintenanceEvent) -> dict[str, Any]:
 
 
 @tool(context=True)
-async def get_maintenance_history(robot_id: str, tool_context: ToolContext, limit: int = 10) -> str:
+async def get_maintenance_history(
+    robot_id: str, tool_context: ToolContext, limit: int = 10
+) -> str | dict[str, Any]:
     """Past maintenance events of one robot, newest first: when (occurred_at), what kind
     (inspection, battery_replacement, motor_service, firmware_update, calibration, repair), a
     short summary and who performed it. Demo data: the records are fictional.

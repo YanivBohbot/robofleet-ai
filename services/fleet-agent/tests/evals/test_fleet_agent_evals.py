@@ -185,8 +185,23 @@ def test_usage_is_read_from_the_agent_log(tmp_path: Path) -> None:
                     }
                 ),
                 json.dumps({"msg": "chat request", "correlation_id": "c2", "input_tokens": None}),
+                # Prompt caching on: the input is counted in the cache fields.
+                json.dumps(
+                    {
+                        "msg": "chat request",
+                        "correlation_id": "c3",
+                        "input_tokens": 0,
+                        "output_tokens": 150,
+                        "cache_read_tokens": 4000,
+                        "cache_write_tokens": 500,
+                    }
+                ),
             ]
         ),
         encoding="utf-8",
     )
-    assert usage_by_correlation_id(log) == {"c1": (1500, 60, "tool_use"), "c2": (0, 0, None)}
+    assert usage_by_correlation_id(log) == {
+        "c1": (1500, 60, "tool_use"),
+        "c2": (0, 0, None),
+        "c3": (4500, 150, None),
+    }
