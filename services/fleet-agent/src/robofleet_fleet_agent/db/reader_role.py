@@ -4,14 +4,16 @@ Role in the architecture: least privilege for the SQL tool. `db/apply.py` runs a
 (`FLEET_AGENT_DB_ADMIN_URL`) and calls `ensure_reader_role` after the migrations; the service then
 connects with `FLEET_AGENT_DATABASE_URL` as this role. Its rights, and nothing else:
 - LOGIN, no superuser, no role or database creation, no replication, no RLS bypass;
-- `USAGE` on schema `fleet_agent` and `SELECT` on `fleet_agent.maintenance_event`;
+- `USAGE` on schema `fleet_agent` and `SELECT` on `fleet_agent.maintenance_event` and
+  `fleet_agent.maintenance_work_order` (the approved work orders, ADR-0020: the reader may show
+  them, only `fleet_agent_work_order_writer` adds them);
 - `default_transaction_read_only = on` as a second, role-level default (the privileges are the real
   boundary: the role has no INSERT/UPDATE/DELETE, so turning the default off writes nothing).
 It gets no grant on the backend's schemas (`identity`, `fleet`): PostgreSQL gives PUBLIC no
 `USAGE` on a schema it did not create, so they stay unreadable (proved by the integration test).
 
 Idempotent: every run converges to the same state (create if missing, then ALTER, REVOKE ALL and
-the two GRANTs), and sets the password again, so changing `FLEET_AGENT_DB_READER_PASSWORD` and
+the GRANTs), and sets the password again, so changing `FLEET_AGENT_DB_READER_PASSWORD` and
 re-running the command rotates it.
 
 The password is hashed on the CLIENT with libpq's `PQencryptPasswordConn` (psycopg 3.3.10
@@ -27,7 +29,7 @@ from psycopg import Connection, sql
 from ..config.settings import READER_ROLE
 
 SCHEMA = "fleet_agent"
-TABLE = "maintenance_event"
+TABLES = ("maintenance_event", "maintenance_work_order")
 CONNECTION_LIMIT = 10
 
 
@@ -35,7 +37,6 @@ def ensure_reader_role(connection: Connection[Any], password: str) -> None:
     """Run in ONE transaction on the owner's connection. Never logs the password."""
     role = sql.Identifier(READER_ROLE)
     schema = sql.Identifier(SCHEMA)
-    table = sql.Identifier(SCHEMA, TABLE)
     verifier = connection.pgconn.encrypt_password(
         password.encode("utf-8"), READER_ROLE.encode("ascii"), b"scram-sha-256"
     ).decode("ascii")
@@ -63,7 +64,12 @@ def ensure_reader_role(connection: Connection[Any], password: str) -> None:
             schema=schema, role=role
         ),
         sql.SQL("GRANT USAGE ON SCHEMA {schema} TO {role}").format(schema=schema, role=role),
-        sql.SQL("GRANT SELECT ON {table} TO {role}").format(table=table, role=role),
+        *(
+            sql.SQL("GRANT SELECT ON {table} TO {role}").format(
+                table=sql.Identifier(SCHEMA, table), role=role
+            )
+            for table in TABLES
+        ),
     ]
     with connection.transaction():
         for statement in statements:

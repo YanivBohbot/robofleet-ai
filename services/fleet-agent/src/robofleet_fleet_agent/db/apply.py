@@ -3,13 +3,21 @@
     uv run --env-file .env robofleet-fleet-agent-db            # migration + demo seed
     uv run --env-file .env robofleet-fleet-agent-db --no-seed  # migration only
 
-Role in the architecture: the ONLY writer of the `fleet_agent` schema (the agent's tools only
-read it). It connects as the schema OWNER with `FLEET_AGENT_DB_ADMIN_URL` (never the runtime
-`FLEET_AGENT_DATABASE_URL`, and there is no fallback to it), runs the SQL files of
-`db/migrations/` in name order, then `db/seed/` unless `--no-seed`, each file in one transaction,
-and finally creates or updates the read-only login role `fleet_agent_reader` with the password
-`FLEET_AGENT_DB_READER_PASSWORD` (`db/reader_role.py`). Every step is idempotent, so running it
-twice is safe. The URL and the password are never printed.
+Role in the architecture: the only writer of the `fleet_agent` schema's structure and demo rows.
+The agent's tools only read it, except one: a work order a human approved is inserted by the
+running agent through its INSERT-only role (ADR-0020). The schema still has one writing service,
+the fleet agent (CLAUDE.md constraint 4).
+
+It connects as the schema OWNER with `FLEET_AGENT_DB_ADMIN_URL` (never a runtime URL, and there
+is no fallback to one) and runs, each in one transaction:
+- the SQL files of `db/migrations/` in name order, then `db/seed/` unless `--no-seed`;
+- the read-only login role `fleet_agent_reader`, with `FLEET_AGENT_DB_READER_PASSWORD`
+  (`db/reader_role.py`);
+- when `FLEET_AGENT_DB_WRITER_PASSWORD` is set, the INSERT-only role of approved maintenance work
+  orders, `fleet_agent_work_order_writer` (`db/writer_role.py`, ADR-0020). Optional, so a setup
+  without the maintenance copilot keeps working (without the writer the agent gets no proposal
+  tool).
+Every step is idempotent, so running it twice is safe. URLs and passwords are never printed.
 
 Exit codes: 0 on success, 2 when a variable is missing or invalid, 1 when the database refused a
 step (only the error class is printed).
@@ -24,8 +32,9 @@ from importlib.resources.abc import Traversable
 import psycopg
 from pydantic import ValidationError
 
-from ..config.settings import READER_ROLE, DbAdminSettings, describe_errors
+from ..config.settings import READER_ROLE, WRITER_ROLE, DbAdminSettings, describe_errors
 from .reader_role import ensure_reader_role
+from .writer_role import ensure_writer_role
 
 PROG = "robofleet-fleet-agent-db"
 
@@ -38,9 +47,13 @@ def sql_files(folder: str) -> list[Traversable]:
 
 
 def apply_files(
-    admin_url: str, files: Sequence[Traversable], *, reader_password: str | None = None
+    admin_url: str,
+    files: Sequence[Traversable],
+    *,
+    reader_password: str | None = None,
+    writer_password: str | None = None,
 ) -> list[str]:
-    """Run each file in its own transaction, then (if a password is given) the reader role.
+    """Run each file in its own transaction, then the roles whose password is given.
 
     Returns the names of the steps applied."""
     applied = []
@@ -54,6 +67,9 @@ def apply_files(
         if reader_password is not None:
             ensure_reader_role(connection, reader_password)
             applied.append(f"role {READER_ROLE}")
+        if writer_password is not None:
+            ensure_writer_role(connection, writer_password)
+            applied.append(f"role {WRITER_ROLE}")
     return applied
 
 
@@ -87,6 +103,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             settings.db_admin_url.get_secret_value(),
             files,
             reader_password=settings.db_reader_password.get_secret_value(),
+            writer_password=None
+            if settings.db_writer_password is None
+            else settings.db_writer_password.get_secret_value(),
         )
     except psycopg.Error as error:
         print(
