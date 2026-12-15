@@ -8,9 +8,22 @@ import {
   type SubmitEvent,
 } from 'react';
 
-import { isUnauthorized } from '../api/http';
-import { useAuthedRequest } from '../auth/AuthContext';
-import { MAX_MESSAGE_LENGTH, chatErrorMessage, sendChat, type ChatTurn } from './chatApi';
+import { ApiError, isUnauthorized } from '../api/http';
+import type { NeedsApproval } from '../api/types';
+import { useAuth, useAuthedRequest } from '../auth/AuthContext';
+import {
+  MAX_MESSAGE_LENGTH,
+  canApprove,
+  chatErrorMessage,
+  outcomeLine,
+  decisionErrorMessage,
+  pendingProposalOf,
+  sendChat,
+  sendDecision,
+  type ChatTurn,
+  type Decision,
+} from './chatApi';
+import { ProposalCard } from './ProposalCard';
 
 /** Starting points shown while the conversation is empty. Clicking one sends it at once. */
 export const SUGGESTED_QUESTIONS = [
@@ -47,16 +60,30 @@ function SendIcon() {
   );
 }
 
+/** The server's outcome of a decision, as a fixed line above the model's reply (ADR-0020). */
+function OutcomeStatus({ turn }: { turn: ChatTurn }) {
+  const line = outcomeLine(turn.outcome ?? null);
+  return <p className={`chat__outcome badge badge--${line.tone}`}>{line.text}</p>;
+}
+
 /**
  * Read-only fleet assistant. Answers are rendered as plain text (React escapes them; there is no
  * HTML rendering anywhere), since model output can echo robot payloads and is untrusted. The
  * conversation lives in component state for the session only: it is never persisted.
+ *
+ * Maintenance copilot (ADR-0020): an answer may carry a proposed work order. It is kept apart from
+ * the turns (never sent as history) and shown as a card at the end of the log until the user
+ * approves or rejects it. The server holds it too: a question asked meanwhile gets a 409 that
+ * carries it, and the card comes back.
  */
 export function AssistantPanel() {
   const request = useAuthedRequest();
+  const { session } = useAuth();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [draft, setDraft] = useState('');
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
+  const [proposal, setProposal] = useState<NeedsApproval | null>(null);
+  const [deciding, setDeciding] = useState<Decision | null>(null);
   const [error, setError] = useState<string | null>(null);
   const nextId = useRef(1);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -68,9 +95,9 @@ export function AssistantPanel() {
 
   const trimmed = draft.trim();
   const tooLong = trimmed.length > MAX_MESSAGE_LENGTH;
-  const busy = pendingQuestion !== null;
+  const busy = pendingQuestion !== null || deciding !== null;
   const canSend = !busy && trimmed.length > 0 && !tooLong;
-  const empty = turns.length === 0 && !busy;
+  const empty = turns.length === 0 && !busy && proposal === null;
 
   // Keep the latest message in view. Instant, so it never animates (reduced motion included).
   useEffect(() => {
@@ -79,7 +106,7 @@ export function AssistantPanel() {
       body.scrollTop = body.scrollHeight;
       pinnedToEnd.current = true;
     }
-  }, [turns, pendingQuestion, error]);
+  }, [turns, pendingQuestion, proposal, error]);
 
   // The panel shrinks when the robot detail above it grows: stay on the latest message, unless
   // the reader has scrolled up to read older ones.
@@ -127,16 +154,64 @@ export function AssistantPanel() {
           toolsUsed: answer.tools_used,
         },
       ]);
+      setProposal(answer.needs_approval ?? null);
     } catch (caught) {
       if (isUnauthorized(caught)) {
         // The session has ended and the login screen replaces this panel.
         return;
+      }
+      // 409: a proposal of this user is still pending on the server. Show it again.
+      const stillPending = pendingProposalOf(caught);
+      if (stillPending !== null) {
+        setProposal(stillPending);
       }
       setError(chatErrorMessage(caught));
       // Give the question back, so it can be sent again.
       setDraft(question);
     } finally {
       setPendingQuestion(null);
+    }
+  }
+
+  async function decide(decision: Decision) {
+    if (busy || proposal === null) {
+      return;
+    }
+    setDeciding(decision);
+    setError(null);
+    try {
+      const answer = await sendDecision(request, proposal, decision);
+      const decisionId = nextId.current++;
+      const answerId = nextId.current++;
+      setTurns((previous) => [
+        ...previous,
+        {
+          id: decisionId,
+          role: 'user',
+          content: `${decision === 'approve' ? 'Approved' : 'Rejected'} the maintenance proposal for ${proposal.robot_id}.`,
+        },
+        {
+          id: answerId,
+          role: 'assistant',
+          content: answer.answer,
+          refused: answer.refused,
+          toolsUsed: answer.tools_used,
+          outcome: answer.decision_outcome ?? null,
+        },
+      ]);
+      // The resumed run may stop on a new proposal.
+      setProposal(answer.needs_approval ?? null);
+    } catch (caught) {
+      if (isUnauthorized(caught)) {
+        return;
+      }
+      if (caught instanceof ApiError && caught.status === 404) {
+        // Gone on the server (decided elsewhere or expired): dead buttons would trap the user.
+        setProposal(null);
+      }
+      setError(decisionErrorMessage(caught));
+    } finally {
+      setDeciding(null);
     }
   }
 
@@ -164,6 +239,7 @@ export function AssistantPanel() {
     compositionEndedAt.current = event.timeStamp;
   }
 
+  /** Clears the turns only: a pending proposal stays, since the server still holds it. */
   function newConversation() {
     setTurns([]);
     setError(null);
@@ -245,6 +321,7 @@ export function AssistantPanel() {
                   ) : (
                     <span className="visually-hidden">Assistant: </span>
                   )}
+                  {turn.outcome !== undefined && <OutcomeStatus turn={turn} />}
                   <p className="chat__text">{turn.content}</p>
                   {turn.toolsUsed !== undefined && turn.toolsUsed.length > 0 && (
                     <p className="chat__tools">Data used: {turn.toolsUsed.join(', ')}</p>
@@ -271,6 +348,18 @@ export function AssistantPanel() {
                 </div>
               </li>
             </>
+          )}
+          {proposal !== null && (
+            <ProposalCard
+              key={proposal.interrupt_id}
+              proposal={proposal}
+              mayApprove={canApprove(session?.role)}
+              deciding={deciding}
+              disabled={pendingQuestion !== null}
+              onDecide={(decision) => {
+                void decide(decision);
+              }}
+            />
           )}
         </ol>
       </div>
