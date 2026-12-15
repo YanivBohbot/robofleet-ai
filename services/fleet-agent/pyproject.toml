@@ -7,7 +7,9 @@ dependencies = [
   "aiokafka==0.15.0",
   "fastapi==0.168.0",
   "httpx==0.29.0",
+  "mcp==2.3.0",
   "psycopg[binary]==3.3.10",
+  "pymongo==4.20.3",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
   "robofleet-event-contracts",
@@ -18,6 +20,7 @@ dependencies = [
 [project.scripts]
 robofleet-fleet-agent = "robofleet_fleet_agent.main:main"
 robofleet-fleet-agent-db = "robofleet_fleet_agent.db.apply:main"
+robofleet-fleet-agent-mongo-db = "robofleet_fleet_agent.mongo.apply:main"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]

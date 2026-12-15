@@ -126,6 +126,32 @@ services:
     mem_limit: 192m
     restart: unless-stopped
 
+  # Fleet agent's document store, read by the official MongoDB MCP server (ADR-0019). Only the
+  # fleet agent's seed command writes it (single writer); the agent reads it through a read-only user.
+  mongo:
+    profiles: [infra]
+    image: mongo:8.0.40 # 8.0 LTS line; the entrypoint drops to the `mongodb` user
+    ports:
+      - '127.0.0.1:${MONGO_HOST_PORT:-27017}:27017'
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?set MONGO_INITDB_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?set MONGO_INITDB_ROOT_PASSWORD in .env}
+    # --noscripting turns off server-side JavaScript ($where, $function, $accumulator, mapReduce).
+    # A small WiredTiger cache keeps the container inside its memory limit on a 16 GB laptop.
+    command: ['mongod', '--noscripting', '--wiredTigerCacheSizeGB', '0.25']
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # `ping` needs no authentication, so no credential appears in the command line.
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    mem_limit: 768m
+    restart: unless-stopped
+
 volumes:
   kafka-data:
   postgres-data:
+  mongo-data:
