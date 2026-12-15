@@ -4,6 +4,7 @@
 #   - topics exist with the partitions and retention from ADR-0004
 #   - Redis refuses unauthenticated clients and answers authenticated ones
 #   - Postgres accepts queries as the application user
+#   - MongoDB refuses unauthenticated reads (fleet agent store, ADR-0019)
 #   - every published port is bound to 127.0.0.1 only (security baseline, ADR-0011)
 set -euo pipefail
 
@@ -61,8 +62,17 @@ else
   fail "postgres: query failed"
 fi
 
+# --- MongoDB ----------------------------------------------------------------------
+# Without credentials, a read must fail with an authorization error: auth is on.
+mongo_noauth="$("${COMPOSE[@]}" exec -T mongo mongosh --quiet --eval 'db.getSiblingDB("admin").system.users.countDocuments()' 2>&1 || true)"
+if grep -qiE 'requires authentication|Unauthorized' <<<"$mongo_noauth"; then
+  pass "mongo: refuses unauthenticated reads"
+else
+  fail "mongo: expected an authentication error without credentials, got: $mongo_noauth"
+fi
+
 # --- Port bindings -----------------------------------------------------------------
-for svc in kafka postgres redis; do
+for svc in kafka postgres redis mongo; do
   # Tolerate a stopped service: it must be reported as a failure, not abort the script.
   id="$("${COMPOSE[@]}" ps -q "$svc" 2>/dev/null || true)"
   bindings=""

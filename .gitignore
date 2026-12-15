@@ -35,6 +35,9 @@ Thumbs.db
 # `pnpm demo` app logs
 .demo-logs/
 
+# The fleet agent's conversation memory (FLEET_AGENT_MEMORY_DIR, ADR-0019)
+.fleet-agent-memory/
+
 # Local plugin state
 .remember/
 

@@ -3,10 +3,12 @@
 // Scope decision of 2026-12-09 (docs/roadmap/implementation-roadmap.md): there are no app images
 // yet, so the infrastructure runs in Docker and the apps run on the host, as in development.
 //
-//   1. setup:  infra up (Kafka, PostgreSQL, Redis), migrations, seed (builds the backend), and
-//              the fleet agent's own schema and read-only role (`robofleet-fleet-agent-db`; when
-//              its variables are missing or refused, the demo goes on without the
-//              maintenance-history tool and says why)
+//   1. setup:  infra up (Kafka, PostgreSQL, Redis, MongoDB), migrations, seed (builds the
+//              backend), the fleet agent's own schema and read-only role
+//              (`robofleet-fleet-agent-db`) and its MongoDB notes and read-only user
+//              (`robofleet-fleet-agent-mongo-db`, ADR-0019). When one of these two agent steps
+//              fails (variables missing or refused), the demo goes on without the matching tools
+//              and says why
 //   2. start:  backend and telemetry worker; wait until the worker has consumed the backlog of
 //              earlier runs (otherwise it would write old robots and poses back after the reset)
 //   3. reset:  delete the Redis `live:v1:*` keys, for a clean slate (no robot or pose left over
@@ -18,9 +20,9 @@
 // Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.
 // Ctrl+C stops the apps (the infrastructure keeps running: `pnpm infra:down` stops it).
 //
-// Options: --skip-setup (no infra up, migrate, seed or fleet agent database step),
+// Options: --skip-setup (no infra up, migrate, seed or fleet agent database steps),
 //          --keep-live-state (no reset), --no-sim (do not start the simulator),
-//          --no-assistant (do not start the AI assistant, and skip its database step).
+//          --no-assistant (do not start the AI assistant, and skip its database steps).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -125,16 +127,15 @@ function runStep(name, command, args) {
 }
 
 /**
- * Creates the fleet agent's own schema, demo rows and read-only role. Optional: the agent runs
- * without it (the maintenance-history tool then answers "not configured" or fails), so a failure
- * is reported and the demo goes on. The command names a missing variable, never a value.
+ * Runs one of the fleet agent's optional setup commands. Optional: the agent runs without it
+ * (the matching tools then answer "not configured" or are not offered), so a failure is reported
+ * and the demo goes on. The commands name a missing variable, never a value.
  */
-function setupFleetAgentDatabase() {
-  log("Creating the fleet agent's database schema and read-only role...");
-  const command = 'uv run --env-file .env robofleet-fleet-agent-db';
+function setupOptional(label, command, missingTools, variables) {
+  log(`${label}...`);
   const result = spawnSync(command, { cwd: ROOT, encoding: 'utf8', shell: true });
   if (result.status === 0) {
-    log('Fleet agent database ready.');
+    log(`${label}: done.`);
     return;
   }
   const errors = `${result.stderr ?? ''}`.trim().split('\n').slice(-5);
@@ -143,9 +144,25 @@ function setupFleetAgentDatabase() {
   }
   log(
     `WARNING: ${command} failed (exit ${String(result.status)}). The assistant starts anyway, ` +
-      'without its maintenance-history tool. Set FLEET_AGENT_DB_ADMIN_URL and ' +
-      'FLEET_AGENT_DB_READER_PASSWORD in .env (see .env.example; on a dev machine the published ' +
-      'example password also needs FLEET_AGENT_ALLOW_DEV_SECRETS=true), then re-run it.',
+      `without ${missingTools}. Set ${variables} in .env (see .env.example; on a dev machine ` +
+      'the published example passwords also need FLEET_AGENT_ALLOW_DEV_SECRETS=true), then ' +
+      're-run it.',
+  );
+}
+
+/** The fleet agent's PostgreSQL schema and reader role, then its MongoDB notes and reader user. */
+function setupFleetAgentStores() {
+  setupOptional(
+    "Creating the fleet agent's database schema and read-only role",
+    'uv run --env-file .env robofleet-fleet-agent-db',
+    'its maintenance-history tool',
+    'FLEET_AGENT_DB_ADMIN_URL and FLEET_AGENT_DB_READER_PASSWORD',
+  );
+  setupOptional(
+    "Loading the fleet agent's MongoDB notes and read-only user",
+    'uv run --env-file .env robofleet-fleet-agent-mongo-db',
+    'its MongoDB tools',
+    'FLEET_AGENT_MONGO_ADMIN_URL and FLEET_AGENT_MONGO_READER_PASSWORD',
   );
 }
 
@@ -312,7 +329,9 @@ async function main() {
   mkdirSync(LOG_DIR, { recursive: true });
 
   if (!options.has('--skip-setup')) {
-    runStep('Starting the infrastructure (Kafka, PostgreSQL, Redis)', 'pnpm', ['infra:up']);
+    runStep('Starting the infrastructure (Kafka, PostgreSQL, Redis, MongoDB)', 'pnpm', [
+      'infra:up',
+    ]);
     runStep('Applying the database migrations', 'pnpm', [
       '--filter',
       '@robofleet/backend',
@@ -324,7 +343,7 @@ async function main() {
       'db:seed',
     ]);
     if (!options.has('--no-assistant')) {
-      setupFleetAgentDatabase();
+      setupFleetAgentStores();
     }
   }
 

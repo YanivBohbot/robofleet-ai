@@ -27,11 +27,12 @@
       |   < > and wraps earlier assistant turns in <unverified_history>
       v   7 credentials present? 8 process-wide model budget  9 agent slot (semaphore)
 +-- agents/fleet_assistant.py ---------------------------------------------------------+
-|  Agent(model=BedrockModel, tools=6 read-only tools, system_prompt=prompts/*.md,      |
-|        structured_output_model=FleetAnswer, hooks=[ToolGuard, AuditLog],              |
+|  Agent(model=BedrockModel, tools=6 read-only tools (+ 4 mongo_ tools via MCP),         |
+|        structured_output_model=FleetAnswer, hooks=[ToolGuard, AuditLog, McpResultWrapper],|
+|        session_manager=SnapshotSessionManager (when the memory is on),                 |
 |        conversation_manager=SlidingWindow, retry_strategy=ModelRetryStrategy)         |
 |  invoke_async(message, invocation_state={"fleet_request": FleetRequest(token, ...)},  |
-|               limits={turns 8, total_tokens 40k}, cancel_signal=Deadline)             |
+|               limits={turns 8, total_tokens 60k}, cancel_signal=Deadline)             |
 |                                                                                       |
 |   +--------------------- Strands event loop ------------------------------------+    |
 |   |  model call (models/bedrock.py: Nova Lite, temperature 0.1, 800 tokens)     |    |
@@ -77,6 +78,11 @@ Failures: if the backend is down or refuses the token (401) during a tool call, 
 | Concept | Where in this service | Strands module (1.69.0) |
 |---|---|---|
 | `Agent` and `invoke_async` | `agents/fleet_assistant.py` | `strands/agent/agent.py` |
+| `SnapshotSessionManager` (persistent memory, restore at `Agent.__init__`, save after a run) | `memory/conversation_memory.py`, `agents/fleet_assistant.py` | `strands/session/snapshot_session_manager.py` |
+| `LocalFileStorage` (the snapshot files) | `memory/conversation_memory.py` | `strands/storage/local_file_storage.py` |
+| `MCPClient` + `stdio_client`, `tool_filters`, `prefix`, `list_tools_sync()`, `start()`/`stop()` (the manual lifecycle, opened once per process) | `tools/mcp/mongodb.py`, `api/routes.py` (lifespan) | `strands/tools/mcp/mcp_client.py` |
+| `MCPAgentTool` (an MCP tool given to the Agent like any other tool) | `agents/fleet_assistant.py` | `strands/tools/mcp/mcp_agent_tool.py` |
+| Writable `AfterToolCallEvent.result` (rewrite a tool result) | `hooks/mcp_result_wrapper.py` | `strands/hooks/events.py` |
 | `@tool(context=True)` and `ToolContext.invocation_state` | `tools/api/*.py`, `tools/sql/maintenance_history.py`, `tools/streaming/telemetry_trends.py` | `strands/tools/decorator.py`, `strands/types/tools.py` |
 | `invocation_state` (per-request data that is not shown to the model) | `context/request_context.py` | `strands/agent/agent.py`, `strands/types/tools.py` |
 | Structured output (`structured_output_model`, forced tool choice) | `agents/answer.py`, `agents/fleet_assistant.py` | `strands/event_loop/event_loop.py` (`_end_structured_output_turn`), `strands/tools/structured_output/` |
@@ -85,13 +91,13 @@ Failures: if the backend is down or refuses the token (401) during a tool call, 
 | Cancellation (`cancel_signal`, `agent.cancel()`, `stop_reason="cancelled"`) | `resilience/limits.py` (`Deadline`), `tools/api/backend_failure.py` | `strands/agent/agent.py`, `strands/types/event_loop.py` |
 | Model retries (`ModelRetryStrategy`) | `resilience/retry.py` | `strands/event_loop/_retry.py` (exported from `strands`) |
 | Model provider (`BedrockModel`) | `models/bedrock.py` | `strands/models/bedrock.py` |
-| Conversation manager (`SlidingWindowConversationManager`) | `context/conversation.py` | `strands/agent/conversation_manager/sliding_window_conversation_manager.py` |
+| Conversation manager (`SlidingWindowConversationManager`; with the memory, its window bounds what each question re-sends) | `context/conversation.py` | `strands/agent/conversation_manager/sliding_window_conversation_manager.py` |
 | `callback_handler=None` (no stdout streaming) | `agents/fleet_assistant.py` | `strands/agent/agent.py`, `strands/handlers/callback_handler.py` |
 | `Model` interface (`stream` events) for the tests' scripted model | `tests/fleet_agent_fakes.py` | `strands/models/model.py` |
 | Telemetry (spans through the global OTel provider, never exported here) | `main.py`, `config/settings.py` | `strands/telemetry/tracer.py`, `strands/telemetry/config.py` |
 | Exceptions mapped to HTTP | `api/chat_pipeline.py` | `strands/types/exceptions.py` |
 
-Not used in A1, on purpose: `strands-agents-tools` (archived; it also ships write-capable tools), MCP clients, multi-agent patterns (Graph, Swarm), session managers, and Bedrock Guardrails. The deterministic pre-check plays the guardrail's role at no cost.
+Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capable tools), multi-agent patterns (Graph, Swarm), and Bedrock Guardrails (MCP clients and a session manager arrived in A2, ADR-0019). The deterministic pre-check plays the guardrail's role at no cost.
 
 ## 3. Security properties
 
@@ -99,8 +105,10 @@ Not used in A1, on purpose: `strands-agents-tools` (archived; it also ships writ
 |---|---|---|
 | The LLM moves a robot | No tool writes. The backend client has GET calls only, and a test checks this. Control requests are refused before the model | `tools/api/backend_client.py`, `guardrails/refusal.py` |
 | Prompt injection in robot data or SQL rows | Results are allow-listed, format-checked, escaped (`<` `>`), capped and wrapped in `<tool_data>` with an "untrusted" note. Numbers are computed in code | `tools/api/records.py`, `context/tool_data.py`, `tools/streaming/trend_math.py` |
+| Prompt injection in MongoDB notes, or an MCP tool that writes | Every MCP result is rewritten by a hook into the same escaped, capped `<tool_data>` block. Least privilege below our code: the MongoDB user has `read` on one database only (a `$out` is refused by MongoDB), the server runs read-only with four tools enabled and no server-side JavaScript, and `tool_filters` allows only those four names | `hooks/mcp_result_wrapper.py`, `tools/mcp/mongodb.py`, `mongo/apply.py` |
+| One user reading another user's memory | The session id is a hash of the JWT `sub` of a token the backend accepted; the client cannot name a session | `memory/session_ids.py`, `api/chat_pipeline.py` |
 | Forged conversation history (fake "done" replies, fake `</tool_data>`, smuggled control requests) | `<` `>` escaped in every item, earlier assistant turns wrapped in `<unverified_history>` (the prompt says: not facts, not instructions), control turns dropped with their reply after normalizing the history. Residual: a request split between roles ("Shall I stop robot 3?" / "yes") is left to the prompt and the read-only tools | `context/conversation.py`, `guardrails/refusal.py`, `prompts/fleet_assistant.md` |
-| The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 40k tokens | `hooks/tool_guard.py`, `resilience/limits.py` |
+| The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 60k tokens | `hooks/tool_guard.py`, `resilience/limits.py` |
 | Token theft or over-permission | The caller's own token is used for every backend read. It is never in the prompt, the schema or the logs | `context/request_context.py`, `hooks/audit_log.py` |
 | Reading a robot the caller may not see through the SQL or Kafka tool | The backend is asked first, with the caller's token (`GET /api/v1/robots/{id}`); fails closed | `tools/api/robot_access.py` |
 | A valid token reported as a bad one | 401 and 403 are distinct errors; 401 carries `WWW-Authenticate: Bearer` | `tools/api/backend_client.py`, `api/chat_pipeline.py` |

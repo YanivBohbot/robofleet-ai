@@ -14,7 +14,7 @@ dev = [
   "mypy==2.4.1",
   "pytest==9.2.0",
   "ruff==0.17.6",
-  "testcontainers==4.15.0",
+  "testcontainers[mongodb]==4.15.0",
   "types-jsonschema==4.26.0.20261006",
   "types-pyyaml==6.0.12.20261206",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.

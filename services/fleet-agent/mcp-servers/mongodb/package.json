@@ -1,0 +1,10 @@
+{
+  "name": "@robofleet/fleet-agent-mongodb-mcp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pins the official MongoDB MCP server that the fleet agent spawns over stdio (read-only, ADR-0019). No code here: services/fleet-agent/src/robofleet_fleet_agent/tools/mcp/mongodb.py starts node_modules/mongodb-mcp-server/dist/esm/index.js. Exact version, locked in pnpm-lock.yaml; never run through npx at runtime.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "mongodb-mcp-server": "3.5.0"
+  }
+}

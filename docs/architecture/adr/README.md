@@ -23,6 +23,7 @@
 | [0016](0016-llm-provider-openai.md) | LLM provider for the fleet assistant: OpenAI (`gpt-6-luna` by default) | Accepted (owner, 2026-12-09); superseded by ADR-0017; implementation removed 2026-12-14 | Phase 7 (compact scope, `services/ai-assistant`, removed) |
 | [0017](0017-strands-agents-on-bedrock.md) | Strands Agents on Amazon Bedrock (Nova Lite) for the agentic layer | Accepted (owner, 2026-12-13); the dashboard's assistant since 2026-12-14 | Phase 7, step A1 (`services/fleet-agent`) |
 | [0018](0018-producer-boot-epoch.md) | Producer boot epoch in telemetry and heartbeats (contract 1.1) and an `(epoch, sequence)` guard for `live:v1` | Accepted (owner, 2026-12-14) | Backlog P2-09 |
+| [0019](0019-mcp-tool-sources-and-session-memory.md) | Fleet agent: server-side session memory (SnapshotSessionManager on LocalFileStorage) and the official MongoDB MCP server (read-only) | Accepted (owner, 2026-12-14) | Phase 7, step A2 (`services/fleet-agent`) |
 
 ## Template
 

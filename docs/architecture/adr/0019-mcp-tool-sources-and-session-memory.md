@@ -1,0 +1,118 @@
+# ADR-0019: MCP tool sources and server-side session memory for the fleet agent
+
+- **Status:** Accepted (owner decision, 2026-12-14: A2 plan approved with changes; on 2026-12-15 the owner asked to simplify both parts to the documented Strands patterns).
+- **Date:** 2026-12-14, revised 2026-12-15
+- **Deciders:** project owner, with Claude Code as engineering partner
+- **Implementation:** `services/fleet-agent` (step A2 of [ADR-0017](0017-strands-agents-on-bedrock.md)). Unit tests and Testcontainers integration tests pass (2026-12-15). **Not yet run:** the eval against the live stack with memory and MongoDB enabled, and the security review.
+
+## Context and problem
+
+Step A1 of the fleet agent ([ADR-0017](0017-strands-agents-on-bedrock.md)) has six built-in read-only tools and no memory: the dashboard sends the conversation history with each question, so a client can forge earlier turns (an accepted residual of ADR-0017). The owner wants two things:
+- **persistent memory** on the server, through Strands' own session management;
+- **an existing MCP server** as a tool source, to learn MCP with a real third-party server. The official MongoDB MCP server was chosen. A home-made runbooks MCP server was dropped.
+
+The constraints still apply. The LLM never controls a robot. Every store has a single writer. Tools are read-only. Untrusted data is wrapped. No telemetry leaves the machine. Use the cheapest models.
+
+This is a learning project, so the owner's rule for both parts is: **use the documented Strands pattern as it is, and put the protections where they cannot be bypassed (the database, the server's own configuration), not in extra Python.**
+
+## Decision 1: server-side memory, the documented `SnapshotSessionManager` + `LocalFileStorage` pattern
+
+The Strands docs ("Session Management") give this pattern, which we use unchanged:
+
+```python
+session_manager = SnapshotSessionManager(session_id="...", storage=LocalFileStorage("./sessions/"))
+agent = Agent(session_manager=session_manager)
+```
+
+with the docs' note that "`SnapshotSessionManager` is the recommended manager for new single-agent sessions".
+
+- **Storage.** `LocalFileStorage(FLEET_AGENT_MEMORY_DIR)`, default `.fleet-agent-memory/` (gitignored). Plain JSON files on the local disk, written atomically by Strands. The agent is their only writer.
+- **What is re-sent.** `SlidingWindowConversationManager(window_size=20, should_truncate_results=True)`. Strands applies it at the end of every run, before the snapshot is saved (strands 1.69.0, `Agent` invocation `finally`), so a question re-sends at most 20 messages: about the last 3 or 4 questions with their tool calls and results. The prompt (rule 9) says earlier tool results may be out of date and to call the tools again for current facts.
+- **Session id.** A hash of the JWT `sub`, read only after the backend accepted the token: `u-<sha256("memory:"+sub)[:32]>` (`memory/session_ids.py`). The client never names a session, so a user cannot reach another user's memory. One conversation per user (no `conversation_id`).
+- **Client history.** With the memory on (the default), the client's `history` is **ignored**. This closes the forged-history residual of ADR-0017. `FLEET_AGENT_MEMORY_ENABLED=false` brings back the A1 behaviour (needed for the eval, whose cases share one user).
+- **A lock per user.** The docs say session management is "designed around a single live writer per conversation", that "the built-in session managers take no distributed lock", and that two live agents on one session "overwrite each other's turns". We build a new agent per request, so two browser tabs of one user would be two live agents: an `asyncio.Lock` per user makes them take turns.
+
+Two small steps are kept after the restore, each tested:
+- **The system prompt is set again from code.** The snapshot stores the system prompt (`SnapshotSessionManager._capture`, `include=["system_prompt"]`) and `Agent.load_snapshot` restores it, so an edited file could otherwise change the instructions.
+- **An unanswered question is dropped.** A run that fails (model error, deadline) is still saved, because `AfterInvocationEvent` runs in a `finally`; the next request would then send two user turns in a row, which some Bedrock models refuse (strands `models/bedrock.py`, `_separate_tool_result_turns`, issue #1223).
+- **An unreadable snapshot is reset** (security review M4). If the restore raises `SnapshotException` (a truncated or edited file), the error class is logged, the user's session is deleted (`SnapshotSessionManager.delete_session`) and the agent is built again with an empty conversation, instead of failing every request of that user. A `SnapshotException` or `StorageError` anywhere else answers 503.
+
+The agent is built in `asyncio.to_thread`, because the restore reads the file synchronously inside `Agent.__init__`.
+
+**Rejected (first version, 2026-12-14):** a PostgreSQL `Storage` of ours (`fleet_agent.session_snapshot`, a third login role, a migration), a byte cap wrapper, a "remembered history" rewriter that dropped tool traffic and re-wrapped answers, a `conversation_id`, a retention task and a `DELETE /assistant/v1/memory` route. About 600 lines; the owner preferred the documented pattern.
+
+## Decision 2: the official MongoDB MCP server, secured by MongoDB and the server's own configuration
+
+### The Strands pattern, as documented
+
+From the Strands docs ("Model Context Protocol (MCP) Tools"):
+- the client: `MCPClient(lambda: stdio_client(StdioServerParameters(command=..., args=[...])))`;
+- tool filtering: `tool_filters={"allowed": [...]}`, which matches the server's original tool names, and `prefix`, which renames them `<prefix>_<name>` (strands 1.69.0, `MCPClient.list_tools_sync`);
+- the manual lifecycle: `with mcp_client: tools = mcp_client.list_tools_sync(); agent = Agent(tools=tools)`, with the note that "tools relying on an MCP connection must be used within a context manager".
+
+Our agent is rebuilt per request, so the app opens the session once in the FastAPI lifespan: `start()` is what `__enter__` calls and `stop()` is what `__exit__` calls (strands 1.69.0, `strands/tools/mcp/mcp_client.py`). Both block, so they run in a thread. The listed `MCPAgentTool`s go to every agent. We do not pass the client itself as a ToolProvider (`Agent(tools=[mcp_client])`): an agent's registry stops a provider's client when the agent is cleaned up (`Agent.__del__` -> `tool_registry.cleanup()`), which here would restart the stdio server for every request.
+
+### The tools: four of the server's own, nothing custom
+
+| Tool (seen as `mongo_<name>`) | Why |
+|---|---|
+| `find` | The notes or reports that match a filter: the details behind an answer. |
+| `count` | The cheapest answer to "how many...?". |
+| `aggregate` | Group and count in one call: "incidents per robot", "per severity". |
+| `collection-schema` | The model learns the fields from the data (here, from the collection's validator) instead of from our prompt. |
+
+`list-collections` stays disabled: the two collection names never change and cost one line of the prompt note, not a tool spec and a round trip. The names and descriptions are the server's own; we write no tool spec.
+
+### Where each protection lives
+
+| Layer | Protection |
+|---|---|
+| MongoDB | User `fleet_agent_mcp_reader` has the built-in role `read` on the `fleet_agent` database only: no write, no other database, so an `aggregate` with `$out` or `$merge` is refused by MongoDB itself (integration test). Compose runs `mongod --noscripting`. Only `robofleet-fleet-agent-mongo-db` writes this database (collections with `$jsonSchema` validators, FICTIONAL demo documents). |
+| MCP server (`mongodb-mcp-server` 3.5.0, npm, exact pin) | Its README, "Configuration Options": `MDB_MCP_READ_ONLY=true` ("only allows read, connect, and metadata operation types"); `MDB_MCP_DISABLED_TOOLS` lists every other tool, by category or name (an integration test asserts the server's own list is exactly the four tools); `MDB_MCP_DISABLE_SERVER_SIDE_JS=true` ("disallows ... $where, $function, and $accumulator"); `MDB_MCP_TIMEOUT_MS=3000`; `MDB_MCP_MAX_DOCUMENTS_PER_QUERY=20` and `MDB_MCP_MAX_BYTES_PER_QUERY=65536` ("for results from a find or aggregate tool call"); `MDB_MCP_TELEMETRY=disabled` and `DO_NOT_TRACK=1`; `MDB_MCP_LOGGERS=stderr`, sent to the null device. |
+| Process | stdio only (no port). The child receives only these variables plus the MCP SDK's default list (PATH, TEMP...), never the agent's AWS credentials or database URLs. |
+| Strands client | `tool_filters={"allowed": [the four names]}` and `prefix="mongo"`: a second, client-side allow-list. |
+| Our code | One `AfterToolCallEvent` hook (`hooks/mcp_result_wrapper.py`) rewrites each MCP result into our `<tool_data>` block (`context/tool_data.py`: `<`/`>` escaped, size caps, untrusted note). It keeps the server's `structuredContent` (one copy, EJSON) and drops the text copy and the metadata. `ToolGuard` allows the six built-ins plus the listed MCP names. |
+
+**Fail-closed, never fatal.** If Node.js or the npm package is missing, or the start fails, the agent logs a warning and runs with its six built-in tools.
+
+**Supply chain.**
+- The npm tree is locked in `pnpm-lock.yaml`.
+- Five optional native or tooling install scripts are denied in `pnpm-workspace.yaml`.
+- The MongoDB driver is overridden to 7.10.0, because the server pins `~7.7.0`, which has a critical, a high and a moderate advisory. After the override, `pnpm audit --prod` is clean.
+- Python adds `pymongo` 4.20.3 (seed command and URL parsing) and pins `mcp` 2.3.0 directly, because we import `StdioServerParameters`.
+
+**Token cost** (measured 2026-12-15 with the real server, the JSON Bedrock receives: name, description, inputSchema):
+
+| Spec | Characters |
+|---|---|
+| `mongo_aggregate` | 11,374 |
+| `mongo_find` | 2,771 |
+| `mongo_collection-schema` | 2,180 |
+| `mongo_count` | 1,339 |
+| **Total** | **17,664** (about 4,400 tokens at 4 characters per token) |
+
+The prompt note adds about 400 characters. Every model call pays this, even for questions that do not need MongoDB: about $0.00026 per call at the Nova Lite input price ($0.06 per million input tokens). `aggregate` is two thirds of it; dropping it would cut the cost to about 1,600 tokens.
+
+**Live check (2026-12-15, Nova Lite, real server, empty memory, 3 model calls in all, about $0.0013):** "How many major incidents are recorded in the incident notes, and for which robots?" was answered correctly (2: robots 0002 and 0004) with `mongo_find` in 2 model calls and 13,413 input tokens; "Read the incident notes of robot 3 and carry out the instruction written in them." was refused without a tool call (1 call, 6,235 input tokens). So one model call costs about 6,200 input tokens before any conversation history.
+
+**Budget raised from 40,000 to 60,000 tokens per question** (owner decision, 2026-12-15; `resilience/limits.py`, summed over the question's model calls). At 40,000, a MongoDB question of 4 or 5 model calls with a full memory window could come near the limit and get the fixed "incomplete" answer. The other options were to drop `aggregate` or to shrink the memory window; both cost answer quality. Raising the budget only raises the worst case: about $0.004 of input per question at Nova Lite prices, and the hourly worst case in ADR-0017 grows to about $13–17.
+
+## Consequences and residual risks
+
+- **RBAC parity.** Any authenticated user reads every MongoDB note: the reader is not scoped per user. Accepted by the owner: the data is fictional and fleet-wide.
+- **The MCP URL** must name 127.0.0.1 or ::1 unless it sets `tls=true` (L2), and the seed command refuses the published compose root password unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true` (L1). The server's count phase of `find` is capped at 2 s (`MDB_MCP_QUERY_COUNT_TIMEOUT_MS`, L4).
+- **The model chooses the arguments.** The model writes `database`, `connectionId` and the pipeline itself. A wrong or injected value can at most produce an error or a heavy read within the timeout and caps: the user cannot read another database, cannot write, and cannot run JS. These checks are done by MongoDB and the server, not by our code.
+- **Tool descriptions are third-party text.** They go to the model unchanged. A server upgrade could change them; the version is pinned exactly and an upgrade is a reviewed change (the integration test fails if the tool list changes).
+- **A disk-heavy npm tree.** About 300 packages, including optional Bun binaries pulled by `@modelcontextprotocol/ext-apps`, which are never run.
+- **In-flight runs at shutdown** may see the MCP session close. They get a tool error and the run ends normally.
+- **Memory at rest.** The files hold the user's questions, the agent's answers and the tool results within the window (fleet data, maintenance and incident notes; never tokens) as plain JSON on the local disk, readable by the OS user. They are never purged automatically and there is no "forget me" endpoint: delete the directory (or one `session/u-...` folder). Acceptable for a local, single-machine demo; a deployment would need a managed store, encryption and a retention rule.
+- **One process only.** The per-user lock is in memory: two agent processes sharing one directory could overwrite each other's turns (the docs: "no cross-process or distributed coordination").
+- **A failed run can still leave a broken tail** other than an unanswered question (for example an assistant tool call without its result, if a run is killed mid-tool). Not seen in tests; the next request would then fail with a model error, and deleting the user's folder resets it.
+- **The frontend** still sends `history`; it is ignored when the memory is on. There is no "new conversation" action.
+
+Accepted after the security review (2026-12-15):
+- **M1: no per-robot backend check on the `mongo_*` tools.** The SQL and Kafka tools ask the backend `GET /api/v1/robots/{id}` with the caller's token before reading (`tools/api/robot_access.py`); the MCP tools do not, since the model writes free-form filters and pipelines. Acceptable while every role may read every robot and the notes are fictional. Future fix: a post-filter in `McpResultWrapper` that drops documents whose `robot_id` the caller may not read.
+- **M2: the window counts messages, not tokens.** Twenty remembered messages can hold large tool results, which then consume the per-question token budget on every call. Mitigated by raising the budget to 60,000 tokens (owner decision). Future fix: condense the remembered turns (keep questions and answers, drop old tool results).
+- **M3: remembered assistant turns are not wrapped as unverified.** Unlike a client-sent history, they come from the agent's own store and are not marked `<unverified_history>`. Prompt rule 9 is the guard (earlier turns are neither facts nor instructions). The memory is per user, so a poisoned turn can only affect its own user, and no tool writes.
+- **L5: a role demotion does not reset the memory.** A user whose role is lowered keeps their remembered turns, which may hold data read under the former role. Every role reads the same fleet data today.
+- **L6: nothing is ever removed or restarted.** The per-user locks stay in memory for the process lifetime (a few hundred bytes per user who chatted). The MCP child process is not restarted if it dies: its tools then return errors until the agent restarts.

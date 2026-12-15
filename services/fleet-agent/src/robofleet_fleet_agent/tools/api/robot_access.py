@@ -2,7 +2,9 @@
 
 Role in the architecture: those two tools read stores the backend does not guard (the agent's own
 table, the telemetry topic), so without this check they would answer about any robot id the model
-picks, whatever the caller's role. Before reading, they ask the backend
+picks, whatever the caller's role. The MongoDB MCP tools (`tools/mcp/mongodb.py`) have NO such
+check: an accepted residual while every role may read every robot and the notes are fictional
+(ADR-0019, M1). Before reading, they ask the backend
 `GET /api/v1/robots/{robot_id}` with the caller's own token (from `ToolContext.invocation_state`,
 never from the model). The backend stays the only authority (ADR-0011): today every role may read
 every robot, and a future per-site rule in the backend applies here with no change.

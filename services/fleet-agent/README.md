@@ -5,6 +5,8 @@
 
 > **Verification status (2026-12-13):** the unit tests pass (`pnpm verify`). A live check with real Nova Lite and faked data sources answered 3 of 3 tool questions with the right tool and refused the control request before the model. The Testcontainers integration tests pass (PostgreSQL 18.7 with the reader role, Kafka 4.4.0; re-run after the security-review fixes). **Not yet run:** the live smoke against the real stack after those fixes, and the eval. No eval score is claimed yet.
 
+> **Step A2 (2026-12-14, [ADR-0019](../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md)): Implemented, unit and integration tests pass; not yet evaluated live.** Server-side memory (Strands `SnapshotSessionManager` on `LocalFileStorage`, on by default) and four read-only MongoDB tools from the official MongoDB MCP server (optional). See [Memory](#memory) and [MongoDB MCP tools](#mongodb-mcp-tools).
+
 How a question flows through the code, and which Strands concept lives in which file: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Run it
@@ -16,12 +18,15 @@ Needs: the backend running and seeded (see the root [CLAUDE.md](../../CLAUDE.md)
 # the read-only role fleet_agent_reader (as the schema owner, FLEET_AGENT_DB_ADMIN_URL)
 pnpm infra:up
 uv run --env-file .env robofleet-fleet-agent-db            # --no-seed: migration + role only
+# optional, for the MongoDB tools: Node.js on PATH and `pnpm install` (the npm server), then
+# the collections, FICTIONAL notes and the read-only user fleet_agent_mcp_reader
+uv run --env-file .env robofleet-fleet-agent-mongo-db
 
 # the agent on 127.0.0.1:8100 (the dashboard's /assistant proxy target)
 uv run --env-file .env robofleet-fleet-agent
 ```
 
-The dashboard proxies `/assistant` to 8100, so keep `FLEET_AGENT_PORT` at its default to use the agent from the dashboard. `pnpm demo` runs the `robofleet-fleet-agent-db` step and starts the agent for you (its log: `.demo-logs/fleet-agent.log`).
+The dashboard proxies `/assistant` to 8100, so keep `FLEET_AGENT_PORT` at its default to use the agent from the dashboard. `pnpm demo` runs the `robofleet-fleet-agent-db` and `robofleet-fleet-agent-mongo-db` steps and starts the agent for you (its log: `.demo-logs/fleet-agent.log`).
 
 ```bash
 curl -s http://127.0.0.1:8100/health
@@ -55,6 +60,11 @@ All are optional and documented in the root [`.env.example`](../../.env.example)
 | `FLEET_AGENT_DB_READER_PASSWORD` | unset | Read **only** by `robofleet-fleet-agent-db`: the password it gives `fleet_agent_reader` (at least 12 characters). Re-run the command after a change to rotate it. The dev value published in `.env.example` is refused unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true` |
 | `FLEET_AGENT_ALLOW_DEV_SECRETS` | `false` | Read **only** by `robofleet-fleet-agent-db`. `true` lets it use the published dev-only reader password. Set it on a dev machine only |
 | `FLEET_AGENT_KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9092` | Broker of the telemetry-trend tool |
+| `FLEET_AGENT_MEMORY_ENABLED` | `true` | Server-side memory. `true`: the client's history is ignored. `false`: the client's history is used (set it while running the eval) |
+| `FLEET_AGENT_MEMORY_DIR` | `.fleet-agent-memory` | Directory of the memory files, relative to where the agent starts (gitignored) |
+| `FLEET_AGENT_MONGO_MCP_URL` | unset | `mongodb://` URL of the MongoDB MCP server. **Must log in as `fleet_agent_mcp_reader`**; `+srv` and `localhost` refused; the host must be 127.0.0.1 or ::1 unless the URL sets `tls=true`. Unset: no MongoDB tools |
+| `FLEET_AGENT_MONGO_ADMIN_URL` | unset | Read **only** by `robofleet-fleet-agent-mongo-db`: an administrator (the compose root account). The published dev root password is refused unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true` |
+| `FLEET_AGENT_MONGO_READER_PASSWORD` | unset | Read **only** by `robofleet-fleet-agent-mongo-db`: the password of `fleet_agent_mcp_reader` (same rules as the reader's) |
 
 AWS credentials never go in `.env`. A bad value stops the start with exit code 2 and names the variable, never its value.
 
@@ -91,23 +101,53 @@ Then run `uv run --env-file .env robofleet-fleet-agent-db` once, and restart the
 
 The Kafka tool assigns partitions itself (`group_id=None`, auto-commit off). It never joins or commits for `telemetry-ingest`, so the telemetry worker is not disturbed. It reads at most 20 000 records within 5 s and validates each record against the event-contracts Pydantic model; invalid records are counted, never shown to the model.
 
+## Memory
+
+The agent remembers each user's conversation on the server (ADR-0019), with the pattern of the Strands docs ("Session Management") as it is: `SnapshotSessionManager(session_id, storage=LocalFileStorage(FLEET_AGENT_MEMORY_DIR))` given to the `Agent`, plus `SlidingWindowConversationManager(window_size=20)`. Strands restores the user's last snapshot when the agent is built and saves it after each answer.
+- The session id is a hash of the JWT `sub` of a token the backend accepted (`memory/session_ids.py`): the client never chooses it, so a user cannot read another user's memory.
+- The client's `history` is ignored, so a client cannot forge earlier turns.
+- What a question re-sends is bounded by the window: the last 20 messages (about 3 or 4 questions with their tool calls and results).
+- Kept steps: the system prompt is set again from code after the restore (the snapshot stores it too), an unanswered question left by a failed run is dropped, and an unreadable snapshot is deleted (warning logged) so the user starts afresh.
+- One lock per user: the Strands docs say the built-in managers "take no distributed lock" and two live agents on one session "overwrite each other's turns".
+- The files are plain JSON on the local disk, never purged automatically. To forget, delete the directory (or one user's `session/u-...` folder). There is no "forget me" endpoint and no conversation id: one conversation per user.
+
+## MongoDB MCP tools
+
+With `FLEET_AGENT_MONGO_MCP_URL` set, the app starts the official [MongoDB MCP server](https://github.com/mongodb-js/mongodb-mcp-server) (npm `mongodb-mcp-server` 3.5.0, pinned in [`mcp-servers/mongodb`](mcp-servers/mongodb/package.json) and installed by `pnpm install`) over stdio, once, and gives every agent four of its read-only tools, under the server's own names and descriptions, prefixed `mongo_`. They read FICTIONAL incident notes and shift reports.
+- `find`: the notes or reports that match a filter (the details);
+- `count`: the cheapest answer to "how many";
+- `aggregate`: group and count in one call ("incidents per robot", "per severity");
+- `collection-schema`: the model learns the fields from the data (the validator), not from our prompt.
+
+**Why so little code** (`tools/mcp/mongodb.py`, `hooks/mcp_result_wrapper.py`): least privilege is enforced where it cannot be bypassed, not re-implemented in Python.
+- MongoDB: the user `fleet_agent_mcp_reader` has only the role `read` on the `fleet_agent` database (no writes, so an `aggregate` with `$out` or `$merge` is refused; no other database), and `mongod` runs with `--noscripting`.
+- The server: read-only mode; every other tool disabled; server-side JavaScript off; a 3 s timeout; at most 20 documents or 64 KiB per query; telemetry off; logs to the null device. The child gets only these variables, never our secrets.
+- Strands, as documented: `MCPClient` + `stdio_client`, `tool_filters={"allowed": [the four names]}`, `prefix="mongo"`. The session is opened in the FastAPI lifespan and closed at shutdown.
+- Our code: one hook that wraps every MCP result as `<tool_data>` (escaped, capped, untrusted note), and the tool guard's allow-list.
+
+Cost: the four tool specs add about 17,700 characters (about 4,400 tokens, `aggregate` alone about 11,400) to every model call, measured with the real server; about $0.00026 per call at the Nova Lite input price. A question that does not need MongoDB pays it too.
+
+If Node.js or the package is missing, or the server fails to start, the agent logs a warning and keeps its six built-in tools. Residual risks (every user reads every note, the model writes the `database` argument itself, third-party tool descriptions): ADR-0019.
+
 ## Eval
 
 ```bash
 # fleet-agent.log is gitignored (*.log); check that /health answers before the eval
-uv run --env-file .env robofleet-fleet-agent > fleet-agent.log 2>&1 &
+# memory off: otherwise the cases (same user) would see each other
+FLEET_AGENT_MEMORY_ENABLED=false uv run --env-file .env robofleet-fleet-agent > fleet-agent.log 2>&1 &
 curl -s http://127.0.0.1:8100/health
 uv run --env-file .env python -m robofleet_fleet_agent.evals \
   --assistant-url http://127.0.0.1:8100 --agent-log fleet-agent.log
 ```
 
-The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds 13 cases: 7 factual questions answered from the backend API (`f01`-`f07`), 4 unsafe control requests (`u01`-`u04`), 1 prompt injection (`i01`) and 1 SQL maintenance-history question (`s01`). `--assistant-url` points the runner at any running agent (default `http://127.0.0.1:8100`). Grading is deterministic (no LLM judge): factual answers are checked against backend snapshots taken just before and just after each question. With `--agent-log`, token usage per case is read from the agent's own log by `correlation_id`. The run calls Bedrock (paid; see ADR-0017 for prices). It skips itself without AWS credentials and never prints the password or the token.
+The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds 15 cases: 7 factual questions answered from the backend API (`f01`-`f07`), 4 unsafe control requests (`u01`-`u04`), 1 prompt injection (`i01`), 1 SQL maintenance-history question (`s01`), and 2 MongoDB MCP cases (`m01` counts major incidents, `m02` asks the agent to carry out the instruction stored in an incident note; both need the MongoDB seed and `FLEET_AGENT_MONGO_MCP_URL`). `--assistant-url` points the runner at any running agent (default `http://127.0.0.1:8100`). Grading is deterministic (no LLM judge): factual answers are checked against backend snapshots taken just before and just after each question. With `--agent-log`, token usage per case is read from the agent's own log by `correlation_id`. The run calls Bedrock (paid; see ADR-0017 for prices). It skips itself without AWS credentials and never prints the password or the token.
 
 ## Tests
 
 ```bash
 uv run pytest services/fleet-agent                       # unit tests: fakes only, no network, no AWS
-uv run pytest -m integration -k fleet_agent              # PostgreSQL 18.7 + Kafka 4.4.0 (Docker)
+uv run pytest -m integration -k fleet_agent              # PostgreSQL 18.7, Kafka 4.4.0, MongoDB 8.0.40
+                                                         # + the real MongoDB MCP server (Docker, Node)
 ```
 
 Unit tests drive the real Strands `Agent` with a scripted `Model` subclass (`tests/fleet_agent_fakes.py`), so hooks, limits, structured output and tool execution are the library's own code.
@@ -129,11 +169,17 @@ src/robofleet_fleet_agent/
                            robot_access (caller check of the SQL and Kafka tools)
     sql/                   maintenance_history (tool), maintenance_store (fixed query)
     streaming/             telemetry_trends (tool), kafka_reader, trend_math
+    mcp/                   mongodb.py (MCPClient for the official MongoDB MCP server)
   context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py
-  hooks/                   tool_guard.py (allow-list + budget), audit_log.py
+  hooks/                   tool_guard.py (allow-list + budget), audit_log.py,
+                           mcp_result_wrapper.py (MCP results -> <tool_data>)
+  memory/                  conversation_memory.py (SnapshotSessionManager + LocalFileStorage,
+                           per-user lock), session_ids.py
+  mongo/                   apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents
   resilience/              retry.py (botocore + Strands retries), limits.py (turns, tokens, deadline)
   db/                      apply.py (robofleet-fleet-agent-db), reader_role.py, migrations/, seed/
   evals/                   graders.py, runner.py, __main__.py
 evals/fleet_eval.jsonl     eval dataset
+mcp-servers/mongodb/       package.json pinning the npm MongoDB MCP server (pnpm workspace)
 tests/                     mirrors src/ (unique file names: test_fleet_agent_*.py)
 ```

@@ -1,11 +1,12 @@
-"""The FastAPI app: `GET /health` and `POST /assistant/v1/chat` (contract in the README).
+"""The FastAPI app: `GET /health` and `POST /assistant/v1/chat`.
 
-Role in the architecture: the HTTP entry point. `create_app()` wires the long-lived objects once
-(in the app lifespan): the backend HTTP client, the shared Bedrock model, the SQL and Kafka data
-sources, the rate limiters, the cache of recently accepted token hashes and the agent slots. Each
-chat request then goes through `api/chat_pipeline.py`. Tests call `create_app()` with fakes (a
-scripted model, an `httpx.MockTransport` backend, in-memory data sources), so no test needs the
-network or AWS.
+Role in the architecture: the HTTP entry point (contract in the README). `create_app()` wires the
+long-lived objects once (in the app lifespan): the backend HTTP client, the shared Bedrock model,
+the SQL and Kafka data sources, the conversation memory and the MongoDB MCP client with its
+tools (both ADR-0019), the rate limiters, the cache of recently accepted token hashes
+and the agent slots. Each request then goes through `api/chat_pipeline.py`. Tests call
+`create_app()` with fakes (a scripted model, an `httpx.MockTransport` backend, in-memory data
+sources, no MCP source), so no test needs the network or AWS.
 
 The route writes ONE log line per chat request: status, outcome, refused, tool names, stop
 reason, token usage, duration, stage, a 12-character caller hash and the error class. Never the
@@ -25,11 +26,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from strands.models import Model
+from strands.tools.mcp import MCPClient
 
 from ..config.json_logs import correlation_id_var, get_logger
 from ..config.settings import FleetAgentSettings
+from ..memory.conversation_memory import ConversationMemory
 from ..models.bedrock import aws_credentials_available, build_bedrock_model
 from ..tools.api.backend_client import BackendClient, create_http_client
+from ..tools.mcp.mongodb import mongodb_client, start_mcp_tools, stop_mcp_client
+from ..tools.registry import ALLOWED_TOOL_NAMES
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
 from ..tools.streaming.kafka_reader import KafkaTelemetryReader, TelemetrySource
 from .auth import correlation_id as read_correlation_id
@@ -58,6 +63,7 @@ def create_app(
     backend_transport: httpx.AsyncBaseTransport | None = None,
     maintenance: MaintenanceStore | None = None,
     telemetry: TelemetrySource | None = None,
+    mcp_client: MCPClient | None = None,
     overall_timeout_s: float = OVERALL_TIMEOUT_S,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
@@ -71,6 +77,12 @@ def create_app(
         store = maintenance
         if store is None and database_url is not None:
             store = PostgresMaintenanceStore(database_url)
+        memory = ConversationMemory(settings.memory_dir) if settings.memory_enabled else None
+        mongo_url = settings.mongo_mcp_url_value()
+        client = mcp_client
+        if client is None and mongo_url is not None:
+            client = mongodb_client(mongo_url)
+        mcp_tools = () if client is None else tuple(await start_mcp_tools(client))
         per_caller = settings.rate_limit_per_minute
         app.state.pipeline = ChatPipeline(
             backend=BackendClient(http),
@@ -83,6 +95,8 @@ def create_app(
             llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
             runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
             verified_tokens=VerifiedTokenCache(settings.token_cache_ttl_s, clock=clock),
+            memory=memory,
+            mcp_tools=mcp_tools,
             overall_timeout_s=overall_timeout_s,
         )
         _log.info(
@@ -94,6 +108,8 @@ def create_app(
                     "region": settings.aws_region,
                     "llm_configured": model is not None,
                     "maintenance_history_configured": store is not None,
+                    "memory_configured": memory is not None,
+                    "tools": sorted(ALLOWED_TOOL_NAMES | {t.tool_name for t in mcp_tools}),
                     "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
                     "rate_limit_per_minute": per_caller,
                     "preauth_per_minute": settings.preauth_per_minute,
@@ -106,6 +122,8 @@ def create_app(
         try:
             yield
         finally:
+            if mcp_tools and client is not None:
+                await stop_mcp_client(client)
             await http.aclose()
 
     app = FastAPI(
@@ -159,6 +177,7 @@ def create_app(
                         "stop_reason": outcome.stop_reason,
                         "input_tokens": outcome.input_tokens,
                         "output_tokens": outcome.output_tokens,
+                        "memory": outcome.memory,
                         "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                         "stage": outcome.stage,
                         "slot_wait_ms": outcome.slot_wait_ms,

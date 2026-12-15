@@ -3,6 +3,8 @@
 Role in the architecture: the public contract with the React dashboard
 (`apps/frontend/src/assistant/chatApi.ts` is coded against it): `{message, history}` in,
 `{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused.
+With the server-side memory on (the default, ADR-0019), `history` is still accepted (the current
+dashboard sends it) but ignored: the conversation comes from the caller's memory.
 """
 
 from typing import Annotated, Literal

@@ -2,6 +2,8 @@
 packages:
   - apps/*
   - packages/*
+  # The fleet agent's pinned MCP servers (npm packages it spawns over stdio, ADR-0019).
+  - services/fleet-agent/mcp-servers/*
 
 # Dependency lifecycle scripts are denied by default (pnpm 11+). Decide explicitly per package.
 allowBuilds:
@@ -23,6 +25,16 @@ allowBuilds:
   # binary on first use when it is missing, so the install stays script-free; a cold machine or CI
   # runner fetches it during its first `prisma migrate deploy`.
   '@prisma/engines': false
+  # Fleet agent's MongoDB MCP server (services/fleet-agent/mcp-servers/mongodb, ADR-0019).
+  # ext-apps' postinstall only sets up Bun for its own build tooling; the published dist runs on Node.
+  '@modelcontextprotocol/ext-apps': false
+  # Optional native addons of the MongoDB driver (Kerberos/GSSAPI auth, client-side field-level
+  # encryption, OS DNS resolver, Windows certificate store export). We use SCRAM auth on a local,
+  # unencrypted dev MongoDB, so none is needed; the driver loads them only when such a feature is used.
+  kerberos: false
+  mongodb-client-encryption: false
+  os-dns-native: false
+  win-export-certificate-and-key: false
 
 # Forced dependency versions. Each entry needs a justification and an exit condition.
 overrides:
@@ -33,3 +45,11 @@ overrides:
   # (ADR-0014). Scoped to this exact @prisma/config version, so a Prisma upgrade drops it.
   # Remove when a stable Prisma release pins effect >=3.22.1.
   '@prisma/config@7.10.1>effect': 3.22.6
+  # GHSA-qmhq-mh7j-xr7c (critical, SRV redirect), GHSA-77w5-j825-v4qm (high, reply mix-up on timeout)
+  # and GHSA-c5cf-gf4q-92vj (moderate, OIDC): all fixed in the MongoDB driver >=7.9.0.
+  # mongodb-mcp-server 3.5.0 (the newest release, ADR-0019) pulls @mongodb-js/mcp-tools-mongodb,
+  # which pins the driver to ~7.7.0 (other packages of that tree then dedupe to it). Same major
+  # version; the fleet agent's Testcontainers test runs the real server against MongoDB with this
+  # override. Workspace-wide because only this tree uses the driver. Remove when a
+  # mongodb-mcp-server release ships a driver >=7.9.0.
+  mongodb: 7.10.0

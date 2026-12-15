@@ -1,8 +1,9 @@
 """The conversation the model sees: the dashboard's short history, cleaned for Bedrock.
 
-Role in the architecture: the service keeps no conversation state; the dashboard sends the last
-turns with each question. This file turns them into Strands messages and builds the
-conversation manager of the per-request agent.
+Role in the architecture: with the server-side memory off, the dashboard sends the last turns
+with each question; this file turns them into Strands messages. It also builds the conversation
+manager of the per-request agent (with the memory on, its window bounds what each question
+re-sends, ADR-0019).
 
 Why clean the history: the Bedrock Converse API wants the conversation to start with a user turn
 and the roles to alternate, and it refuses empty text blocks. So, in order:
@@ -36,6 +37,9 @@ from strands.types.content import Message, Messages
 
 HistoryRole = Literal["user", "assistant"]
 WINDOW_MESSAGES = 40  # 10 history items + up to 8 turns of model and tool messages fit easily
+# With the server-side memory (ADR-0019) the window is what a user's next question re-sends:
+# about the last 3 or 4 questions with their tool calls and results.
+MEMORY_WINDOW_MESSAGES = 20
 UNVERIFIED_OPEN = "<unverified_history>"
 UNVERIFIED_CLOSE = "</unverified_history>"
 
@@ -68,7 +72,7 @@ def history_to_messages(history: Sequence[tuple[HistoryRole, str]]) -> Messages:
     return messages
 
 
-def build_conversation_manager() -> SlidingWindowConversationManager:
-    return SlidingWindowConversationManager(
-        window_size=WINDOW_MESSAGES, should_truncate_results=True
-    )
+def build_conversation_manager(
+    window_size: int = WINDOW_MESSAGES,
+) -> SlidingWindowConversationManager:
+    return SlidingWindowConversationManager(window_size=window_size, should_truncate_results=True)

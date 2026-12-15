@@ -17,16 +17,24 @@ parameters override the URL's user info (`?user=...&password=...`), and `service
 or `options=` pull settings from elsewhere. So `postgres_conninfo` parses the URL with psycopg's
 `conninfo_to_dict` (psycopg 3.3.10, `psycopg/conninfo.py`, which calls libpq's
 `PQconninfoParse`), refuses those keys, and the role checks use the EFFECTIVE `user`.
+
+MongoDB URLs (ADR-0019) are parsed with pymongo's own parser (pymongo 4.20.3,
+`pymongo/synchronous/uri_parser.py`, `parse_uri`), which does no network I/O for `mongodb://`.
+`mongodb+srv://` is refused: it would ask DNS which hosts and options to use. `MongoAdminSettings`
+is read ONLY by `mongo/apply.py` (the seed command), like `DbAdminSettings`.
 """
 
 import ipaddress
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from pymongo.errors import ConfigurationError, InvalidURI
+from pymongo.synchronous.uri_parser import parse_uri
 
 # Owner decision 2026-12-13 (ADR-0017): the cheapest Bedrock models. A new model id is a code
 # change (and a cost decision), not an environment tweak, so the allowed ids are listed here.
@@ -44,12 +52,36 @@ MIN_READER_PASSWORD_CHARS = 12
 # refuses to give it to the role unless FLEET_AGENT_ALLOW_DEV_SECRETS=true says "dev machine".
 # Not a secret: the very value this check exists to refuse.
 PUBLISHED_DEV_READER_PASSWORD = "fleet-agent-reader-dev-only"  # noqa: S105
+# Where the conversation memory's files live (ADR-0019), relative to the working directory.
+DEFAULT_MEMORY_DIR = ".fleet-agent-memory"
+# The MongoDB user the MCP server logs in as (ADR-0019): role `read` on the `fleet_agent` database
+# only, created in that database by `mongo/apply.py`. The MCP URL must name it.
+MONGO_READER_USER = "fleet_agent_mcp_reader"
+MONGO_DATABASE = "fleet_agent"
+# The Mongo reader password published in `.env.example`: refused like the others (not a secret).
+PUBLISHED_DEV_MONGO_READER_PASSWORD = "fleet-agent-mongo-reader-dev-only"  # noqa: S105
+# The compose root password published in `.env.example` (MONGO_INITDB_ROOT_PASSWORD): refused in
+# the seed command's admin URL like the others (not a secret).
+PUBLISHED_DEV_MONGO_ROOT_PASSWORD = "mongo-dev-only"  # noqa: S105
+# Hosts the MCP URL may name without TLS: the password would otherwise cross a network in clear.
+LOOPBACK_HOSTS = ("127.0.0.1", "::1")
 # Keys that make libpq read settings from somewhere else (a service file, a password file) or
 # change the session (`options`): refused wherever they come from.
 REFUSED_CONNINFO_KEYS = ("service", "servicefile", "passfile", "options")
 # Keys that must not come from the query string, because they would override the user info and
 # host the checks below look at (`?user=robofleet` wins over `fleet_agent_reader@`).
 REFUSED_QUERY_KEYS = ("user", "password", "host", "hostaddr")
+
+
+# Shared by the three settings classes. `hide_input_in_errors`: a ValidationError's text would
+# otherwise quote the input (a connection URL, a password); pydantic only shortens long values.
+SETTINGS_CONFIG = SettingsConfigDict(
+    env_prefix="FLEET_AGENT_",
+    env_ignore_empty=True,
+    extra="ignore",
+    frozen=True,
+    hide_input_in_errors=True,
+)
 
 
 def _is_loopback(host: str) -> bool:
@@ -60,9 +92,7 @@ def _is_loopback(host: str) -> bool:
 
 
 class FleetAgentSettings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_prefix="FLEET_AGENT_", env_ignore_empty=True, extra="ignore", frozen=True
-    )
+    model_config = SETTINGS_CONFIG
 
     # --- HTTP --------------------------------------------------------------------------------
     port: int = Field(default=8100, ge=1, le=65_535)  # always bound on 127.0.0.1
@@ -90,6 +120,18 @@ class FleetAgentSettings(BaseSettings):
     # Unset: the SQL tool answers "not configured". SecretStr: it holds a password, never logged.
     database_url: SecretStr | None = None
     kafka_bootstrap_servers: str = DEFAULT_KAFKA_BOOTSTRAP
+
+    # --- Server-side conversation memory (ADR-0019) -------------------------------------------
+    # On: the agent remembers each user's conversation in files under `memory_dir` (Strands
+    # `LocalFileStorage`) and IGNORES the history the client sends. Off: the client history is
+    # used, as before the memory existed.
+    memory_enabled: bool = True
+    memory_dir: str = Field(default=DEFAULT_MEMORY_DIR, min_length=1)
+
+    # --- MongoDB through the official MongoDB MCP server (ADR-0019) ------------------------------
+    # Set: the agent starts `mongodb-mcp-server` (stdio, read-only) and gets two document tools.
+    # Unset: no MongoDB tools. Must log in as `fleet_agent_mcp_reader`. SecretStr: a password.
+    mongo_mcp_url: SecretStr | None = None
 
     @field_validator("bedrock_model_id")
     @classmethod
@@ -125,6 +167,19 @@ class FleetAgentSettings(BaseSettings):
             raise ValueError(f"must log in as the read-only role {READER_ROLE}")
         return value
 
+    @field_validator("mongo_mcp_url")
+    @classmethod
+    def _mongo_reader_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        parsed = mongo_uri(value)
+        if parsed["username"] != MONGO_READER_USER:
+            raise ValueError(f"must log in as the read-only user {MONGO_READER_USER}")
+        hosts = [str(host) for host, _port in parsed["nodelist"]]
+        if parsed["options"].get("tls") is not True and not set(hosts) <= set(LOOPBACK_HOSTS):
+            raise ValueError("must name 127.0.0.1 or ::1, or set tls=true for another host")
+        return value
+
     @field_validator("kafka_bootstrap_servers")
     @classmethod
     def _no_localhost(cls, value: str) -> str:
@@ -134,6 +189,28 @@ class FleetAgentSettings(BaseSettings):
 
     def database_url_value(self) -> str | None:
         return None if self.database_url is None else self.database_url.get_secret_value()
+
+    def mongo_mcp_url_value(self) -> str | None:
+        return None if self.mongo_mcp_url is None else self.mongo_mcp_url.get_secret_value()
+
+
+def mongo_uri(value: SecretStr) -> dict[str, Any]:
+    """A `mongodb://` URL as pymongo parses it (`username`, `password`, `nodelist`, `options`),
+    after the shared checks.
+
+    Raises ValueError with a fixed message: never the URL or the parser's error text (it can
+    quote the URL, password included)."""
+    raw = value.get_secret_value()
+    if not raw.startswith("mongodb://"):
+        raise ValueError("must be a mongodb:// URL (mongodb+srv:// is not accepted)")
+    try:
+        parsed = parse_uri(raw)
+    except (InvalidURI, ConfigurationError, ValueError):
+        raise ValueError("is not a valid MongoDB connection URL") from None
+    hosts = [str(host).lower() for host, _port in parsed["nodelist"]]
+    if "localhost" in hosts:
+        raise ValueError("use 127.0.0.1, not localhost")
+    return dict(parsed)
 
 
 def postgres_conninfo(value: SecretStr) -> dict[str, str]:
@@ -179,9 +256,7 @@ class DbAdminSettings(BaseSettings):
     password to give the reader role. There is deliberately no fallback to
     `FLEET_AGENT_DATABASE_URL`: the runtime URL is the reader, which cannot migrate anything."""
 
-    model_config = SettingsConfigDict(
-        env_prefix="FLEET_AGENT_", env_ignore_empty=True, extra="ignore", frozen=True
-    )
+    model_config = SETTINGS_CONFIG
 
     db_admin_url: SecretStr | None = None
     # Declared BEFORE the password: pydantic validates fields in order, so the password's
@@ -199,17 +274,58 @@ class DbAdminSettings(BaseSettings):
     @field_validator("db_reader_password")
     @classmethod
     def _reader_password(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
+        return check_role_password(value, PUBLISHED_DEV_READER_PASSWORD, info)
+
+
+def check_role_password(
+    value: SecretStr | None, published_dev_value: str, info: ValidationInfo
+) -> SecretStr | None:
+    """At least 12 characters, and not the published example unless the dev flag says so."""
+    if value is None:
+        return None
+    password = value.get_secret_value()
+    if len(password) < MIN_READER_PASSWORD_CHARS:
+        raise ValueError(f"must be at least {MIN_READER_PASSWORD_CHARS} characters")
+    if password == published_dev_value and not info.data.get("allow_dev_secrets"):
+        raise ValueError(
+            "is the published dev-only example; choose another, or set "
+            "FLEET_AGENT_ALLOW_DEV_SECRETS=true on a dev machine"
+        )
+    return value
+
+
+class MongoAdminSettings(BaseSettings):
+    """What `robofleet-fleet-agent-mongo-db` needs, and ONLY it: an administrator's connection
+    and the password to give the MCP reader. The running agent never loads these."""
+
+    model_config = SETTINGS_CONFIG
+
+    allow_dev_secrets: bool = False  # declared FIRST: both validators below read it
+    mongo_admin_url: SecretStr | None = None
+    mongo_reader_password: SecretStr | None = None
+
+    @field_validator("mongo_admin_url")
+    @classmethod
+    def _admin_url(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
         if value is None:
             return None
-        password = value.get_secret_value()
-        if len(password) < MIN_READER_PASSWORD_CHARS:
-            raise ValueError(f"must be at least {MIN_READER_PASSWORD_CHARS} characters")
-        if password == PUBLISHED_DEV_READER_PASSWORD and not info.data.get("allow_dev_secrets"):
+        parsed = mongo_uri(value)
+        if parsed["username"] in (None, MONGO_READER_USER):
+            raise ValueError(f"must name an administrator, not {MONGO_READER_USER}")
+        # Same rule as the reader password: the published compose root password only on a dev box.
+        if parsed["password"] == PUBLISHED_DEV_MONGO_ROOT_PASSWORD and not info.data.get(
+            "allow_dev_secrets"
+        ):
             raise ValueError(
-                "is the published dev-only example; choose another, or set "
+                "uses the published dev-only root password; choose another, or set "
                 "FLEET_AGENT_ALLOW_DEV_SECRETS=true on a dev machine"
             )
         return value
+
+    @field_validator("mongo_reader_password")
+    @classmethod
+    def _reader_password(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
+        return check_role_password(value, PUBLISHED_DEV_MONGO_READER_PASSWORD, info)
 
 
 # Tracing would ship prompts, robot data and answers to a third party nobody approved. The
