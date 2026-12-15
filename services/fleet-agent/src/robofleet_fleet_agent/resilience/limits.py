@@ -27,16 +27,6 @@ MAX_STRUCTURED_OUTPUT_ATTEMPTS = 2
 MAX_OUTPUT_TOKENS_PER_CALL = 800  # set on the model (models/bedrock.py)
 MAX_ANSWER_CHARS = 4000  # the answer returned to the dashboard is cut here
 
-LIMIT_STOP_REASONS = frozenset(
-    {
-        "limit_turns",
-        "limit_total_tokens",
-        "limit_output_tokens",
-        "limit_structured_output_attempts",
-        "max_tokens",
-    }
-)
-
 
 def request_limits() -> Limits:
     return Limits(
