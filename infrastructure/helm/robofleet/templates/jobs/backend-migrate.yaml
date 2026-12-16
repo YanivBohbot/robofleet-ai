@@ -1,0 +1,86 @@
+{{- if and .Values.jobs.enabled .Values.jobs.backendMigrate.enabled }}
+{{- $job := .Values.jobs.backendMigrate }}
+{{- $c := .Values.connections }}
+{{- $pg := .Values.stores.postgres }}
+# Step K3, hook weight 10. The backend's database: `prisma migrate deploy` (the committed migrations,
+# each applied once, tracked in the _prisma_migrations table) then the seed (one user per role and
+# the simulator's service account, upserted by email: a re-run only updates the password hashes).
+# It runs the `migrate` image's own command, so the order migrate -> seed is the image's contract.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: backend-migrate
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "setup-job") | nindent 4 }}
+  annotations:
+    {{- include "robofleet.jobHookAnnotations" (dict "weight" 10) | nindent 4 }}
+spec:
+  {{- include "robofleet.jobSpec" . | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "setup-job") | nindent 8 }}
+        robofleet.dev/job: backend-migrate
+    spec:
+      # The backend images' user (uid 10001, K1).
+      {{- include "robofleet.jobPodSpec" (dict "root" $ "uid" 10001) | nindent 6 }}
+      initContainers:
+        # Waits until PostgreSQL accepts connections (pg_isready needs no password). The PostgreSQL
+        # image is already on the node; the Job's activeDeadlineSeconds bounds the wait.
+        - name: wait-for-postgres
+          image: "{{ $pg.image.repository }}:{{ $pg.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - until pg_isready -h {{ $c.postgresHost }} -p {{ $c.postgresPort }} -U {{ $pg.user }} -d {{ $pg.database }}; do sleep 3; done
+          resources:
+            {{- toYaml .Values.jobs.waitResources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+      containers:
+        - name: backend-migrate
+          image: "{{ .Values.images.backendMigrate.repository }}:{{ .Values.images.backendMigrate.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            # The image sets it too; kept explicit: the seed refuses the published .env.example
+            # passwords unless NODE_ENV=development (ADR-0021 runs the cluster in production mode).
+            - name: NODE_ENV
+              value: production
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: postgres-password
+            # Kubernetes expands $(POSTGRES_PASSWORD) when it starts the container (the variable
+            # must be declared above). The pod spec keeps the literal "$(POSTGRES_PASSWORD)", so the
+            # password is in no manifest, no Helm release and no command line. The generated
+            # passwords are URL-safe (base64url): no percent-encoding needed.
+            - name: DATABASE_URL
+              value: "postgresql://{{ $pg.user }}:$(POSTGRES_PASSWORD)@{{ $c.postgresHost }}:{{ $c.postgresPort }}/{{ $pg.database }}"
+            {{- range list "ADMIN" "FLEET_OPERATOR" "ROBOTICS_ENGINEER" "MAINTENANCE_ENGINEER" "OBSERVER" "SIMULATOR" }}
+            - name: SEED_{{ . }}_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.stores.secretName }}
+                  key: seed-{{ . | lower | replace "_" "-" }}-password
+            {{- end }}
+            # Read-only root filesystem: the Prisma CLI writes its cache under $HOME, and its
+            # update check (checkpoint) would call the internet.
+            - name: HOME
+              value: /tmp
+            - name: CHECKPOINT_DISABLE
+              value: '1'
+            - name: PRISMA_HIDE_UPDATE_MESSAGE
+              value: '1'
+          resources:
+            {{- toYaml $job.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

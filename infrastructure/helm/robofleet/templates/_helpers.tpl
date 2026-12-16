@@ -40,3 +40,53 @@ readOnlyRootFilesystem: true
 capabilities:
   drop: [ALL]
 {{- end }}
+
+{{/*
+Step K3. The Helm hook annotations of a setup Job. Call it with a dict:
+  {{ include "robofleet.jobHookAnnotations" (dict "weight" 10) }}
+- post-install: on a fresh install the stores are created in the same release, so a pre-install
+  Job would start before they exist. post-install runs once every object of the release is sent
+  (not once it is Ready: Helm 4's default `--wait=hookOnly` waits for hooks only, hence the wait
+  init containers).
+- pre-upgrade: on an upgrade the stores already exist, and the migrations must be applied before
+  the new application pods roll out (step K4), not after (the usual migration pattern).
+- The weight orders them: Helm runs the hooks one by one, lowest weight first, and waits for each
+  Job to complete before the next. A failed Job stops the install or upgrade.
+- before-hook-creation: the previous run's Job is deleted just before the new one is created (else
+  the second `helm upgrade` fails with "already exists"). Succeeded and failed Jobs are kept until
+  then, so `kubectl logs job/<name>` works after the upgrade. Hook objects are NOT part of the
+  release: `helm uninstall` leaves them (delete them with `kubectl delete jobs -l
+  app.kubernetes.io/component=setup-job -n <namespace>`).
+*/}}
+{{- define "robofleet.jobHookAnnotations" -}}
+helm.sh/hook: post-install,pre-upgrade
+helm.sh/hook-weight: {{ .weight | quote }}
+helm.sh/hook-delete-policy: before-hook-creation
+{{- end }}
+
+{{/*
+Step K3. The pod settings every setup Job shares: never restart a container in place (the Job
+makes a new pod, so a failed pod keeps its logs), no API token (the Jobs never call Kubernetes),
+no injected *_SERVICE_HOST variables, and a non-root numeric user. Call it with a dict:
+  {{ include "robofleet.jobPodSpec" (dict "root" $ "uid" 10001) }}
+*/}}
+{{- define "robofleet.jobPodSpec" -}}
+restartPolicy: Never
+automountServiceAccountToken: false
+enableServiceLinks: false
+securityContext:
+  runAsNonRoot: true
+  runAsUser: {{ .uid }}
+  runAsGroup: {{ .uid }}
+  seccompProfile:
+    type: RuntimeDefault
+{{- end }}
+
+{{/*
+Step K3. The Job-level settings: a few retries with Kubernetes' exponential back-off (10 s, 20 s,
+40 s...), and a deadline after which the Job fails instead of hanging the Helm command.
+*/}}
+{{- define "robofleet.jobSpec" -}}
+backoffLimit: {{ .Values.jobs.backoffLimit }}
+activeDeadlineSeconds: {{ .Values.jobs.activeDeadlineSeconds }}
+{{- end }}

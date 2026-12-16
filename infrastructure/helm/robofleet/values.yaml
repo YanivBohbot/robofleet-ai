@@ -10,7 +10,7 @@ clusterDomain: cluster.local
 
 # Step K0: a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried on their own.
 platformInfo:
-  message: 'RoboFleet chart installed. Step K2: the four stores.'
+  message: 'RoboFleet chart installed. Step K3: the four stores and their setup Jobs.'
 
 # Step K2: the four stores, each a single-replica StatefulSet with the image and version pinned in
 # infrastructure/compose/compose.yaml (the source of truth). A cloud values file can set
@@ -73,3 +73,79 @@ stores:
     resources:
       requests: { cpu: 200m, memory: 768Mi }
       limits: { cpu: '2', memory: 1Gi } # compose mem_limit: 1g
+
+# Our own images (step K1). There is no registry (ADR-0021): they are built on the host and loaded
+# into the kind node with `kind load docker-image`, so the node must never try to pull them.
+images:
+  pullPolicy: IfNotPresent
+  backendMigrate:
+    repository: robofleet/backend-migrate
+    tag: dev
+  fleetAgent:
+    repository: robofleet/fleet-agent
+    tag: dev
+
+# How pods reach the stores: the ClusterIP Services of templates/<store>/services.yaml, by their
+# short name (the pods run in the same namespace). Not secret: the passwords are in the Secret.
+connections:
+  postgresHost: postgres
+  postgresPort: 5432
+  mongoHost: mongo
+  mongoPort: 27017
+  kafkaBootstrap: kafka:19092
+
+# Step K3: the one-off setup Jobs (templates/jobs/), run as Helm hooks after an install and before
+# every upgrade, in this order (each waits for the previous one): Kafka topics, Prisma migrations
+# then the seed, the fleet agent's PostgreSQL setup, its MongoDB setup. Every Job is idempotent, so
+# each `helm upgrade` runs them again safely. They read their passwords from stores.secretName.
+jobs:
+  enabled: true
+  # Retries of a failed pod (exponential back-off), then the Job fails and so does the Helm command.
+  backoffLimit: 3
+  # Hard limit for one Job, wait for its store included. Keep `helm --timeout` above it.
+  activeDeadlineSeconds: 600
+  # The small containers that wait until a store answers, before the Job's own container starts.
+  waitResources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { cpu: 200m, memory: 64Mi }
+
+  kafkaTopics:
+    enabled: true
+    # As the compose kafka-init service (infrastructure/compose/compose.yaml), the source of truth.
+    # `--if-not-exists` makes a re-run a no-op; it does NOT change the partitions or config of a
+    # topic that already exists.
+    topics:
+      # robot.telemetry.v1: telemetry + heartbeats, key robot_id, 24 h retention (ADR-0004).
+      - name: robot.telemetry.v1
+        partitions: 3
+        replicationFactor: 1
+        config:
+          retention.ms: '86400000'
+          cleanup.policy: delete
+    # The Kafka CLI is a JVM: a small heap, and a limit that covers heap + metaspace.
+    heapOpts: -Xmx128m
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: '1', memory: 512Mi }
+
+  backendMigrate:
+    enabled: true
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: '1', memory: 512Mi }
+
+  fleetAgentDb:
+    enabled: true
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  fleetAgentMongoDb:
+    enabled: true
+    # mongosh (Node.js) in the wait container needs more than the default wait budget.
+    waitResources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }

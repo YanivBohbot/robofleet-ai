@@ -1,4 +1,5 @@
-// Creates the Kubernetes Secret that the stores of the Helm chart read (ADR-0021, step K2):
+// Creates the Kubernetes Secret that the stores and the setup Jobs of the Helm chart read
+// (ADR-0021, steps K2 and K3):
 //
 //   node scripts/k8s-secrets.mjs             create it, or add the keys it is missing
 //   node scripts/k8s-secrets.mjs --rotate    generate new values for every key (fresh volumes only)
@@ -8,6 +9,16 @@
 //                                                            connection URL never needs escaping)
 //   kafka-cluster-id                                        (16 random bytes, base64url: the
 //                                                            22-character format Kafka expects)
+// and, since step K3, the passwords the setup Jobs give to accounts and roles (32 characters each):
+//   seed-admin-password, seed-fleet-operator-password, seed-robotics-engineer-password,
+//   seed-maintenance-engineer-password, seed-observer-password, seed-simulator-password
+//                                       the backend seed's users (SEED_<ROLE>_PASSWORD)
+//   fleet-agent-db-reader-password      PostgreSQL role fleet_agent_reader
+//   fleet-agent-db-writer-password      PostgreSQL role fleet_agent_work_order_writer (INSERT-only)
+//   fleet-agent-mongo-reader-password   MongoDB user fleet_agent_mcp_reader
+// To log in to the dashboard later, read ONE seed password yourself (it is shown only to you):
+//   kubectl get secret robofleet-stores -n robofleet \
+//     -o jsonpath='{.data.seed-admin-password}' | base64 -d; echo
 // It never copies the published development values of .env.example, and it never prints a value.
 //
 // Why a script and not the chart: a Secret written by a Helm template would need its values in a
@@ -18,9 +29,10 @@
 // password only when their volume is first initialised, and Kafka refuses a CLUSTER_ID that differs
 // from the one formatted on its volume. New values over existing volumes would lock the stores out.
 // For the same reason --rotate refuses to run while the namespace has PersistentVolumeClaims.
+// A key that is missing (a Secret made before step K3) is generated and added; the others are kept.
 //
 // Options: --namespace <name> (default robofleet), --name <secret> (default robofleet-stores),
-//          --rotate, --help. KUBECTL=<path> picks the kubectl binary (default: kubectl on PATH).
+//          --rotate, --allow-any-context (default: only kind-* contexts), --help. KUBECTL=<path> picks the kubectl binary (default: kubectl on PATH).
 
 import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
@@ -38,10 +50,26 @@ const GENERATORS = {
   'redis-password': password,
   'mongo-root-password': password,
   'kafka-cluster-id': () => randomBytes(16).toString('base64url'),
+  // Step K3: read by the Helm hook Jobs (templates/jobs/). Each Job sets the account's or role's
+  // password from its key on every run, so the Secret stays the source of truth.
+  'seed-admin-password': password,
+  'seed-fleet-operator-password': password,
+  'seed-robotics-engineer-password': password,
+  'seed-maintenance-engineer-password': password,
+  'seed-observer-password': password,
+  'seed-simulator-password': password,
+  'fleet-agent-db-reader-password': password,
+  'fleet-agent-db-writer-password': password,
+  'fleet-agent-mongo-reader-password': password,
 };
 
 const args = process.argv.slice(2);
-const options = { namespace: 'robofleet', name: 'robofleet-stores', rotate: false };
+const options = {
+  namespace: 'robofleet',
+  name: 'robofleet-stores',
+  rotate: false,
+  allowAnyContext: false,
+};
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i];
   if (arg === '--help') {
@@ -55,6 +83,8 @@ for (let i = 0; i < args.length; i += 1) {
     process.exit(0);
   } else if (arg === '--rotate') {
     options.rotate = true;
+  } else if (arg === '--allow-any-context') {
+    options.allowAnyContext = true;
   } else if ((arg === '--namespace' || arg === '--name') && args[i + 1]) {
     options[arg.slice(2)] = args[i + 1];
     i += 1;
@@ -78,7 +108,15 @@ function fail(message) {
 
 const context = kubectl(['config', 'current-context']);
 if (context.status !== 0) fail(`no kubectl context: ${context.stderr.trim()}`);
-console.log(`Context ${context.stdout.trim()}, Secret ${options.namespace}/${options.name}`);
+const contextName = context.stdout.trim();
+// The values are meant for the local kind cluster (ADR-0021). Writing them into another cluster by
+// mistake (a cloud context left current) needs an explicit --allow-any-context.
+if (!contextName.startsWith('kind-') && !options.allowAnyContext) {
+  fail(
+    `the current context ${contextName} is not a kind cluster. Pass --allow-any-context to use it.`,
+  );
+}
+console.log(`Context ${contextName}, Secret ${options.namespace}/${options.name}`);
 
 // The namespace must exist before the Secret (on a fresh cluster the chart is not installed yet).
 if (kubectl(['get', 'namespace', options.namespace, '-o', 'name']).status !== 0) {
@@ -91,15 +129,25 @@ if (kubectl(['get', 'namespace', options.namespace, '-o', 'name']).status !== 0)
 const existing = kubectl(['get', 'secret', options.name, '-n', options.namespace, '-o', 'json']);
 let current = {};
 if (existing.status === 0) {
-  current = JSON.parse(existing.stdout).data ?? {};
+  try {
+    current = JSON.parse(existing.stdout).data ?? {};
+  } catch {
+    // A JSON parse error quotes the input, which holds the Secret's values: never show it.
+    fail('cannot parse the Secret returned by kubectl');
+  }
 } else if (!existing.stderr.includes('NotFound')) {
   fail(`cannot read the Secret: ${existing.stderr.trim()}`);
 }
 
-if (options.rotate) {
+// Whether the stores already initialised volumes with the current values.
+function hasVolumes() {
   const pvcs = kubectl(['get', 'pvc', '-n', options.namespace, '-o', 'name']);
   if (pvcs.status !== 0) fail(`cannot list the volume claims: ${pvcs.stderr.trim()}`);
-  if (pvcs.stdout.trim() !== '') {
+  return pvcs.stdout.trim() !== '';
+}
+
+if (options.rotate) {
+  if (hasVolumes()) {
     fail(
       'refusing --rotate: the namespace has PersistentVolumeClaims. Their data was initialised ' +
         'with the current values, and new ones would lock the stores out. Delete the store ' +
@@ -108,10 +156,21 @@ if (options.rotate) {
   }
 }
 
+// Keys whose value is written into a store's volume at first start: a new value over an existing
+// volume locks the store out, so they are never generated while volumes exist.
+const STORE_KEYS = ['postgres-password', 'mongo-root-password', 'kafka-cluster-id'];
+const missingStoreKeys = STORE_KEYS.filter((key) => !(key in current));
+if (!options.rotate && missingStoreKeys.length > 0 && hasVolumes()) {
+  fail(
+    `refusing to generate ${missingStoreKeys.join(', ')}: the namespace has PersistentVolumeClaims ` +
+      'initialised with an earlier value. Restore the key, or delete the store volumes first.',
+  );
+}
+
 const data = {};
 const report = [];
 for (const [key, generate] of Object.entries(GENERATORS)) {
-  if (!options.rotate && current[key]) {
+  if (!options.rotate && key in current) {
     data[key] = current[key];
     report.push(`  ${key}: kept`);
   } else {

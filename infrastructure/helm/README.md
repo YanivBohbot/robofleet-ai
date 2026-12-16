@@ -1,6 +1,6 @@
 # RoboFleet on Kubernetes (kind + Helm)
 
-> **Status: steps K0, K1 and K2 implemented** (2026-12-16): the local cluster, the container images, and the four stores (PostgreSQL, Redis, MongoDB, Kafka) running in the cluster. The apps are not deployed yet; steps K3 to K6 add them ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
+> **Status: steps K0, K1, K2 and K3 implemented** (2026-12-16): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka) running in the cluster, and the setup Jobs that prepare them (topics, migrations and seed, the fleet agent's databases). The apps are not deployed yet; steps K4 to K6 add them ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
 
 ## The two tools in one picture
 
@@ -128,7 +128,7 @@ kubectl get pods,svc,pvc -n robofleet       # 4 pods 1/1 Ready; 3 PVCs Bound (no
 kubectl port-forward -n robofleet svc/postgres 15432:5432
 ```
 
-The images are pulled by the node from Docker Hub the first time (2 to 3 minutes each here). `kind load docker-image` failed for them on this machine with `ctr: content digest sha256:...: not found`; check the same command on the app images before step K3.
+The images are pulled by the node from Docker Hub the first time (2 to 3 minutes each here). `kind load docker-image` failed for them on this machine with `ctr: content digest sha256:...: not found`. It works for our own images (checked in step K3, below).
 
 ### Persistence test (run on 2026-12-16)
 
@@ -145,17 +145,87 @@ The images are pulled by the node from Docker Hub the first time (2 to 3 minutes
 
 What it teaches: StatefulSet versus Deployment, volume claims that outlive pods, headless Services and stable DNS names, Secrets kept out of git and out of Helm, pod security settings, and why a CPU limit can break a latency-sensitive process.
 
+## Step K3: the setup Jobs
+
+Four one-off **Jobs** prepare the stores, as Helm **hooks**. Templates: `robofleet/templates/jobs/`; values: the `jobs:` section of `values.yaml` (`jobs.enabled: false` drops all four, `jobs.<name>.enabled: false` one of them).
+
+| Order (hook weight) | Job | Image | What it does |
+|---|---|---|---|
+| 0 | `kafka-topics` | `apache/kafka:4.4.0` (the broker's) | Waits for the broker, then creates the topics of `jobs.kafkaTopics.topics` with `--if-not-exists`, exactly as the compose `kafka-init` service: `robot.telemetry.v1`, 3 partitions, RF 1, `retention.ms=86400000`, `cleanup.policy=delete` |
+| 10 | `backend-migrate` | `robofleet/backend-migrate:dev` | The image's own command: `prisma migrate deploy`, then the seed (one user per role + `simulator@robofleet.local`), with `NODE_ENV=production` |
+| 20 | `fleet-agent-db` | `robofleet/fleet-agent:dev` | `robofleet-fleet-agent-db`: schema `fleet_agent`, its migrations and FICTIONAL maintenance rows, the read-only role `fleet_agent_reader`, the INSERT-only role `fleet_agent_work_order_writer` |
+| 30 | `fleet-agent-mongo-db` | `robofleet/fleet-agent:dev` | `robofleet-fleet-agent-mongo-db`: the `fleet_agent` collections (validators, unique keys), the FICTIONAL notes and reports, the user `fleet_agent_mcp_reader` (role `read`) |
+
+### How the hooks are wired, and why
+
+- **`post-install,pre-upgrade`.** On a first install the stores are created by the same release, so a `pre-install` Job would start before they exist: the Jobs run **after** the install. On an upgrade the stores already exist, and the migrations must run **before** the new application pods roll out (step K4), not after: the usual migration pattern. (`post-upgrade` would let a new backend start against the old schema.)
+- **When `pre-upgrade` stalls.** Pre-upgrade hooks run before any object of the upgrade is applied. Two cases end in a Job that waits until its 10-minute deadline, then a failed upgrade:
+  - the upgrade **brings the stores into the release** (a release from before K2, or `stores.enabled` turned on): the Jobs wait for Services that do not exist yet. Run that one upgrade with `--no-hooks` (or `--set jobs.enabled=false`), then upgrade again normally;
+  - the Secret **lacks a K3 key** (the script was not run): the pod stays in `CreateContainerConfigError`, which a Job does not count as a failure. Always run `node scripts/k8s-secrets.mjs` before `helm upgrade`.
+- **Rollback does not undo a migration.** `helm rollback` does not run the pre-upgrade hooks, and Prisma migrations only go forward: a rollback restores the old manifests over the new schema. Matters from step K4 on (the backend Deployment); a migration must stay compatible with the previous backend version.
+- **Order:** Helm runs the hooks one at a time, lowest weight first, and waits for each Job to complete. A failed Job stops the command (`helm upgrade` fails, the release is marked failed).
+- **Waiting for the stores:** Helm 4's default `--wait=hookOnly` waits for the hooks, **not** for the StatefulSets, so on a fresh install the Jobs start while the stores are still starting. Each Job therefore waits itself: an init container (`pg_isready`, or `mongosh` ping, with the store's own image) or a loop in the script (Kafka). `activeDeadlineSeconds: 600` bounds the wait, and `backoffLimit: 3` retries a failed pod with back-off. Pass `--timeout` above 5 minutes (the default applies to each hook).
+- **`hook-delete-policy: before-hook-creation`:** the previous run's Job is deleted just before the next one is created (otherwise the second `helm upgrade` fails with "already exists"). Succeeded **and** failed Jobs are kept until then, so their logs can be read. Hooks are **not** part of the release: `helm uninstall` leaves the Jobs (and, as in K2, the volume claims): `kubectl delete jobs -n robofleet -l app.kubernetes.io/component=setup-job`.
+- **Idempotent, so every upgrade re-runs them safely:** topics `--if-not-exists` (it does **not** change the partitions or config of an existing topic); Prisma applies only the migrations missing from `_prisma_migrations`; the seed upserts by email; the fleet agent's SQL is idempotent and its roles are updated; MongoDB documents are inserted only if missing. A re-run also re-applies every password from the Secret, so the Secret is the source of truth.
+- **Pods:** `restartPolicy: Never` (a failed pod stays, with its logs), no service account token, `enableServiceLinks: false`, non-root numeric user (10001 for our images, 1000 for Kafka), read-only root filesystem with an `emptyDir` on `/tmp` (`HOME=/tmp`; Prisma's update check is off with `CHECKPOINT_DISABLE=1`), all capabilities dropped, `RuntimeDefault` seccomp, requests and limits.
+
+### Secrets and connection URLs
+
+`node scripts/k8s-secrets.mjs` now also generates, in the same Secret `robofleet-stores`, the passwords the Jobs give to accounts and roles: `seed-<role>-password` for the six seeded users, `fleet-agent-db-reader-password`, `fleet-agent-db-writer-password` and `fleet-agent-mongo-reader-password`. On an existing Secret it adds only the missing keys (`generated`) and keeps the others (`kept`). The published `.env.example` values are never used, and `FLEET_AGENT_ALLOW_DEV_SECRETS` is not set: those commands still refuse the published examples. `--rotate` still refuses while volume claims exist (it would also change the store passwords). To change one account's or role's password, remove its key from the Secret (`kubectl patch secret robofleet-stores -n robofleet --type=json -p '[{"op":"remove","path":"/data/seed-admin-password"}]'`), run the script (it generates the missing key) and `helm upgrade` (the Jobs apply it).
+
+The connection URLs (`DATABASE_URL`, `FLEET_AGENT_DB_ADMIN_URL`, `FLEET_AGENT_MONGO_ADMIN_URL`) are built by Kubernetes from a variable declared just before them: `postgresql://robofleet:$(POSTGRES_PASSWORD)@postgres:5432/robofleet`. Kubernetes expands `$(...)` when it starts the container; the pod spec and Helm's release keep the literal text. Checked: none of the six passwords appears in `helm get hooks` or in the Jobs' and pods' YAML. The generated passwords are base64url, so they need no percent-encoding in a URL.
+
+**Log in later with a seeded user** (K4/K5): the emails are `admin@robofleet.local`, `fleet-operator@...`, `robotics-engineer@...`, `maintenance-engineer@...`, `observer@...`. Read one password yourself (it is printed only in your terminal):
+
+```bash
+kubectl get secret robofleet-stores -n robofleet -o jsonpath='{.data.seed-admin-password}' | base64 -d; echo
+```
+
+### Commands
+
+```bash
+# the two images the Jobs use (the store images are already on the node since K2)
+kind load docker-image robofleet/backend-migrate:dev --name robofleet
+kind load docker-image robofleet/fleet-agent:dev --name robofleet
+node scripts/k8s-secrets.mjs                     # adds the K3 keys, keeps the others
+helm lint infrastructure/helm/robofleet -f infrastructure/helm/robofleet/values-kind.yaml
+helm upgrade --install robofleet infrastructure/helm/robofleet \
+  -f infrastructure/helm/robofleet/values-kind.yaml -n robofleet --create-namespace --timeout 12m
+
+kubectl get jobs -n robofleet -l app.kubernetes.io/component=setup-job     # 4 Complete
+kubectl logs job/backend-migrate -n robofleet                              # migrations + "Seeded 6 users"
+```
+
+`values-kind.yaml` sets `images.pullPolicy: Never`: our images exist only inside the node, so a forgotten `kind load` fails at once with `ErrImageNeverPull` instead of a slow failing pull from Docker Hub.
+
+**`kind load docker-image` and the K2 error.** Docker Desktop here uses the containerd image store (`docker info`: `driver-type io.containerd.snapshotter.v1`). Loading our own images works (backend-migrate: 1 min 42 s; fleet-agent too; `crictl images` on the node lists both). The likely cause of the K2 failure is that the Docker Hub images are multi-platform indexes of which only the amd64 image was pulled, so the export misses the other platforms' content; our images are single-platform local builds. Not proven; no Docker Desktop setting was changed.
+
+### Verified on 2026-12-16
+
+- `helm lint`: 0 failures. Rendering with `--set jobs.enabled=false` gives 0 Jobs.
+- **Upgrade of the K2 release (revision 7, the `pre-upgrade` path):** completed in 59 s; the four Jobs `Complete` (topics 21 s, migrate + seed 15 s, agent PostgreSQL 10 s, agent MongoDB 10 s).
+  - Topics: `robot.telemetry.v1`, `PartitionCount: 3`, `ReplicationFactor: 1`, `cleanup.policy=delete,retention.ms=86400000`.
+  - PostgreSQL: both migrations applied in `_prisma_migrations`; `identity.users` holds 6 users (ADMIN 2, one per other role); tables `identity.users`, `fleet.robots`, `fleet_agent.maintenance_event` (9 fictional rows), `fleet_agent.maintenance_work_order`; roles `fleet_agent_reader` (not superuser, `default_transaction_read_only=on`, SELECT on the two tables) and `fleet_agent_work_order_writer` (INSERT on `maintenance_work_order` only).
+  - MongoDB: collections `incident_notes` (6 documents) and `shift_reports` (3); user `fleet_agent_mcp_reader` with role `read` on `fleet_agent` only.
+  - Pods ran as uid 10001 (1000 for Kafka), `runAsNonRoot`, read-only root filesystem.
+- **Second upgrade (revision 8), idempotency:** all four `Complete` again; same topic id; "No pending migrations to apply"; still 6 users and 9 maintenance rows; "0 new" MongoDB documents.
+- **Fresh install (the `post-install` path)** of a throwaway release in its own namespace, without `--wait`: the topics Job waited twice for Kafka, then all four completed in 73 s with the same results; the namespace was then deleted.
+- Memory (`docker stats robofleet-control-plane`, node container, compose stopped): 2.37 GiB before, 2.43 to 2.65 GiB while the Jobs ran, 3.19 GiB with a second full release (stores + Jobs) next to the first. The Jobs are short-lived; their memory is freed when their pods end.
+
+What it teaches: Job and pod restart policy, back-off and deadlines, init containers, Helm hooks and their weights and delete policies, why `pre-upgrade` suits migrations, and why a setup step must be idempotent.
+
 ## How the files fit
 
 | File | Role |
 |---|---|
 | `infrastructure/kind/cluster.yaml` | The cluster: one node, its image pinned by digest, node port 30080 published on **127.0.0.1**:8080 only (for the Gateway, step K5) |
 | `robofleet/Chart.yaml` | The chart's name and versions (`version` = the chart, `appVersion` = the platform) |
-| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2) |
+| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3) |
 | `robofleet/values-kind.yaml` | Only what differs on the laptop |
 | `robofleet/templates/_helpers.tpl` | The labels every object carries, the selector labels of each component, the shared container security settings |
 | `robofleet/templates/<store>/` | Step K2: one folder per store (`statefulset.yaml`, `services.yaml`) |
-| `scripts/k8s-secrets.mjs` | Creates the stores' Secret with fresh values (not part of the chart) |
+| `robofleet/templates/jobs/` | Step K3: the four setup Jobs (Helm hooks); their shared settings are in `_helpers.tpl` |
+| `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, and (K3) the seed and fleet agent role passwords (not part of the chart) |
 | `robofleet/templates/platform-info.yaml` | K0's only object: a ConfigMap saying what was installed |
 | `robofleet/templates/NOTES.txt` | What Helm prints after an install |
 

@@ -1,0 +1,71 @@
+{{- if and .Values.jobs.enabled .Values.jobs.kafkaTopics.enabled }}
+{{- $job := .Values.jobs.kafkaTopics }}
+{{- $kafka := .Values.stores.kafka }}
+# Step K3, hook weight 0 (first). Creates the Kafka topics: the broker has auto-create off, so they
+# must exist before any producer starts (ADR-0021). Same topics, partitions and configs as the
+# compose kafka-init service. `--if-not-exists` makes every re-run a no-op.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kafka-topics
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "setup-job") | nindent 4 }}
+  annotations:
+    {{- include "robofleet.jobHookAnnotations" (dict "weight" 0) | nindent 4 }}
+spec:
+  {{- include "robofleet.jobSpec" . | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "setup-job") | nindent 8 }}
+        robofleet.dev/job: kafka-topics
+    spec:
+      # The Kafka image's `appuser` (uid 1000), as the broker.
+      {{- include "robofleet.jobPodSpec" (dict "root" $ "uid" 1000) | nindent 6 }}
+      containers:
+        - name: kafka-topics
+          # The broker's own image: already on the node, and its CLI matches the broker version.
+          image: "{{ $kafka.image.repository }}:{{ $kafka.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: BOOTSTRAP
+              value: {{ .Values.connections.kafkaBootstrap | quote }}
+            # Each CLI call is a JVM: a small heap instead of the image's default.
+            - name: KAFKA_HEAP_OPTS
+              value: {{ $job.heapOpts | quote }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              T=/opt/kafka/bin/kafka-topics.sh
+              # Wait until the broker answers (on a fresh install it starts at the same time as
+              # this Job). The Job's activeDeadlineSeconds bounds the wait.
+              until /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$BOOTSTRAP" > /dev/null 2>&1; do
+                echo "waiting for Kafka at $BOOTSTRAP"
+                sleep 5
+              done
+              {{- range $job.topics }}
+              $T --bootstrap-server "$BOOTSTRAP" --create --if-not-exists --topic {{ .name | quote }} \
+                --partitions {{ .partitions }} --replication-factor {{ .replicationFactor }}
+                {{- range $key, $value := .config }} \
+                --config {{ printf "%s=%s" $key (toString $value) | quote }}
+                {{- end }}
+              $T --bootstrap-server "$BOOTSTRAP" --describe --topic {{ .name | quote }}
+              {{- end }}
+          resources:
+            {{- toYaml $job.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            # Read-only root filesystem: the JVM writes to /tmp, the start scripts to /opt/kafka/logs.
+            - name: tmp
+              mountPath: /tmp
+            - name: logs
+              mountPath: /opt/kafka/logs
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+{{- end }}
