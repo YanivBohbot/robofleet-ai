@@ -1,6 +1,6 @@
 # RoboFleet on Kubernetes (kind + Helm)
 
-> **Status: steps K0, K1, K2 and K3 implemented** (2026-12-16): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka) running in the cluster, and the setup Jobs that prepare them (topics, migrations and seed, the fleet agent's databases). The apps are not deployed yet; steps K4 to K6 add them ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
+> **Status: steps K0 to K4 implemented** (2026-12-16): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka) running in the cluster, the setup Jobs that prepare them (topics, migrations and seed, the fleet agent's databases), and the backend, telemetry worker and simulator as Deployments: live robots flow simulator → Kafka → worker → Redis → backend inside the cluster. The frontend, the Gateway and the fleet agent are not deployed yet; steps K5 and K6 add them ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
 
 ## The two tools in one picture
 
@@ -214,18 +214,112 @@ kubectl logs job/backend-migrate -n robofleet                              # mig
 
 What it teaches: Job and pod restart policy, back-off and deadlines, init containers, Helm hooks and their weights and delete policies, why `pre-upgrade` suits migrations, and why a setup step must be idempotent.
 
+## Step K4: the backend, the telemetry worker and the simulator
+
+Three **Deployments**, one template folder each (`robofleet/templates/backend/`, `telemetry-worker/`, `simulator/`), each with its own **ConfigMap**. Values: the `apps:` section of `values.yaml` (`apps.enabled: false` drops all three, `apps.<name>.enabled: false` one of them), the images under `images:`, the addresses under `connections:`.
+
+| Object | What it is, and why |
+|---|---|
+| **Deployment** `backend` + **Service** `backend:3000` | The NestJS API. 1 replica (the login throttle is in memory, ADR-0021). Rolling update with `maxSurge: 1, maxUnavailable: 0`: the new pod must be Ready before the old one stops |
+| **Deployment** `telemetry-worker` | Consumes `robot.telemetry.v1` (group `telemetry-ingest`) into Redis `live:v1`. No Service: nothing calls it |
+| **Deployment** `simulator` | `scenarios/warehouse-1.yaml --sink kafka --duration-s 86400 --real-time-factor 1`, 1 replica, `strategy: Recreate` (a rolling update would briefly run two simulators publishing the same robots) |
+| **ConfigMap** `backend-config`, `telemetry-worker-config`, `simulator-config` | The non-secret settings, read with `envFrom` (ADR-0021 decision 6). Each pod template carries `checksum/config`, the hash of its ConfigMap: a ConfigMap change alone does not restart pods, a changed hash does, and only that app's |
+
+### Configuration and secrets
+
+- **Backend:** `NODE_ENV=production` (so the published `JWT_SECRET` is refused), `BACKEND_HOST=0.0.0.0` (already a setting: no code change), `BACKEND_PORT`, `LOG_LEVEL`, `REDIS_URL` in the ConfigMap; `DATABASE_URL` (built from `$(POSTGRES_PASSWORD)`, as the Jobs), `REDIS_PASSWORD` and `JWT_SECRET` from the Secret. That is every variable of `apps/backend/src/config/env.validation.ts`.
+- **`backend-jwt-secret`**, a new key of `node scripts/k8s-secrets.mjs`: 48 random bytes (64 characters, above HS256's 256 bits). The script adds it to an existing Secret and keeps every other key (it is not a store key: a new value only logs everyone out). Run the script before `helm upgrade`, as for K3.
+- **Worker:** `KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `TELEMETRY_GROUP_ID`, `REDIS_URL`, `WORKER_HEALTH_FILE=/tmp/...` (on an `emptyDir`), the commit settings; `REDIS_PASSWORD` from the Secret.
+- **Simulator:** `SIM_IN_CLUSTER=true`, `SIM_API_BASE_URL=http://backend.<namespace>.svc.cluster.local.:3000` (absolute name, trailing dot), `SIM_API_EMAIL`, `KAFKA_BOOTSTRAP_SERVERS`; `SIM_API_PASSWORD` from `seed-simulator-password`.
+- **`enableServiceLinks: false` on every app**, not only Kafka: the `backend` Service would inject `BACKEND_PORT=tcp://10.96.x.x:3000` into pods started after it, and the backend reads `BACKEND_PORT` as its own port and refuses to start.
+- **The Jobs keep their inline addresses.** They are hooks: on an upgrade, `pre-upgrade` runs **before** the release's objects are applied, so on the first upgrade that adds the ConfigMaps they do not exist yet (the Job would wait in `CreateContainerConfigError` until its deadline), and later a Job would read the previous revision's values. The apps' ConfigMaps and the Jobs both render from `connections:` in `values.yaml`, the one source of truth.
+
+### The simulator's in-cluster rule (code change, ADR-0021)
+
+Outside a cluster the simulator refuses plain `http` to anything but the loopback: the service-account password is in the login body. With `SIM_IN_CLUSTER=true` (off by default, only the chart sets it), plain `http` is also accepted for exactly `<service>.<namespace>.svc.cluster.local.`, with **one trailing dot**, and only when `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container, `enableServiceLinks: false` included; checked). The dot makes the name absolute: without it the name has 4 dots, under the pods' default `ndots:5`, so the resolver first tries it with each search-list suffix appended, and a wildcard record in a search domain inherited from the host would receive the login. Relative names (`backend`, or the full name without its dot), IP addresses (a ClusterIP included), other cluster domains, look-alike suffixes, percent-encoded or non-ASCII names and ports outside 1-65535 are still refused; any value of the flag other than `true`/`false` is a configuration error. As defence in depth the simulator pod sets `dnsConfig` `ndots:1`. Tests: `robotics/python-simulator/tests/test_kafka_mode.py`. In the cluster the login crosses the pod network in clear text; the NetworkPolicies of step K6 are the control there. **A `security-reviewer` item.** A cluster domain other than `cluster.local` is refused by the code: the simulator would exit 2 with a clear message.
+
+### Probes, and the order with the K3 Jobs
+
+| App | startup | readiness | liveness |
+|---|---|---|---|
+| backend | `GET /health/live`, up to 60 s | `GET /health/ready` (PostgreSQL and Redis answer), every 10 s | `GET /health/live` (no dependency: a database outage never restarts it), every 20 s |
+| telemetry worker | heartbeat file younger than 30 s, up to 2 min | same, every 15 s | heartbeat file younger than **240 s**, every 30 s, 3 failures in a row (10 s timeout each: one interpreter start took over 5 s under CPU contention) |
+| simulator | none | none | none: no HTTP, no heartbeat; a failed login, registration or delivery ends the process (exit 1) and the kubelet restarts it with back-off |
+
+- **The init container applies the simulator's own rule first:** it builds `KafkaModeConfig` from the environment, so the password is never sent to a URL the simulator itself would refuse (it exits 2 instead).
+- **The worker's probe checks the heartbeat file's age**, with the image's own Python (`os.stat(...).st_mtime`); a missing file fails. The worker beats every 5 s between batches, and stops while it waits out a Redis outage: up to the 150 s batch deadline plus one record's 56 s retry budget. A liveness limit under about 206 s would kill it in the middle of a recovery, hence 240 s. Each check starts a Python interpreter, so they run every 15 to 30 s.
+- **Upgrade:** the Jobs are `pre-upgrade`, so the migrations are applied before the new backend rolls out.
+- **First install:** the Deployments start at the same time as the `post-install` Jobs. The backend can be Ready (it only checks `SELECT 1` and Redis) before the migrations. The simulator's **init container** (`wait-for-backend-and-seed`, the simulator image's Python, no extra image) waits for `/health/ready`, then for its own service account to log in, which proves the seed ran (and the topics Job, which runs first). One login try every 20 s at most, a 429 waits for its `Retry-After`; the token is never read and nothing secret is printed. The worker needs no wait: it subscribes and retries until the topic exists.
+- **Shutdown** (`terminationGracePeriodSeconds`): backend 30 s (Nest's shutdown hooks close the pools), worker 30 s (finishes the record, commits, closes; normally under 2 s), simulator 10 s. The simulator has **no SIGTERM handler**: it stops at once and loses what is still in the producer's buffer (a few hundred ms of telemetry); the next pod starts a new `boot_epoch`.
+
+### Resources (requests / limits)
+
+| App | CPU | Memory |
+|---|---|---|
+| backend | 100m / 1 | 192Mi / 512Mi |
+| telemetry worker | 50m / 500m | 96Mi / 256Mi |
+| simulator | 50m / 500m | 96Mi / 256Mi (init container 32Mi / 96Mi) |
+
+### Commands
+
+```bash
+# the three app images (the simulator's changed in K4: rebuild it first)
+docker build -f robotics/python-simulator/Dockerfile -t robofleet/simulator:dev .
+for i in backend telemetry-worker simulator; do kind load docker-image robofleet/$i:dev --name robofleet; done
+node scripts/k8s-secrets.mjs                       # adds backend-jwt-secret, keeps the others
+helm upgrade --install robofleet infrastructure/helm/robofleet \
+  -f infrastructure/helm/robofleet/values-kind.yaml -n robofleet --create-namespace --timeout 12m
+# Helm 4 waits for the hooks only: wait for the Deployments yourself
+for d in backend telemetry-worker simulator; do kubectl rollout status deployment/$d -n robofleet; done
+
+kubectl port-forward -n robofleet svc/backend 3000:3000      # then, in another terminal:
+curl http://127.0.0.1:3000/health/ready
+```
+
+A rebuilt image with the same `dev` tag is not a change for Kubernetes: after `kind load`, run `kubectl rollout restart deployment/<name> -n robofleet`.
+
+**Log in and list the robots** without the password reaching the screen, a shell variable or any command line (it travels on pipes only; the login throttle allows 5 tries per minute: log in once, keep the token):
+
+```bash
+TOKEN=$(kubectl get secret robofleet-stores -n robofleet -o jsonpath='{.data.seed-admin-password}' \
+  | python -c 'import base64,json,sys; print(json.dumps({"email":"admin@robofleet.local","password":base64.b64decode(sys.stdin.read()).decode()}))' \
+  | curl -s -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:3000/api/v1/auth/login \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/robots
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/robots/live
+```
+
+**Upgrade and rollback:** `helm upgrade ... --set apps.backend.logLevel=debug` changes `backend-config`, so only the backend rolls; `helm rollback robofleet <revision>` puts the previous ConfigMap and pod template back (and does not re-run the hooks).
+
+### Verified on 2026-12-16
+
+- `helm lint`: 0 failures. `--set apps.enabled=false` renders no Deployment; each `apps.<name>.enabled=false` drops only that app.
+- `node scripts/k8s-secrets.mjs`: `backend-jwt-secret: generated`, the 13 other keys `kept`; a second run: `Nothing to change.`
+- **Upgrade of the K3 release (revision 10):** `helm upgrade` completed in 49 s (the four hook Jobs ran again first); the three Deployments were Ready about 13 s later, 0 restarts. Pods run as uid 10001 (`kubectl exec ... id`).
+- **Data path:** the simulator logged in, registered 5 robots (`created: true`) and started publishing; the worker was assigned the 3 partitions. Through `kubectl port-forward`: `/health/ready` 200 (`postgres` and `redis` up), `/health/live` 200, admin login with the recipe below (password piped from the Secret, never printed), `GET /api/v1/robots` = 5 robots `rbt-sim-amr-0001` to `0005`, `GET /api/v1/robots/live` = 5 robots `ONLINE`. Redis: 5 hashes `live:v1:robot:*` plus the sorted set `live:v1:last_seen` (5 members); `last_sequence` of one robot went 290 → 308 in 5 s.
+- **Init container through the simulator's own check (revision 13):** the init script builds `KafkaModeConfig` first. With `SIM_API_BASE_URL=http://backend.robofleet.svc.example.org:3000` it printed `configuration refused: ... must use https ...` and exited 2 before any request (checked with `docker run` of the same script and image). On the cluster: "backend Ready and seed done", only the simulator pod was replaced (`Recreate`), 5 × "robot already registered" (idempotent), 0 restarts.
+- **Self-healing:** `kubectl delete` of the backend and worker pods: both replacements Ready in 9 s. Streaming the worker's log during a delete: `worker stopped` (302 records applied), `partitions revoked` (its offsets committed), `kafka consumer closed`; the delete returned in 1 s.
+- **Upgrade then rollback:** `--set apps.backend.logLevel=debug` (revision 11): only the backend pod was replaced (worker and simulator kept their pods), `LOG_LEVEL=debug` in the pod. `helm rollback robofleet 10` (revision 12, "Rollback to 10"): the backend came back on its earlier ReplicaSet (same pod-template hash) with `LOG_LEVEL=info` in 6 s; `/health/ready` 200 and 5 live robots afterwards.
+- **First install (the `post-install` path)** of a throwaway release in its own namespace: `helm install` returned in 103 s, the three apps were Ready at 106 s with **0 restarts**. The simulator's init container logged 11 × "waiting for the backend to be Ready", then a login answered 500 (no tables yet), then 401 (not seeded yet), then "backend Ready and seed done". The worker logged 63 `kafka client error` warnings, the first at its start while the broker and topic did not exist yet (when the last one came was not checked), and Redis then held the 5 robots' hashes. The namespace was then deleted.
+- **No secret in the release:** none of the Secret's 14 values appears in `helm get manifest`, `helm get hooks`, `helm get values --all`, or the Deployments', pods' and ConfigMaps' YAML.
+- **Memory and CPU** (compose stopped): node container (`docker stats robofleet-control-plane`) **2.54 GiB before K4, 2.85 GiB with the three apps** (2.84 to 3.04 GiB over 15 s); 3.89 GiB while the throwaway second release ran. Per container (`crictl stats`): backend 101 MB, simulator 42 MB, worker 37 MB; Kafka 511 MB, MongoDB 227 MB, PostgreSQL 35 MB, Redis 11 MB. Node CPU 27 to 70 % of one core at steady state (Kafka's JVM probes are the spikes), about 400 % during the second install.
+- **Kafka heartbeat (K2 risk):** the broker still logs `Unable to send a heartbeat` (8 times in 15 minutes). The simulator logged one transient `Failed to acquire idempotence PID ... Coordinator load in progress: retrying` at its start, then no producer error or timeout and 0 restarts. Not proven over hours.
+
+What it teaches: Deployment, ReplicaSet and rolling update (`maxSurge`/`maxUnavailable`, `Recreate`), Service and readiness, startup/readiness/liveness probes (HTTP and exec) and why liveness must not check dependencies, init containers for ordering, ConfigMaps with `envFrom` and the checksum annotation, requests and limits, `helm upgrade` and `helm rollback`.
+
 ## How the files fit
 
 | File | Role |
 |---|---|
 | `infrastructure/kind/cluster.yaml` | The cluster: one node, its image pinned by digest, node port 30080 published on **127.0.0.1**:8080 only (for the Gateway, step K5) |
 | `robofleet/Chart.yaml` | The chart's name and versions (`version` = the chart, `appVersion` = the platform) |
-| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3) |
+| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3; `apps:` since K4) |
 | `robofleet/values-kind.yaml` | Only what differs on the laptop |
 | `robofleet/templates/_helpers.tpl` | The labels every object carries, the selector labels of each component, the shared container security settings |
 | `robofleet/templates/<store>/` | Step K2: one folder per store (`statefulset.yaml`, `services.yaml`) |
 | `robofleet/templates/jobs/` | Step K3: the four setup Jobs (Helm hooks); their shared settings are in `_helpers.tpl` |
-| `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, and (K3) the seed and fleet agent role passwords (not part of the chart) |
+| `robofleet/templates/backend/`, `telemetry-worker/`, `simulator/` | Step K4: one folder per app (`deployment.yaml`, `configmap.yaml`, and the backend's `service.yaml`); their shared pod settings are `robofleet.appPodSpec` in `_helpers.tpl` |
+| `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, (K3) the seed and fleet agent role passwords, and (K4) the backend's JWT signing key (not part of the chart) |
 | `robofleet/templates/platform-info.yaml` | K0's only object: a ConfigMap saying what was installed |
 | `robofleet/templates/NOTES.txt` | What Helm prints after an install |
 
@@ -235,7 +329,7 @@ Nothing is frozen. The loop for a new feature or a fix:
 
 1. Change the code, test it as today (`pnpm verify`, PR, CI green, merge).
 2. Build the new image with a new tag (step K1 adds the Dockerfiles; CI builds them).
-3. Put the new tag in the values (or `--set backend.imageTag=...`) and run `helm upgrade`. Kubernetes replaces the pods one by one; the readiness probe keeps traffic on the old pod until the new one is ready.
+3. Put the new tag in the values (or `--set images.backend.tag=...`) and run `helm upgrade`. Kubernetes replaces the pods one by one; the readiness probe keeps traffic on the old pod until the new one is ready.
 4. Something is wrong: `helm rollback robofleet <previous revision>`.
 
 A new component (for example the Phase 2 offline monitor) is a new folder under `templates/` and a new section in `values.yaml`, released the same way.
