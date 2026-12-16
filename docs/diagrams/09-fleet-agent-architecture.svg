@@ -1350,8 +1350,8 @@ opened. The complete license is preserved in
         <text x="435.89999999999986" y="862" class="t-muted" font-size="10.5" text-anchor="middle">robot.telemetry.v1</text>
         </g>
 
-        <g id="node-mongo" data-node-id="mongo" data-node-label="MongoDB (MCP)" tabindex="0" role="button" aria-label="Focus MongoDB (MCP), 4 read-only mongo_ tools, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="4 read-only mongo_ tools" data-node-context="Architecture component">
-          <title>MongoDB (MCP) · 4 read-only mongo_ tools · Architecture component</title>
+        <g id="node-mongo" data-node-id="mongo" data-node-label="MongoDB (MCP)" tabindex="0" role="button" aria-label="Focus MongoDB (MCP), 3 read-only mongo_ tools, Architecture component" aria-pressed="false" data-node-kind="database" data-node-sublabel="3 read-only mongo_ tools" data-node-context="Architecture component">
+          <title>MongoDB (MCP) · 3 read-only mongo_ tools · Architecture component</title>
           <rect x="939.2" y="1024" width="160" height="60" rx="8" class="c-mask"/>
           <rect x="939.2" y="1024" width="160" height="60" rx="8" class="c-database" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(945.2 1030) scale(0.6875)">
@@ -1359,7 +1359,7 @@ opened. The complete license is preserved in
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
           <text data-node-label="" x="1019.2" y="1052" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">MongoDB (MCP)</text>
-        <text x="1019.2" y="1068" class="t-muted" font-size="10.5" text-anchor="middle">4 read-only mongo_ tools</text>
+        <text x="1019.2" y="1068" class="t-muted" font-size="10.5" text-anchor="middle">3 read-only mongo_ tools</text>
         </g>
 
         <!-- Connection labels -->
