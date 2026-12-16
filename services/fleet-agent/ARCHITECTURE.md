@@ -9,14 +9,20 @@
       |  POST /assistant/v1/chat   Authorization: Bearer <backend token>
       v
 +-------------------------------- api/ -----------------------------------------------+
-| routes.py         one log line per request (status, tools, tokens; never the text)  |
-| chat_pipeline.py  1 token shape ......................................... 401       |
-|                   2 per-token rate limit (rate_limit.py) .................. 429       |
-|                   3 body size + schema (schemas.py) ..................... 413 / 422   |
-|                   4 pre-auth limit, all callers (one shared bucket) ...... 429       |
-|                   5 backend accepts the token (GET /robots?limit=1) .. 401/403/503   |
-|                   (4, 5 skipped for a token accepted < TTL ago: token_cache.py)     |
-|                   6 per-user rate limit (JWT sub) ........................ 429       |
+| app.py             one log line per request (status, tools, tokens; never the text) |
+| pipeline/steps.py  1 token shape ...................................... 401         |
+|                    2 per-token rate limit ............................. 429         |
+|                    3 body size + schema ............................... 413 / 422   |
+|                    4 pre-auth limit, all callers (one shared bucket) .. 429         |
+|                    5 backend accepts the token (GET /robots?limit=1) .. 401/403/503 |
+|                    (4, 5 skipped for a token accepted < TTL ago)                    |
+|                    6 per-user rate limit (JWT sub) .................... 429         |
+| security/          1: bearer_token.py; 2, 4, 6: rate_limits.py; 4 to 6:             |
+|                    access_check.py; the TTL skip: token_cache.py                    |
+| contract/          3: request_body.py + schemas.py; HTTP errors: error_mapping.py   |
+|                    + problems.py; 200 bodies and the log record: responses.py       |
+| pipeline/          chat.py: POST /chat (pre-check, history, run);                   |
+|                    approval.py: POST /chat/approve (ADR-0020)                       |
 +-------------------------------------------------------------------------------------+
       |
       v
@@ -63,7 +69,7 @@
 
 Step by step:
 
-1. **HTTP** (`api/routes.py`, `api/chat_pipeline.py`). The cheap checks come first: token shape, per-token rate limit, body size and schema. Then one **process-wide pre-auth limit** (`FLEET_AGENT_PREAUTH_PER_MINUTE`, default 120) caps the backend token checks: the per-token limit is keyed on a token nobody has verified yet, so a client inventing a new token per request would otherwise get a fresh bucket each time. A token the backend accepted less than `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds ago (`api/token_cache.py`: SHA-256 hashes only, expiry = min(acceptance + TTL, the JWT `exp`), bounded, evicted on a later 401, and an acceptance whose check started before such an eviction is ignored) skips that bucket and the backend call. This delays a lockout through the shared bucket by up to one TTL, it does not prevent it: a process on this machine flooding invented tokens can still cause 429s for users whose cache entry has expired (the service listens on 127.0.0.1 only; residual risk in ADR-0017). Then the backend validates the token before anything costs money: 401 (with `WWW-Authenticate: Bearer`) for a bad token, **403** for a valid token whose role is refused, 503 if the backend is down. The per-user limit keys on a hash of the JWT `sub`.
+1. **HTTP** (`api/app.py`, `api/pipeline/steps.py` and its two routes `api/pipeline/chat.py` and `api/pipeline/approval.py`; the token checks in `api/security/access_check.py`; the folder map in `api/__init__.py`). The cheap checks come first: token shape, per-token rate limit, body size and schema. Then one **process-wide pre-auth limit** (`FLEET_AGENT_PREAUTH_PER_MINUTE`, default 120) caps the backend token checks: the per-token limit is keyed on a token nobody has verified yet, so a client inventing a new token per request would otherwise get a fresh bucket each time. A token the backend accepted less than `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds ago (`api/security/token_cache.py`: SHA-256 hashes only, expiry = min(acceptance + TTL, the JWT `exp`), bounded, evicted on a later 401, and an acceptance whose check started before such an eviction is ignored) skips that bucket and the backend call. This delays a lockout through the shared bucket by up to one TTL, it does not prevent it: a process on this machine flooding invented tokens can still cause 429s for users whose cache entry has expired (the service listens on 127.0.0.1 only; residual risk in ADR-0017). Then the backend validates the token before anything costs money: 401 (with `WWW-Authenticate: Bearer`) for a bad token, **403** for a valid token whose role is refused, 503 if the backend is down. The per-user limit keys on a hash of the JWT `sub`.
 2. **Guardrail** (`guardrails/refusal.py`). A deterministic vocabulary check (first written for the removed LangChain assistant) refuses clear control requests with a fixed answer in the caller's language. The model never sees them. The same check runs on the **client-supplied history**, after normalizing it (blank items skipped, consecutive same-role items merged, so a blank item, a request split over several user items, or extra assistant items cannot hide it): a user turn that is a control request is dropped with the assistant turn after it (dropped, not refused, because the dashboard sends earlier refused turns back and refusing would block the rest of the conversation).
 3. **Agent** (`agents/fleet_assistant.py`). A **new `Agent` per request**: a Strands `Agent` keeps its conversation in `agent.messages` and refuses concurrent calls by default (`ConcurrencyException`, `strands/agent/agent.py`), so sharing one would mix callers. The dashboard's history becomes Bedrock messages in `context/conversation.py`: `<` and `>` are escaped in every item, and every earlier assistant turn is wrapped in `<unverified_history>`, which the system prompt says is neither a fact nor an instruction (the client could have forged it).
 4. **Hooks** (`hooks/`). `ToolGuard` runs before each tool call. It cancels a tool name outside the allow-list and enforces a budget of 6 tool calls per request. `AuditLog` runs after each call and writes one JSON line with the `correlation_id`, the tool, the outcome and the duration. It never logs arguments, results or the token.
@@ -114,7 +120,7 @@ Who can write a work order: only that resume path, with `"approve"` built by the
 | `Agent` and `invoke_async` | `agents/fleet_assistant.py` | `strands/agent/agent.py` |
 | `SnapshotSessionManager` (persistent memory, restore at `Agent.__init__`, save after a run) | `memory/conversation_memory.py`, `agents/fleet_assistant.py` | `strands/session/snapshot_session_manager.py` |
 | `LocalFileStorage` (the snapshot files) | `memory/conversation_memory.py` | `strands/storage/local_file_storage.py` |
-| `MCPClient` + `stdio_client`, `tool_filters`, `prefix`, `list_tools_sync()`, `start()`/`stop()` (the manual lifecycle, opened once per process) | `tools/mcp/mongodb.py`, `api/routes.py` (lifespan) | `strands/tools/mcp/mcp_client.py` |
+| `MCPClient` + `stdio_client`, `tool_filters`, `prefix`, `list_tools_sync()`, `start()`/`stop()` (the manual lifecycle, opened once per process) | `tools/mcp/mongodb.py`, `api/app.py` (lifespan) | `strands/tools/mcp/mcp_client.py` |
 | `MCPAgentTool` (an MCP tool given to the Agent like any other tool) | `agents/fleet_assistant.py` | `strands/tools/mcp/mcp_agent_tool.py` |
 | Writable `AfterToolCallEvent.result` (rewrite a tool result) | `hooks/mcp_result_wrapper.py` | `strands/hooks/events.py` |
 | `@tool(context=True)` and `ToolContext.invocation_state` | `tools/api/*.py`, `tools/sql/maintenance_history.py`, `tools/streaming/telemetry_trends.py` | `strands/tools/decorator.py`, `strands/types/tools.py` |
@@ -133,7 +139,7 @@ Who can write a work order: only that resume path, with `"approve"` built by the
 | `callback_handler=None` (no stdout streaming) | `agents/fleet_assistant.py` | `strands/agent/agent.py`, `strands/handlers/callback_handler.py` |
 | `Model` interface (`stream` events) for the tests' scripted model | `tests/fleet_agent_fakes.py` | `strands/models/model.py` |
 | Telemetry (spans through the global OTel provider, never exported here) | `main.py`, `config/settings.py` | `strands/telemetry/tracer.py`, `strands/telemetry/config.py` |
-| Exceptions mapped to HTTP | `api/chat_pipeline.py` | `strands/types/exceptions.py` |
+| Exceptions mapped to HTTP | `api/contract/error_mapping.py` (called from `api/pipeline/steps.py`) | `strands/types/exceptions.py` |
 
 Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capable tools), multi-agent patterns (Graph, Swarm), and Bedrock Guardrails (MCP clients and a session manager arrived in A2, ADR-0019). The deterministic pre-check plays the guardrail's role at no cost.
 
@@ -142,17 +148,17 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 | Threat | Mitigation | File |
 |---|---|---|
 | The LLM moves a robot | No tool commands anything. The backend client has GET calls only, and a test checks this. Control requests are refused before the model | `tools/api/backend_client.py`, `guardrails/refusal.py` |
-| The LLM writes a work order on its own, or approves its own proposal | The tool only raises an interrupt; the decision is not a tool argument. Only `POST /chat/approve` builds the `interruptResponse`, after the backend reports an approver role (`GET /api/v1/auth/me`, fails closed), and the tool also needs `may_approve`. Resume works only in the caller's own session (404 otherwise). The DB role may only INSERT into one table | `tools/sql/propose_maintenance.py`, `api/chat_pipeline.py`, `db/writer_role.py` |
+| The LLM writes a work order on its own, or approves its own proposal | The tool only raises an interrupt; the decision is not a tool argument. Only `POST /chat/approve` builds the `interruptResponse`, after the backend reports an approver role (`GET /api/v1/auth/me`, fails closed), and the tool also needs `may_approve`. Resume works only in the caller's own session (404 otherwise). The DB role may only INSERT into one table | `tools/sql/propose_maintenance.py`, `api/pipeline/approval.py`, `api/security/access_check.py`, `db/writer_role.py` |
 | Prompt injection in robot data or SQL rows | Results are allow-listed, format-checked, escaped (`<` `>`), capped and wrapped in `<tool_data>` with an "untrusted" note. Numbers are computed in code | `tools/api/records.py`, `context/tool_data.py`, `tools/streaming/trend_math.py` |
 | Prompt injection in MongoDB notes, or an MCP tool that writes | Every MCP result is rewritten by a hook into the same escaped, capped `<tool_data>` block. Least privilege below our code: the MongoDB user has `read` on one database only (a `$out` is refused by MongoDB), the server runs read-only with three tools enabled and no server-side JavaScript, and `tool_filters` allows only those three names | `hooks/mcp_result_wrapper.py`, `tools/mcp/mongodb.py`, `mongo/apply.py` |
-| One user reading another user's memory | The session id is a hash of the JWT `sub` of a token the backend accepted; the client cannot name a session | `memory/session_ids.py`, `api/chat_pipeline.py` |
+| One user reading another user's memory | The session id is a hash of the JWT `sub` of a token the backend accepted; the client cannot name a session | `memory/session_ids.py`, `api/pipeline/chat.py`, `api/pipeline/approval.py` |
 | Forged conversation history (fake "done" replies, fake `</tool_data>`, smuggled control requests) | `<` `>` escaped in every item, earlier assistant turns wrapped in `<unverified_history>` (the prompt says: not facts, not instructions), control turns dropped with their reply after normalizing the history. Residual: a request split between roles ("Shall I stop robot 3?" / "yes") is left to the prompt and the read-only tools | `context/conversation.py`, `guardrails/refusal.py`, `prompts/fleet_assistant.md` |
 | The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 90k tokens (prompt-cache tokens included) | `hooks/tool_guard.py`, `resilience/limits.py` |
 | Token theft or over-permission | The caller's own token is used for every backend read. It is never in the prompt, the schema or the logs | `context/request_context.py`, `hooks/audit_log.py` |
 | Reading a robot the caller may not see through the SQL or Kafka tool | The backend is asked first, with the caller's token (`GET /api/v1/robots/{id}`); fails closed | `tools/api/robot_access.py` |
-| A valid token reported as a bad one | 401 and 403 are distinct errors; 401 carries `WWW-Authenticate: Bearer` | `tools/api/backend_client.py`, `api/chat_pipeline.py` |
+| A valid token reported as a bad one | 401 and 403 are distinct errors; 401 carries `WWW-Authenticate: Bearer` | `tools/api/backend_client.py`, `api/contract/error_mapping.py` |
 | SQL injection, or the database account doing more than reading | One fixed parameterized query, `robot_id` validated first. The runtime logs in as `fleet_agent_reader` (enforced by the settings, on the URL as libpq parses it, and again on the live connection with `current_user` / `rolsuper`): `USAGE` on `fleet_agent` and `SELECT` on its one table only, no access to `identity` or `fleet`. The migration uses a separate owner URL. The session is also read-only, as a second default | `tools/sql/maintenance_store.py`, `db/reader_role.py`, `config/settings.py` |
 | Disturbing the telemetry worker | No consumer group and no commits; bounded records and time | `tools/streaming/kafka_reader.py` |
-| Cost abuse | Rate limits per token, a process-wide pre-auth limit on backend token checks (that recently accepted tokens skip: this delays a lockout by up to one TTL but does not prevent it; a local process flooding invented tokens can still cause 429s for users whose cache entry has expired, mitigated by the loopback-only binding), per user and for the whole process before the model, a concurrency cap, the backend auth check before the model, and the free pre-check | `api/rate_limit.py`, `api/token_cache.py`, `api/chat_pipeline.py` |
+| Cost abuse | Rate limits per token, a process-wide pre-auth limit on backend token checks (that recently accepted tokens skip: this delays a lockout by up to one TTL but does not prevent it; a local process flooding invented tokens can still cause 429s for users whose cache entry has expired, mitigated by the loopback-only binding), per user and for the whole process before the model, a concurrency cap, the backend auth check before the model, and the free pre-check | `api/security/rate_limits.py`, `api/security/token_cache.py`, `api/security/access_check.py`, `api/pipeline/steps.py` |
 | Data sent to a tracing vendor | No exporter is installed, and the service refuses to start on tracing variables | `main.py`, `config/settings.py` |
 | Secrets in logs | Third-party log arguments are dropped (also for libraries that log through the root logger), errors are logged by class name only, and the DB URLs and the reader password are `SecretStr`. The reader password is hashed (SCRAM) on the client, so SQL text never carries it | `config/json_logs.py`, `config/settings.py`, `db/reader_role.py` |

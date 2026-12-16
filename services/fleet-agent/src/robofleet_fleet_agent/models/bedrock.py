@@ -18,7 +18,7 @@ thread-safe); each request builds its own `Agent` around it (`agents/fleet_assis
   providers, prompt caching). On Nova Lite and Nova Micro, "auto" resolves to cache points
   (`BedrockModel._cache_strategy`, `_NOVA_CACHE_POINT_MODELS`): one after the system prompt and
   up to three after the text of recent user messages; none on the tool definitions and no TTL,
-  which Nova rejects. The cache token counts are logged per request (`api/routes.py`).
+  which Nova rejects. The cache token counts are logged per request (`api/app.py`).
   Bedrock keeps cache entries per AWS account and matches only an exact prefix, so the shared
   system prompt must stay free of per-user data (tokens travel in `invocation_state`).
 

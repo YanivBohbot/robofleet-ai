@@ -6,7 +6,7 @@ import json
 import pytest
 from fleet_agent_fakes import fake_jwt
 
-from robofleet_fleet_agent.api.rate_limit import (
+from robofleet_fleet_agent.api.security.rate_limits import (
     RateLimiter,
     caller_key,
     jwt_subject,

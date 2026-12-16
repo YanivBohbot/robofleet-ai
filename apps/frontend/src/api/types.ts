@@ -84,8 +84,8 @@ export type ProposalPriority = (typeof PROPOSAL_PRIORITIES)[number];
 
 /**
  * A maintenance work order the fleet agent proposes and a human must decide on (ADR-0020,
- * `NeedsApproval` in services/fleet-agent .../api/schemas.py). `summary` is model text: untrusted,
- * always rendered as plain text. `interrupt_id` is opaque and only sent back.
+ * `NeedsApproval` in services/fleet-agent .../api/contract/schemas.py). `summary` is model text:
+ * untrusted, always rendered as plain text. `interrupt_id` is opaque and only sent back.
  */
 export interface NeedsApproval {
   interrupt_id: string;

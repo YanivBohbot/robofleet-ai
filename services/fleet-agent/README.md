@@ -198,8 +198,14 @@ Unit tests drive the real Strands `Agent` with a scripted `Model` subclass (`tes
 src/robofleet_fleet_agent/
   main.py                  entry point: logging, tracing refusal, settings, uvicorn on 127.0.0.1
   config/                  settings.py (FLEET_AGENT_*), json_logs.py (JSON lines + correlation_id)
-  api/                     routes, schemas, auth, problems, rate_limit, token_cache,
-                           chat_pipeline (request order)
+  api/                     __init__.py (the folder map and the request flow), app.py (the
+                           FastAPI app, lifespan wiring, one log line per request)
+    pipeline/              steps.py (request order, shared steps), chat.py (POST /chat),
+                           approval.py (POST /chat/approve)
+    security/              bearer_token (token shape), access_check (backend token + user
+                           checks, approver role), token_cache, rate_limits
+    contract/              schemas, request_body (413/422), responses (200 bodies, log
+                           record), problems (RFC 9457), error_mapping (exceptions -> HTTP)
   guardrails/              refusal.py (pre-model control-request check), fixed_answers.py
   agents/                  fleet_assistant.py (builds and runs the Strands Agent), answer.py
   models/                  bedrock.py (BedrockModel, credentials check)

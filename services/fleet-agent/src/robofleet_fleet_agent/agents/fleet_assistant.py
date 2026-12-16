@@ -1,8 +1,9 @@
 """The fleet assistant: assemble a Strands `Agent` for one question, run it, read its answer.
 
-Role in the architecture: the heart of the service, called by `api/chat_pipeline.py` once the
-request passed authentication, rate limits and the deterministic pre-check. Everything the agent
-is made of is assembled here, so this file is the map of the Strands concepts used:
+Role in the architecture: the heart of the service, called by `api/pipeline/chat.py` (and
+`api/pipeline/approval.py`) once the request passed authentication, rate limits and the
+deterministic pre-check. Everything the agent is made of is assembled here, so this file is the
+map of the Strands concepts used:
 
     Agent(
         model                   -> models/bedrock.py (shared BedrockModel, Nova Lite)

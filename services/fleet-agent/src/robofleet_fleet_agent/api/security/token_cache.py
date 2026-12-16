@@ -1,6 +1,7 @@
 """A short memory of the tokens the backend just accepted, so known users skip the pre-auth limit.
 
-Role in the architecture: used by `api/chat_pipeline.py` around the backend token check. The
+Role in the architecture: used by `security/access_check.py` around the backend token check
+(step 3b), and by `pipeline/steps.py`, which forgets a token a tool saw refused during a run. The
 pre-auth limiter is ONE bucket for all callers. With this cache, a token the backend accepted in
 the last `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds (default 60) skips both the pre-auth bucket and
 the backend call; only tokens nobody has verified recently draw from that bucket.
@@ -11,7 +12,7 @@ invented tokens still drains the shared bucket, and a real user whose entry has 
 process on this machine can flood it (residual risk in ADR-0017).
 
 What it stores, and what it does not:
-- only the SHA-256 hex digest of a token (`rate_limit.caller_key`), never the token;
+- only the SHA-256 hex digest of a token (`rate_limits.caller_key`), never the token;
 - each entry expires at min(acceptance + TTL, the JWT's own `exp`). A hit does not extend it, so
   a token is asked about again at least once per TTL however often it is used, and never trusted
   past its own expiry. The `exp` is wall-clock time; it is turned into a delay ("expires in N s")
@@ -33,6 +34,15 @@ Residual risks, accepted and documented in ADR-0017:
   up to TTL seconds. A 403 is not removed from here: every tool call still gets the backend's 403,
   so no data leaks; the cost is model calls, still capped by the per-user and global limits.
 TTL 0 turns the cache off.
+
+Contents:
+- `MAX_ENTRIES`: the default bound on stored digests (and on discard markers).
+- `VerifiedTokenCache`: the cache:
+  - `contains`: is this digest's acceptance still trusted;
+  - `start_check`: a ticket taken just before asking the backend;
+  - `add`: record an acceptance (unless discarded meanwhile, or already expired);
+  - `discard`: forget a refused token and refuse acceptances already in flight;
+  - `keys`, `__len__`: for tests; `_take_ticket`: the order counter.
 """
 
 import time
@@ -43,6 +53,8 @@ MAX_ENTRIES = 4_096
 
 
 class VerifiedTokenCache:
+    """SHA-256 digests of tokens the backend accepted recently, each with its expiry."""
+
     def __init__(
         self,
         ttl_s: float,
@@ -121,5 +133,6 @@ class VerifiedTokenCache:
             self._discarded_at.popitem(last=False)
 
     def _take_ticket(self) -> int:
+        """The next value of the order counter shared by `start_check` and `discard`."""
         self._next_ticket += 1
         return self._next_ticket
