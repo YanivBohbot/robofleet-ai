@@ -29,6 +29,7 @@ jobs:
       ts: ${{ steps.filter.outputs.ts }}
       python: ${{ steps.filter.outputs.python }}
       infra: ${{ steps.filter.outputs.infra }}
+      images: ${{ steps.filter.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +65,20 @@ jobs:
               - 'infrastructure/**'
               - '.env.example'
               - 'package.json'
+              - '.github/workflows/ci.yml'
+            images:
+              - '**/Dockerfile'
+              - '.dockerignore'
+              - 'apps/**'
+              - 'services/**'
+              - 'robotics/**'
+              - 'packages/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
+              - 'pyproject.toml'
+              - 'uv.lock'
               - '.github/workflows/ci.yml'
 
   pr-title:
@@ -180,6 +195,64 @@ jobs:
         if: always()
         run: $COMPOSE down -v
 
+  images:
+    # ADR-0021 step K1 brings back ADR-0015's image build and critical-vulnerability scan.
+    # Build only: no registry push (GHCR stays cut; kind loads local images).
+    name: Image ${{ matrix.image.name }} (build + scan)
+    needs: changes
+    if: needs.changes.outputs.images == 'true' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { name: backend, file: apps/backend/Dockerfile, target: runtime }
+          - { name: backend-migrate, file: apps/backend/Dockerfile, target: migrate }
+          - { name: telemetry-worker, file: services/telemetry-worker/Dockerfile, target: runtime }
+          - { name: simulator, file: robotics/python-simulator/Dockerfile, target: runtime }
+          - { name: fleet-agent, file: services/fleet-agent/Dockerfile, target: runtime }
+          - { name: frontend, file: apps/frontend/Dockerfile, target: runtime }
+    env:
+      IMAGE: robofleet/${{ matrix.image.name }}:ci
+      # Trivy's official scanner image, pinned by tag and digest: no new third-party action.
+      TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: >-
+          docker build
+          --file "${{ matrix.image.file }}"
+          --target "${{ matrix.image.target }}"
+          --build-arg "VCS_REF=${GITHUB_SHA}"
+          --tag "$IMAGE"
+          .
+      - name: Size and user
+        run: |
+          docker image ls "$IMAGE" --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          user="$(docker image inspect "$IMAGE" --format '{{.Config.User}}')"
+          echo "USER=$user"
+          case "${user%%:*}" in
+            '' | 0 | root) echo "::error::$IMAGE runs as root"; exit 1 ;;
+            *[!0-9]*) echo "::error::$IMAGE USER must be numeric (Kubernetes runAsNonRoot)"; exit 1 ;;
+          esac
+      # Strict on purpose: no --ignore-unfixed, so a critical finding without a fix also fails.
+      # OS packages and the node/python packages inside the image are both scanned.
+      - name: Scan (fail on CRITICAL, ADR-0015)
+        run: |
+          docker save "$IMAGE" --output "$RUNNER_TEMP/image.tar"
+          docker run --rm \
+            --volume "$RUNNER_TEMP:/scan" \
+            "$TRIVY_IMAGE" image \
+            --input /scan/image.tar \
+            --scanners vuln \
+            --severity CRITICAL \
+            --exit-code 1 \
+            --no-progress \
+            --table-mode detailed
+
   security:
     name: Dependency audit
     needs: changes
@@ -218,7 +291,7 @@ jobs:
     # The only required check. It fails if any job failed or was cancelled;
     # jobs skipped by the path filter count as passed.
     if: always()
-    needs: [changes, pr-title, ts, python, infra, security, dependency-review]
+    needs: [changes, pr-title, ts, python, infra, images, security, dependency-review]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed or were skipped
