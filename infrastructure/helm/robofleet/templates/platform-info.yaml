@@ -1,0 +1,12 @@
+# Step K0: the chart's first object. A ConfigMap holds non-secret settings as key/value pairs;
+# this one only says what was installed, so install, upgrade and rollback can be seen working.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-platform-info
+  labels:
+    {{- include "robofleet.labels" . | nindent 4 }}
+data:
+  environment: {{ .Values.environment | quote }}
+  message: {{ .Values.platformInfo.message | quote }}
+  chartVersion: {{ .Chart.Version | quote }}

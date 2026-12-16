@@ -1,0 +1,5 @@
+RoboFleet chart {{ .Chart.Version }} installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}" ({{ .Values.environment }}).
+
+See what it created:
+  kubectl get configmap {{ .Release.Name }}-platform-info -n {{ .Release.Namespace }} -o yaml
+  helm history {{ .Release.Name }} -n {{ .Release.Namespace }}
