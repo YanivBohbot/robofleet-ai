@@ -12,6 +12,8 @@
 >
 > **Update 2026-12-14 (owner decision): the fleet agent is THE assistant.** The LangChain/OpenAI assistant (`services/ai-assistant`, ADR-0016) is removed; `pnpm demo` starts the fleet agent instead. Reasons: the owner learns agent development with Strands, and the old service's `orjson` dependency had unfixed advisories that failed CI's `pip-audit` (details in ADR-0017). The LangGraph supervisor plan of Phase 7 is replaced by ADR-0017 and stays unbuilt.
 >
+> **Update 2026-12-16: Kubernetes plan (Proposed).** The owner wants to learn a production-like deployment. [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md) proposes a local kind cluster; the steps, and what each remaining phase would add and how it would plug in later, are in the [Kubernetes plan](kubernetes-plan.md).
+>
 > Phases 2, 4, 5, 6 and 8, and everything cut above, **stay Proposed**: designed (docs, ADRs, contracts) but not implemented. The simulator-restart freeze (P2-09) is fixed on 2026-12-14 ([ADR-0018](../architecture/adr/0018-producer-boot-epoch.md), producer boot epoch): a restarted simulator updates the live state at once. The demo still resets the `live:v1` keys before it starts, for a clean slate.
 >
 > **Change from the original brief (§22), decision A1 (see [system-design §9](../architecture/system-design.md#9-requirements-issues-and-resolutions-phase-0-analysis)):** Kafka arrives in Phase 1, so there is no throwaway HTTP ingestion. The **MVP is reached at the end of Phase 3.**
