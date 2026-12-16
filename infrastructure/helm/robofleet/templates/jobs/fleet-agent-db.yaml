@@ -1,0 +1,78 @@
+{{- if and .Values.jobs.enabled .Values.jobs.fleetAgentDb.enabled }}
+{{- $job := .Values.jobs.fleetAgentDb }}
+{{- $c := .Values.connections }}
+{{- $pg := .Values.stores.postgres }}
+# Step K3, hook weight 20 (after the backend's migrations and seed). `robofleet-fleet-agent-db`:
+# the fleet agent's own schema `fleet_agent`, its migrations and FICTIONAL maintenance rows, the
+# read-only role fleet_agent_reader, and the INSERT-only role fleet_agent_work_order_writer
+# (ADR-0020; without it the agent silently gets no proposal tool). Every step is idempotent, and a
+# re-run sets each role's password from the Secret again. FLEET_AGENT_ALLOW_DEV_SECRETS is NOT
+# set: the generated passwords are not the published examples, which stay refused.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fleet-agent-db
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "setup-job") | nindent 4 }}
+  annotations:
+    {{- include "robofleet.jobHookAnnotations" (dict "weight" 20) | nindent 4 }}
+spec:
+  {{- include "robofleet.jobSpec" . | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "setup-job") | nindent 8 }}
+        robofleet.dev/job: fleet-agent-db
+    spec:
+      # The fleet agent image's user (uid 10001, K1).
+      {{- include "robofleet.jobPodSpec" (dict "root" $ "uid" 10001) | nindent 6 }}
+      initContainers:
+        - name: wait-for-postgres
+          image: "{{ $pg.image.repository }}:{{ $pg.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - until pg_isready -h {{ $c.postgresHost }} -p {{ $c.postgresPort }} -U {{ $pg.user }} -d {{ $pg.database }}; do sleep 3; done
+          resources:
+            {{- toYaml .Values.jobs.waitResources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+      containers:
+        - name: fleet-agent-db
+          image: "{{ .Values.images.fleetAgent.repository }}:{{ .Values.images.fleetAgent.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [robofleet-fleet-agent-db]
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: postgres-password
+            # The schema owner: the PostgreSQL user of the stores (as FLEET_AGENT_DB_ADMIN_URL in
+            # .env.example). Built by Kubernetes from the variable above; see backend-migrate.yaml.
+            - name: FLEET_AGENT_DB_ADMIN_URL
+              value: "postgresql://{{ $pg.user }}:$(POSTGRES_PASSWORD)@{{ $c.postgresHost }}:{{ $c.postgresPort }}/{{ $pg.database }}"
+            - name: FLEET_AGENT_DB_READER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: fleet-agent-db-reader-password
+            - name: FLEET_AGENT_DB_WRITER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: fleet-agent-db-writer-password
+            - name: HOME
+              value: /tmp
+          resources:
+            {{- toYaml $job.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

@@ -1,9 +1,12 @@
 # Values for the local kind cluster (infrastructure/kind/cluster.yaml). Only what differs from
 # values.yaml goes here.
 #
-#   node scripts/k8s-secrets.mjs        # once: the stores' Secret (step K2)
+#   kind load docker-image robofleet/backend-migrate:dev --name robofleet   # step K3's images
+#   kind load docker-image robofleet/fleet-agent:dev --name robofleet
+#   node scripts/k8s-secrets.mjs        # before every upgrade: adds missing keys, keeps the others
 #   helm upgrade --install robofleet infrastructure/helm/robofleet \
-#     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace
+#     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace \
+#     --timeout 12m
 environment: kind
 
 stores:
@@ -16,3 +19,8 @@ stores:
     storage: 1Gi
   kafka:
     storage: 2Gi
+
+images:
+  # The images exist only inside the node (`kind load docker-image`). `Never` fails at once with
+  # ErrImageNeverPull if one was not loaded, instead of a slow, failing pull from Docker Hub.
+  pullPolicy: Never

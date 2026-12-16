@@ -9,6 +9,14 @@ Without it the store pods stay in CreateContainerConfigError.
 Watch the stores become Ready:
   kubectl get pods,svc,pvc -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
 {{- end }}
+{{- if .Values.jobs.enabled }}
+
+The setup Jobs (Kafka topics, migrations + seed, fleet agent PostgreSQL and MongoDB) ran as hooks:
+  kubectl get jobs -n {{ .Release.Namespace }} -l app.kubernetes.io/component=setup-job
+  kubectl logs job/backend-migrate -n {{ .Release.Namespace }}
+A seed user's password (here the admin's), shown only to you:
+  kubectl get secret {{ .Values.stores.secretName }} -n {{ .Release.Namespace }} -o jsonpath='{.data.seed-admin-password}' | base64 -d; echo
+{{- end }}
 
 See what it created:
   kubectl get configmap {{ .Release.Name }}-platform-info -n {{ .Release.Namespace }} -o yaml

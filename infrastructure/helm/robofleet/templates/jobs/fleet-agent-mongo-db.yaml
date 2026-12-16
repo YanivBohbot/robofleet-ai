@@ -1,0 +1,82 @@
+{{- if and .Values.jobs.enabled .Values.jobs.fleetAgentMongoDb.enabled }}
+{{- $job := .Values.jobs.fleetAgentMongoDb }}
+{{- $c := .Values.connections }}
+{{- $mongo := .Values.stores.mongo }}
+# Step K3, hook weight 30 (last). `robofleet-fleet-agent-mongo-db`: the fleet agent's `fleet_agent`
+# MongoDB database (ADR-0019), its collections with their validators and unique keys, the FICTIONAL
+# incident notes and shift reports (inserted only if missing), and the read-only user
+# fleet_agent_mcp_reader (role `read` on that database; its password is reset from the Secret on
+# every run). It logs in as the root user of the store.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fleet-agent-mongo-db
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "setup-job") | nindent 4 }}
+  annotations:
+    {{- include "robofleet.jobHookAnnotations" (dict "weight" 30) | nindent 4 }}
+spec:
+  {{- include "robofleet.jobSpec" . | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "setup-job") | nindent 8 }}
+        robofleet.dev/job: fleet-agent-mongo-db
+    spec:
+      # The fleet agent image's user (uid 10001, K1).
+      {{- include "robofleet.jobPodSpec" (dict "root" $ "uid" 10001) | nindent 6 }}
+      initContainers:
+        # Waits until mongod answers `ping` (no credential needed), with the store's own image.
+        # On a first start the entrypoint runs a temporary mongod on the socket only, so this also
+        # waits until the root user exists.
+        - name: wait-for-mongo
+          image: "{{ $mongo.image.repository }}:{{ $mongo.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - until mongosh --quiet --host {{ $c.mongoHost }} --port {{ $c.mongoPort }} --eval 'db.adminCommand("ping").ok' > /dev/null 2>&1; do echo "waiting for MongoDB"; sleep 5; done
+          env:
+            # mongosh writes its history and logs under $HOME; the root filesystem is read-only.
+            - name: HOME
+              value: /tmp
+          resources:
+            {{- toYaml $job.waitResources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: fleet-agent-mongo-db
+          image: "{{ .Values.images.fleetAgent.repository }}:{{ .Values.images.fleetAgent.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [robofleet-fleet-agent-mongo-db]
+          env:
+            - name: MONGO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: mongo-root-password
+            # The root user lives in the `admin` database (authSource=admin), as in .env.example.
+            # Built by Kubernetes from the variable above; see backend-migrate.yaml.
+            - name: FLEET_AGENT_MONGO_ADMIN_URL
+              value: "mongodb://{{ $mongo.rootUser }}:$(MONGO_ROOT_PASSWORD)@{{ $c.mongoHost }}:{{ $c.mongoPort }}/?authSource=admin"
+            - name: FLEET_AGENT_MONGO_READER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: fleet-agent-mongo-reader-password
+            - name: HOME
+              value: /tmp
+          resources:
+            {{- toYaml $job.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
