@@ -5,11 +5,11 @@ an MCP tool's result comes straight from a third-party server. This hook replace
 `<tool_data>` block: the server's structured result when it has one (else its text), with `<`/`>`
 escaped so a stored `</tool_data>` cannot close the block, and the usual size caps.
 
-Why the structured result: mongodb-mcp-server 3.5.0 returns two copies of a `find` or
-`aggregate` answer, a text one (already wrapped in the server's own `<untrusted-user-data-...>`
-markers) and a `structuredContent` one (EJSON documents, applied limits). Keeping only the
-structured copy halves the tokens and gives the model ONE kind of untrusted-data marker, the one
-the system prompt explains. Metadata the server adds is dropped.
+Why the structured result: mongodb-mcp-server 3.5.0 returns two copies of a `find` answer (and of
+`aggregate`'s, a tool disabled since 2026-12-16), a text one (already wrapped in the server's own
+`<untrusted-user-data-...>` markers) and a `structuredContent` one (EJSON documents, applied
+limits). Keeping only the structured copy halves the tokens and gives the model ONE kind of
+untrusted-data marker, the one the system prompt explains. Metadata the server adds is dropped.
 
 Strands concept: a hook (`HookProvider`) reacts to agent events. `AfterToolCallEvent.result` is
 writable (strands 1.69.0, `strands/hooks/events.py`, `AfterToolCallEvent._can_write`): the value
