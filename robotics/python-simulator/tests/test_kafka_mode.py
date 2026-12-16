@@ -105,6 +105,120 @@ def test_config_rejects_userinfo_without_echoing_it(value: str) -> None:
     assert "127.0.0.1:3000@" not in str(caught.value)
 
 
+# --- in-cluster mode (SIM_IN_CLUSTER, ADR-0021) ----------------------------------------------
+
+SERVICE_URL = "http://backend.robofleet.svc.cluster.local.:3000"  # absolute name: one trailing dot
+IN_POD = {"KUBERNETES_SERVICE_HOST": "10.96.0.1"}  # set by the kubelet in every container
+
+
+def _in_cluster_base_url(value: str, flag: str = "true") -> str:
+    return KafkaModeConfig.from_env(
+        {"SIM_API_PASSWORD": PASSWORD, "SIM_API_BASE_URL": value, "SIM_IN_CLUSTER": flag, **IN_POD}
+    ).api_base_url
+
+
+@pytest.mark.parametrize("flag", ["true", "TRUE", " True "])
+def test_in_cluster_mode_accepts_plain_http_to_an_absolute_service_name(flag: str) -> None:
+    assert _in_cluster_base_url(SERVICE_URL + "/", flag) == SERVICE_URL
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("http://BACKEND.Robofleet.SVC.Cluster.Local.:3000", SERVICE_URL),  # httpx lowercases
+        ("http://b.n.svc.cluster.local.", "http://b.n.svc.cluster.local."),  # 1-character labels
+        (
+            "http://my-backend-2.team-a.svc.cluster.local.:8080",
+            "http://my-backend-2.team-a.svc.cluster.local.:8080",
+        ),
+        ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),  # loopback still allowed
+        ("https://api.example.test", "https://api.example.test"),  # https always allowed
+    ],
+)
+def test_in_cluster_mode_accepted_hosts(value: str, expected: str) -> None:
+    assert _in_cluster_base_url(value) == expected
+
+
+@pytest.mark.parametrize("flag", [None, "", "false", "FALSE"])
+def test_service_name_over_plain_http_is_refused_when_the_mode_is_off(flag: str | None) -> None:
+    env = {"SIM_API_PASSWORD": PASSWORD, "SIM_API_BASE_URL": SERVICE_URL, **IN_POD}
+    if flag is not None:
+        env["SIM_IN_CLUSTER"] = flag
+    with pytest.raises(ConfigError, match="https"):
+        KafkaModeConfig.from_env(env)
+
+
+@pytest.mark.parametrize(
+    "pod_env", [{}, {"KUBERNETES_SERVICE_HOST": ""}, {"KUBERNETES_SERVICE_HOST": " "}]
+)
+def test_in_cluster_mode_is_refused_outside_a_pod(pod_env: dict[str, str]) -> None:
+    # Outside a pod a `.local` name may be answered by mDNS or LLMNR on the LAN.
+    env = {"SIM_API_PASSWORD": PASSWORD, "SIM_API_BASE_URL": SERVICE_URL, "SIM_IN_CLUSTER": "true"}
+    with pytest.raises(ConfigError, match="KUBERNETES_SERVICE_HOST"):
+        KafkaModeConfig.from_env({**env, **pod_env})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # relative names: looked up with the search-list suffixes first (ndots:5)
+        "http://backend.robofleet.svc.cluster.local:3000",  # no trailing dot
+        "http://backend:3000",
+        "http://backend.robofleet:3000",
+        "http://backend.robofleet.svc:3000",
+        "http://backend.robofleet.svc.cluster.local..:3000",  # two trailing dots
+        "http://robofleet.svc.cluster.local.:3000",  # one label only before .svc
+        "http://a.backend.robofleet.svc.cluster.local.:3000",  # three labels (pod hostnames etc.)
+        "http://backend.robofleet.svc.cluster.local.evil.test:3000",  # suffix is not the end
+        "http://backend.robofleet.svc.cluster.local.evil.test.:3000",
+        "http://backend.robofleet.svc.cluster.localhost.:3000",
+        "http://backend.robofleet.svc.example.local.:3000",  # another cluster domain
+        "http://backend.robofleet.pod.cluster.local.:3000",  # not a Service name
+        "http://-backend.robofleet.svc.cluster.local.:3000",  # label starts with a hyphen
+        "http://backend-.robofleet.svc.cluster.local.:3000",  # label ends with a hyphen
+        "http://back_end.robofleet.svc.cluster.local.:3000",  # underscore is not RFC 1123
+        f"http://{'a' * 64}.robofleet.svc.cluster.local.:3000",  # label over 63 characters
+        "http://backend%2Erobofleet.svc.cluster.local.:3000",  # percent-encoded dot
+        "http://bäckend.robofleet.svc.cluster.local.:3000",  # unicode (IDNA) label
+        "http://xn--bckend-cua.robofleet.svc.cluster.local:3000",  # punycode, relative
+        "http://10.96.0.10:3000",  # a ClusterIP: an address, not a name
+        "http://[fd00::10]:3000",
+        "http://api.example.test",
+    ],
+)
+def test_in_cluster_mode_refuses_every_other_plain_http_host(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIM_API_BASE_URL") as caught:
+        _in_cluster_base_url(value)
+    assert "svc.cluster.local." in str(caught.value)  # the message says what is accepted
+
+
+def test_in_cluster_mode_refuses_a_backslash_userinfo_trick() -> None:
+    # httpx reads `...local\@evil` as userinfo `...local\` and host `evil`.
+    with pytest.raises(ConfigError, match="credentials"):
+        _in_cluster_base_url("http://backend.robofleet.svc.cluster.local.\\@evil")
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "99999"])
+def test_a_port_out_of_range_is_refused(port: str) -> None:
+    with pytest.raises(ConfigError, match="port"):
+        _in_cluster_base_url(f"http://backend.robofleet.svc.cluster.local.:{port}")
+    with pytest.raises(ConfigError, match="port"):
+        _base_url(f"http://127.0.0.1:{port}")
+
+
+def test_in_cluster_mode_keeps_the_origin_and_userinfo_rules() -> None:
+    with pytest.raises(ConfigError, match="credentials"):
+        _in_cluster_base_url("http://u:url-secret@backend.robofleet.svc.cluster.local.:3000")
+    with pytest.raises(ConfigError, match="origin only"):
+        _in_cluster_base_url(SERVICE_URL + "/api")
+
+
+@pytest.mark.parametrize("flag", ["1", "yes", "on", "enabled", "tru"])
+def test_in_cluster_flag_must_be_true_or_false(flag: str) -> None:
+    with pytest.raises(ConfigError, match="SIM_IN_CLUSTER"):
+        _in_cluster_base_url("http://127.0.0.1:3000", flag)
+
+
 def test_config_repr_hides_the_password() -> None:
     assert PASSWORD not in repr(KafkaModeConfig.from_env({"SIM_API_PASSWORD": PASSWORD}))
 

@@ -1,0 +1,23 @@
+{{- if and .Values.apps.enabled .Values.apps.backend.enabled }}
+{{- $c := .Values.connections }}
+# Step K4. The backend's non-secret settings (ADR-0021 decision 6), read with `envFrom`. Every
+# variable of apps/backend/src/config/env.validation.ts is set here or, for the secrets
+# (DATABASE_URL, REDIS_PASSWORD, JWT_SECRET), in the Deployment from the Secret.
+# Changing a value rolls the backend: the Deployment's pod template carries a checksum of this file.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "backend") | nindent 4 }}
+data:
+  # Production mode: the backend refuses the published .env.example JWT_SECRET (ADR-0011).
+  NODE_ENV: production
+  # Every interface of the pod, so the Service (and the kubelet's probes) reach it. The host-run
+  # default stays 127.0.0.1; inside the pod "0.0.0.0" means the pod's own network namespace.
+  BACKEND_HOST: 0.0.0.0
+  BACKEND_PORT: {{ $c.backendPort | quote }}
+  LOG_LEVEL: {{ .Values.apps.backend.logLevel | quote }}
+  # No credentials in the URL: the password is REDIS_PASSWORD (from the Secret).
+  REDIS_URL: "redis://{{ $c.redisHost }}:{{ $c.redisPort }}"
+{{- end }}

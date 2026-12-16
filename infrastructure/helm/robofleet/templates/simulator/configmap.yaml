@@ -1,0 +1,20 @@
+{{- if and .Values.apps.enabled .Values.apps.simulator.enabled }}
+{{- $c := .Values.connections }}
+# Step K4. The simulator's non-secret settings (robotics/python-simulator/README.md), read with
+# `envFrom`. Its only secret, SIM_API_PASSWORD (the service account's), comes from the Secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: simulator-config
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "simulator") | nindent 4 }}
+data:
+  # The in-cluster rule (ADR-0021 code change 2, off by default): plain HTTP is accepted only for
+  # the Service's ABSOLUTE name, <service>.<namespace>.svc.cluster.local. with its trailing dot.
+  # Without the dot the name is relative: under the pods' ndots:5 the resolver would first try it
+  # with each search-list suffix appended, and a wildcard record there would get the login.
+  SIM_IN_CLUSTER: 'true'
+  SIM_API_BASE_URL: "http://{{ $c.backendHost }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}.:{{ $c.backendPort }}"
+  SIM_API_EMAIL: {{ .Values.apps.simulator.email | quote }}
+  KAFKA_BOOTSTRAP_SERVERS: {{ $c.kafkaBootstrap | quote }}
+{{- end }}

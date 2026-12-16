@@ -30,13 +30,23 @@ uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehou
 | `SIM_API_PASSWORD` | (none, required) | The service account password |
 | `SIM_API_EMAIL` | `simulator@robofleet.local` | |
 | `SIM_API_BASE_URL` | `http://127.0.0.1:3000` | |
+| `SIM_IN_CLUSTER` | `false` | `true` only inside a Kubernetes pod (refused unless `KUBERNETES_SERVICE_HOST` is set): also allows plain `http` to a Service's absolute name (below). Any value other than `true`/`false` is a configuration error |
 | `KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9092` | Never `localhost`: on Windows it resolves to IPv6 first (ADR-0013) |
 
 Logs are JSON lines on stderr, each with the run's `correlation_id`. The same id is in every event and in the `X-Correlation-Id` header of the registration requests. A failure ends with one `robofleet-sim: error: ...` line. Exit codes: 0 success, 1 registration or Kafka failure, 2 usage or configuration error.
 
 Retries: login is retried only on `ConnectError` and `ConnectTimeout`, where no request reached the backend. Login is throttled to 5 requests per minute per client IP. The bucket is in memory, one per backend process. On the loopback the simulator therefore shares it with every other login to the same backend from 127.0.0.1, such as the owner's own logins or a script hitting the dev backend. A separate backend process, like the one `pnpm --filter @robofleet/backend test:int` starts, has its own bucket. A login that may have reached the backend (read or write timeout, protocol error, 429, 5xx) therefore fails at once instead of spending more slots. Robot registration is retried on transport errors, 5xx and 429, with a bounded exponential backoff and a capped `Retry-After`. Other 4xx responses are not retried.
 
-`SIM_API_BASE_URL` must be a plain origin: no `user:password@`, no path, query or fragment. Plain `http` is accepted only for `127.0.0.1`, `::1` and `localhost`; any other host needs `https`, because the service-account password is in the login body. Text from the backend's error responses is untrusted: control characters are escaped and each field is capped before it is printed.
+`SIM_API_BASE_URL` must be a plain origin: no `user:password@`, no path, query or fragment. Plain `http` is accepted only for `127.0.0.1`, `::1` and `localhost`; any other host needs `https`, because the service-account password is in the login body.
+
+**In-cluster mode** (`SIM_IN_CLUSTER=true`, ADR-0021 code change 2, off by default; the Helm chart sets it). It is refused unless `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container): outside a pod, `.local` names can be answered by mDNS or LLMNR on the LAN. Plain `http` is then also accepted for exactly `<service>.<namespace>.svc.cluster.local.`: two RFC 1123 labels, that fixed suffix and **one trailing dot**, as in `http://backend.robofleet.svc.cluster.local.:3000`. The dot makes the name absolute. Without it the name has 4 dots, under the pods' default `ndots:5`, so the resolver first tries it with each search-list suffix appended (including any search domain the node inherited from its host), and a wildcard record there would receive the login in clear text. Everything else still needs `https`:
+- a relative name: the full name without its trailing dot, a short or partial one (`backend`, `backend.robofleet`), or two trailing dots;
+- an IP address, a ClusterIP included: an address can be anywhere;
+- another cluster domain, a pod or other DNS form, a name that only contains the suffix (`...svc.cluster.local.evil.test`), a percent-encoded or non-ASCII name.
+
+A port outside 1-65535 is refused in every mode.
+
+In the cluster the login crosses the pod network in clear text: NetworkPolicies (step K6), not the loopback rule, are the control there. This is a security review item (`security-reviewer`). Text from the backend's error responses is untrusted: control characters are escaped and each field is capped before it is printed.
 
 The capabilities sent for every simulated robot are fixed (`SIM_CAPABILITIES` in `registration.py`). Changing them turns the next start into a 409 for each robot already registered.
 
@@ -48,7 +58,7 @@ docker build -f robotics/python-simulator/Dockerfile -t robofleet/simulator:dev 
 docker run --rm robofleet/simulator:dev                                             # warehouse-1, 10 s, stdout
 ```
 
-The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and it runs as uid 10001. Pass your own arguments to run it against Kafka (`scenarios/warehouse-1.yaml --sink kafka --duration-s 86400 --real-time-factor 1`). Until step K4, `SIM_API_BASE_URL` must still be a loopback address over plain HTTP.
+The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and it runs as uid 10001. Pass your own arguments to run it against Kafka (`scenarios/warehouse-1.yaml --sink kafka --duration-s 86400 --real-time-factor 1`). In the cluster (step K4) the chart runs it this way with `SIM_IN_CLUSTER=true` and `SIM_API_BASE_URL=http://backend.<namespace>.svc.cluster.local.:3000`, after an init container waited for the backend and the seed ([infrastructure/helm/README.md](../../infrastructure/helm/README.md)).
 
 ## Layout
 

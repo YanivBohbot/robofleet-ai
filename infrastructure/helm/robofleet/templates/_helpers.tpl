@@ -90,3 +90,21 @@ Step K3. The Job-level settings: a few retries with Kubernetes' exponential back
 backoffLimit: {{ .Values.jobs.backoffLimit }}
 activeDeadlineSeconds: {{ .Values.jobs.activeDeadlineSeconds }}
 {{- end }}
+
+{{/*
+Step K4. The pod settings every application Deployment shares: no API token (no app calls
+Kubernetes), no injected *_SERVICE_HOST / *_PORT variables (the `backend` Service would inject
+BACKEND_PORT=tcp://10.96.x.x:3000, which the backend reads as its own port and refuses), and a
+non-root numeric user (the K1 images' uid). Call it with a dict:
+  {{ include "robofleet.appPodSpec" (dict "uid" 10001) }}
+*/}}
+{{- define "robofleet.appPodSpec" -}}
+automountServiceAccountToken: false
+enableServiceLinks: false
+securityContext:
+  runAsNonRoot: true
+  runAsUser: {{ .uid }}
+  runAsGroup: {{ .uid }}
+  seccompProfile:
+    type: RuntimeDefault
+{{- end }}

@@ -1,0 +1,148 @@
+{{- if and .Values.apps.enabled .Values.apps.simulator.enabled }}
+{{- $app := .Values.apps.simulator }}
+# Step K4. The Stage A simulator in Kafka mode: logs in with its service account, registers the
+# scenario's robots with the backend (idempotent), then publishes robot.telemetry.v1. One replica.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: simulator
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "simulator") | nindent 4 }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "simulator") | nindent 6 }}
+  # Recreate: stop the old pod before starting the new one. A rolling update would briefly run two
+  # simulators publishing the same robot ids with two boot epochs.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "simulator") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/simulator/configmap.yaml") . | sha256sum }}
+    spec:
+      # The simulator image's user (uid 10001, K1).
+      {{- include "robofleet.appPodSpec" (dict "uid" 10001) | nindent 6 }}
+      # The CLI has no SIGTERM handler: the process stops at once, and up to a few hundred ms of
+      # telemetry still in the producer's buffer is lost (the next pod starts a new boot_epoch).
+      terminationGracePeriodSeconds: 10
+      # Defence in depth for the in-cluster rule: a name with at least one dot is looked up as it
+      # is first, before any search-list suffix (the default is 5 dots). Short names (`kafka`)
+      # still use the search list; the absolute backend URL never does.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: '1'
+      initContainers:
+        # On a first install the Deployments start at the same time as the post-install Jobs, so
+        # the backend may be up before the migrations and the seed. This waits until:
+        # 1. the backend is Ready (/health/ready: PostgreSQL and Redis answer), then
+        # 2. the simulator's service account can log in, which proves the seed ran (the Kafka
+        #    topics Job runs before the seed, so the topic exists too).
+        # The URL and the password go through the simulator's own configuration first
+        # (KafkaModeConfig: the in-cluster rule), so the password is never sent where the
+        # simulator itself would refuse to send it; a refused URL ends the init container (exit 2).
+        # One login try every 20 s at most (the login throttle allows 5 per minute per client IP,
+        # and the simulator's own login follows), and a 429 waits for its Retry-After. The token
+        # is never read; nothing secret is printed. Same image: no extra image on the node.
+        - name: wait-for-backend-and-seed
+          image: "{{ .Values.images.simulator.repository }}:{{ .Values.images.simulator.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command:
+            - python
+            - -c
+            - |
+              import json, os, sys, time, urllib.error, urllib.request
+              from robofleet_simulator.config import ConfigError, KafkaModeConfig
+              try:
+                  config = KafkaModeConfig.from_env(os.environ)
+              except ConfigError as error:
+                  print(f"configuration refused: {error}", flush=True)
+                  sys.exit(2)
+              base = config.api_base_url
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs):
+                      return None  # a 3xx is an answer, never followed (the password stays put)
+              # No proxy from the environment and no redirect, as the simulator's own client
+              # (httpx: trust_env=False, redirects not followed).
+              opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+              def status(request):
+                  try:
+                      with opener.open(request, timeout=5) as response:
+                          return response.status, 0
+                  except urllib.error.HTTPError as error:
+                      try:
+                          retry_after = int(error.headers.get("Retry-After") or 0)
+                      except ValueError:  # an HTTP date, or garbage
+                          retry_after = 20
+                      return error.code, retry_after
+                  except OSError:
+                      return None, 0
+              while status(base + "/health/ready")[0] != 200:
+                  print("waiting for the backend to be Ready", flush=True)
+                  time.sleep(5)
+              body = json.dumps({"email": config.credentials.email,
+                                 "password": config.credentials.password}).encode()
+              while True:
+                  login = urllib.request.Request(base + "/api/v1/auth/login", data=body,
+                                                 headers={"Content-Type": "application/json"})
+                  code, retry_after = status(login)
+                  if code == 200:
+                      break
+                  print(f"service account login answered {code}: waiting for the seed", flush=True)
+                  time.sleep(min(max(20, retry_after), 60))
+              print("backend Ready and seed done", flush=True)
+          envFrom:
+            - configMapRef:
+                name: simulator-config
+          env:
+            - name: SIM_API_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: seed-simulator-password
+          resources:
+            {{- toYaml $app.waitResources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+      containers:
+        - name: simulator
+          image: "{{ .Values.images.simulator.repository }}:{{ .Values.images.simulator.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          # The image's entry point is robofleet-sim; these are its arguments.
+          args:
+            - {{ $app.scenario | quote }}
+            - --sink
+            - kafka
+            - --duration-s
+            - {{ $app.durationS | quote }}
+            - --real-time-factor
+            - {{ $app.realTimeFactor | quote }}
+            - --instance-id
+            - {{ $app.instanceId | quote }}
+          envFrom:
+            - configMapRef:
+                name: simulator-config
+          env:
+            - name: SIM_API_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: seed-simulator-password
+          # No probe: no HTTP and no heartbeat file. A failed login, registration or Kafka delivery
+          # ends the process (exit 1), and the kubelet restarts it with back-off.
+          resources:
+            {{- toYaml $app.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

@@ -1,8 +1,9 @@
 # Values for the local kind cluster (infrastructure/kind/cluster.yaml). Only what differs from
 # values.yaml goes here.
 #
-#   kind load docker-image robofleet/backend-migrate:dev --name robofleet   # step K3's images
-#   kind load docker-image robofleet/fleet-agent:dev --name robofleet
+#   for i in backend-migrate fleet-agent backend telemetry-worker simulator; do  # K3 and K4 images
+#     kind load docker-image robofleet/$i:dev --name robofleet
+#   done
 #   node scripts/k8s-secrets.mjs        # before every upgrade: adds missing keys, keeps the others
 #   helm upgrade --install robofleet infrastructure/helm/robofleet \
 #     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace \

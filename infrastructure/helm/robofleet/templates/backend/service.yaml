@@ -1,0 +1,20 @@
+{{- if and .Values.apps.enabled .Values.apps.backend.enabled }}
+# Step K4. The backend's stable address in the cluster: backend:3000, or
+# backend.<namespace>.svc.<clusterDomain>:3000 from the simulator. It sends traffic only to Ready
+# pods (readiness probe). Not reachable from the host: `kubectl port-forward svc/backend 3000:3000`,
+# and the Gateway from step K5.
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "backend") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "backend") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.connections.backendPort }}
+      targetPort: http
+{{- end }}

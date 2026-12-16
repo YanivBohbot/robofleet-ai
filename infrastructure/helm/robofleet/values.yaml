@@ -6,11 +6,14 @@ environment: default
 
 # The cluster's DNS domain, used to build stable pod names such as
 # kafka-0.kafka-headless.<namespace>.svc.<clusterDomain>.
+# Keep cluster.local: the simulator's in-cluster rule accepts only
+# <service>.<namespace>.svc.cluster.local. (robofleet_simulator/config.py); with another domain
+# it refuses its backend URL and exits 2.
 clusterDomain: cluster.local
 
 # Step K0: a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried on their own.
 platformInfo:
-  message: 'RoboFleet chart installed. Step K3: the four stores and their setup Jobs.'
+  message: 'RoboFleet chart installed. Step K4: the stores, their setup Jobs, the backend, the telemetry worker and the simulator.'
 
 # Step K2: the four stores, each a single-replica StatefulSet with the image and version pinned in
 # infrastructure/compose/compose.yaml (the source of truth). A cloud values file can set
@@ -84,15 +87,34 @@ images:
   fleetAgent:
     repository: robofleet/fleet-agent
     tag: dev
+  # Step K4. The same `dev` tag after a rebuild is not a change for Kubernetes: after
+  # `kind load docker-image`, run `kubectl rollout restart deployment/<name> -n robofleet`.
+  backend:
+    repository: robofleet/backend
+    tag: dev
+  telemetryWorker:
+    repository: robofleet/telemetry-worker
+    tag: dev
+  simulator:
+    repository: robofleet/simulator
+    tag: dev
 
-# How pods reach the stores: the ClusterIP Services of templates/<store>/services.yaml, by their
-# short name (the pods run in the same namespace). Not secret: the passwords are in the Secret.
+# How pods reach the stores and the backend: the ClusterIP Services, by their short name (the pods
+# run in the same namespace). Not secret: the passwords are in the Secret. The one source of truth
+# for both the setup Jobs (rendered inline: a hook runs before the release's ConfigMaps exist, see
+# README "Step K4") and the apps' ConfigMaps.
 connections:
   postgresHost: postgres
   postgresPort: 5432
   mongoHost: mongo
   mongoPort: 27017
   kafkaBootstrap: kafka:19092
+  redisHost: redis
+  redisPort: 6379
+  # The simulator needs the backend's fully qualified name (backend.<namespace>.svc.<clusterDomain>):
+  # its in-cluster rule allows plain HTTP to that form only.
+  backendHost: backend
+  backendPort: 3000
 
 # Step K3: the one-off setup Jobs (templates/jobs/), run as Helm hooks after an install and before
 # every upgrade, in this order (each waits for the previous one): Kafka topics, Prisma migrations
@@ -149,3 +171,57 @@ jobs:
     resources:
       requests: { cpu: 50m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }
+
+# Step K4: the applications, each a Deployment (templates/<app>/). `apps.enabled: false` drops all
+# three, `apps.<name>.enabled: false` one of them. Each reads its non-secret settings from its own
+# ConfigMap (a change there rolls only that app, through the pod's checksum/config annotation) and
+# its secrets from stores.secretName.
+apps:
+  enabled: true
+
+  backend:
+    enabled: true
+    # One replica: the login throttle (5 per minute per client IP) lives in the process's memory, so
+    # a second replica would double it. Moving it to Redis needs the owner's approval (ADR-0021).
+    replicas: 1
+    logLevel: info
+    resources:
+      requests: { cpu: 100m, memory: 192Mi }
+      limits: { cpu: '1', memory: 512Mi }
+
+  telemetryWorker:
+    enabled: true
+    # One consumer: the topic has 3 partitions, so up to 3 workers could share them (a follow-up).
+    replicas: 1
+    groupId: telemetry-ingest
+    commitEveryRecords: 100
+    commitIntervalMs: 1000
+    # The worker rewrites its heartbeat file every 5 s between batches, and stops beating while it
+    # waits out a Redis outage: up to the 150 s batch deadline plus one record's 56 s retry budget
+    # (services/telemetry-worker application.WorkerOptions). Liveness must allow more than that,
+    # or it kills the worker in the middle of a recovery; readiness can be strict.
+    healthMaxAgeSeconds:
+      liveness: 240
+      readiness: 30
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  simulator:
+    enabled: true
+    # The image's scenario folder (/app/scenarios).
+    scenario: scenarios/warehouse-1.yaml
+    # Simulated seconds before the process ends with exit code 0; the Deployment then starts a new
+    # one (registration is idempotent, a new boot_epoch starts). The CLI default is 60 s, which
+    # would restart the pod every minute. 1 day, as `pnpm demo`.
+    durationS: 86400
+    realTimeFactor: 1
+    instanceId: sim-1
+    email: simulator@robofleet.local
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+    # The init container that waits for the backend and the seed (Python, same image).
+    waitResources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { cpu: 200m, memory: 96Mi }

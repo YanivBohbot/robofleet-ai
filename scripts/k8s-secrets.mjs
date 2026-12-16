@@ -1,5 +1,5 @@
-// Creates the Kubernetes Secret that the stores and the setup Jobs of the Helm chart read
-// (ADR-0021, steps K2 and K3):
+// Creates the Kubernetes Secret that the stores, the setup Jobs and the apps of the Helm chart read
+// (ADR-0021, steps K2 to K4):
 //
 //   node scripts/k8s-secrets.mjs             create it, or add the keys it is missing
 //   node scripts/k8s-secrets.mjs --rotate    generate new values for every key (fresh volumes only)
@@ -16,6 +16,9 @@
 //   fleet-agent-db-reader-password      PostgreSQL role fleet_agent_reader
 //   fleet-agent-db-writer-password      PostgreSQL role fleet_agent_work_order_writer (INSERT-only)
 //   fleet-agent-mongo-reader-password   MongoDB user fleet_agent_mcp_reader
+// and, since step K4, the backend's own secret:
+//   backend-jwt-secret                  JWT_SECRET, the HS256 signing key of the access tokens
+//                                       (48 random bytes, 64 characters: above HS256's 256 bits)
 // To log in to the dashboard later, read ONE seed password yourself (it is shown only to you):
 //   kubectl get secret robofleet-stores -n robofleet \
 //     -o jsonpath='{.data.seed-admin-password}' | base64 -d; echo
@@ -29,7 +32,7 @@
 // password only when their volume is first initialised, and Kafka refuses a CLUSTER_ID that differs
 // from the one formatted on its volume. New values over existing volumes would lock the stores out.
 // For the same reason --rotate refuses to run while the namespace has PersistentVolumeClaims.
-// A key that is missing (a Secret made before step K3) is generated and added; the others are kept.
+// A key that is missing (a Secret made before step K3 or K4) is generated and added; the others are kept.
 //
 // Options: --namespace <name> (default robofleet), --name <secret> (default robofleet-stores),
 //          --rotate, --allow-any-context (default: only kind-* contexts), --help. KUBECTL=<path> picks the kubectl binary (default: kubectl on PATH).
@@ -61,6 +64,9 @@ const GENERATORS = {
   'fleet-agent-db-reader-password': password,
   'fleet-agent-db-writer-password': password,
   'fleet-agent-mongo-reader-password': password,
+  // Step K4: the backend's JWT_SECRET. Not a store key: a new value only logs every user out (the
+  // tokens signed with the old one are refused), so it may be added while volumes exist.
+  'backend-jwt-secret': () => randomBytes(48).toString('base64url'),
 };
 
 const args = process.argv.slice(2);
@@ -85,8 +91,11 @@ for (let i = 0; i < args.length; i += 1) {
     options.rotate = true;
   } else if (arg === '--allow-any-context') {
     options.allowAnyContext = true;
-  } else if ((arg === '--namespace' || arg === '--name') && args[i + 1]) {
-    options[arg.slice(2)] = args[i + 1];
+  } else if (arg === '--namespace' || arg === '--name') {
+    const value = args[i + 1];
+    // `--namespace --rotate` must not take `--rotate` as the namespace and silently skip it.
+    if (!value || value.startsWith('-')) fail(`${arg} needs a value. Run with --help.`);
+    options[arg.slice(2)] = value;
     i += 1;
   } else {
     fail(`Unknown option ${arg}. Run with --help.`);

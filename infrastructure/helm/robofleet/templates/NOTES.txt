@@ -17,6 +17,14 @@ The setup Jobs (Kafka topics, migrations + seed, fleet agent PostgreSQL and Mong
 A seed user's password (here the admin's), shown only to you:
   kubectl get secret {{ .Values.stores.secretName }} -n {{ .Release.Namespace }} -o jsonpath='{.data.seed-admin-password}' | base64 -d; echo
 {{- end }}
+{{- if .Values.apps.enabled }}
+
+The apps (backend, telemetry worker, simulator) are Deployments. Helm does not wait for them:
+  kubectl rollout status deployment/backend -n {{ .Release.Namespace }}
+  kubectl get pods -n {{ .Release.Namespace }} -l 'app.kubernetes.io/component in (backend,telemetry-worker,simulator)'
+Reach the backend from the host (until the Gateway of step K5):
+  kubectl port-forward -n {{ .Release.Namespace }} svc/backend 3000:3000    # then http://127.0.0.1:3000/health/ready
+{{- end }}
 
 See what it created:
   kubectl get configmap {{ .Release.Name }}-platform-info -n {{ .Release.Namespace }} -o yaml
