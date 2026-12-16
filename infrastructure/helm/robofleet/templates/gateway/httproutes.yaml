@@ -1,0 +1,78 @@
+{{- if .Values.gateway.enabled }}
+{{- $c := .Values.connections }}
+{{- $routes := .Values.gateway.routes }}
+{{- /*
+Step K5. One HTTPRoute per backend Service, all attached to the `robofleet` Gateway. No prefix
+rewriting: the backend serves /api/v1/... and the fleet agent /assistant/v1/..., the same paths the
+dashboard calls (as through the Vite dev proxy). When several routes match, Gateway API picks the
+longest path prefix, so `/` takes only what `/api` and `/assistant` do not.
+PathPrefix matches whole path segments: `/api` matches /api and /api/v1/robots, not /apiary.
+*/}}
+{{- if $routes.frontend }}
+# `/` -> the dashboard (static files and the single-page-app fallback).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: frontend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "gateway") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: robofleet
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: frontend
+          port: {{ $c.frontendPort }}
+{{- end }}
+{{- if $routes.api }}
+---
+# `/api` -> the backend's REST API. /health/live and /health/ready are not under /api, so the
+# Gateway never exposes them.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "gateway") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: robofleet
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      backendRefs:
+        - name: {{ $c.backendHost }}
+          port: {{ $c.backendPort }}
+{{- end }}
+{{- if $routes.assistant }}
+---
+# `/assistant` -> the fleet agent (step K6). A model answer can take tens of seconds: check the
+# implementation's default request timeout before enabling this route.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: assistant
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "gateway") | nindent 4 }}
+spec:
+  parentRefs:
+    - name: robofleet
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /assistant
+      backendRefs:
+        - name: {{ $c.fleetAgentHost }}
+          port: {{ $c.fleetAgentPort }}
+{{- end }}
+{{- end }}

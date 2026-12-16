@@ -1,0 +1,23 @@
+{{- if .Values.gateway.enabled }}
+# Step K5. The cluster's only entry point (ADR-0021 decision 5): one Gateway (gateway.networking.k8s.io/v1,
+# standard channel). Plain HTTP, because it listens only on the laptop's 127.0.0.1 (the kind port
+# mapping). The implementation (its controller and the GatewayClass) is installed apart from this
+# chart; it turns this object into a proxy Deployment and Service. The node port (30080) is set in
+# the implementation's install values: the standard API has no field for it.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: robofleet
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "gateway") | nindent 4 }}
+spec:
+  gatewayClassName: {{ required "gateway.className is required when gateway.enabled is true (the GatewayClass the implementation created)" .Values.gateway.className }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: {{ .Values.gateway.listenerPort }}
+      # Only HTTPRoutes of this namespace may attach (the default, written out on purpose).
+      allowedRoutes:
+        namespaces:
+          from: Same
+{{- end }}

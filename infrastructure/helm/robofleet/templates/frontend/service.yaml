@@ -1,0 +1,19 @@
+{{- if and .Values.apps.enabled .Values.apps.frontend.enabled }}
+# Step K5. The dashboard's stable address in the cluster: frontend:8080, the target of the Gateway's
+# `/` route. Not reachable from the host without the Gateway:
+# `kubectl port-forward svc/frontend 8081:8080 -n robofleet`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "frontend") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "frontend") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.connections.frontendPort }}
+      targetPort: http
+{{- end }}
