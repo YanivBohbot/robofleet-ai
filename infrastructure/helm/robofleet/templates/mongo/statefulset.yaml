@@ -1,0 +1,109 @@
+{{- if and .Values.stores.enabled .Values.stores.mongo.enabled }}
+{{- $mongo := .Values.stores.mongo }}
+# Step K2. MongoDB, the fleet agent's document store (ADR-0019), as a StatefulSet with its own
+# PersistentVolumeClaim (data-mongo-0). Same image, flags and memory limit as compose.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "mongo") | nindent 4 }}
+spec:
+  serviceName: mongo-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "mongo") | nindent 6 }}
+  template:
+    metadata:
+      # Only the stable labels: a chart version label here would restart the store on every chart bump.
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "mongo") | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      # mongod flushes and closes its journal on SIGTERM.
+      terminationGracePeriodSeconds: 60
+      # The image's `mongodb` user is uid/gid 999. Running as it from the start means the entrypoint
+      # never needs root (it only uses root to switch to this user with gosu).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mongo
+          image: "{{ $mongo.image.repository }}:{{ $mongo.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          # --noscripting turns off server-side JavaScript; a small WiredTiger cache keeps mongod
+          # inside its memory limit (both as compose).
+          args: [mongod, --noscripting, --wiredTigerCacheSizeGB, {{ $mongo.wiredTigerCacheSizeGB | quote }}]
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              value: {{ $mongo.rootUser | quote }}
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: mongo-root-password
+            # The mongodb user's home is /data/db (the volume): keep mongosh's history and logs out
+            # of the database folder.
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: mongo
+              containerPort: 27017
+          # `ping` needs no authentication, so no credential appears in the probe (as compose).
+          startupProbe:
+            exec:
+              command: [mongosh, --quiet, --eval, 'db.adminCommand("ping").ok']
+            periodSeconds: 5
+            timeoutSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: [mongosh, --quiet, --eval, 'db.adminCommand("ping").ok']
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 3
+          # mongosh is a Node.js program (~100 MB and half a CPU while it starts): liveness checks less often.
+          livenessProbe:
+            exec:
+              command: [mongosh, --quiet, --eval, 'db.adminCommand("ping").ok']
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 4
+          resources:
+            {{- toYaml $mongo.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+            # The root filesystem is read-only: mongod's socket and the entrypoint's temporary
+            # config go to /tmp; /data/configdb is only used by config servers (not here).
+            - name: tmp
+              mountPath: /tmp
+            - name: configdb
+              mountPath: /data/configdb
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: configdb
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "robofleet.selectorLabels" (dict "root" $ "component" "mongo") | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.stores.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $mongo.storage }}
+{{- end }}

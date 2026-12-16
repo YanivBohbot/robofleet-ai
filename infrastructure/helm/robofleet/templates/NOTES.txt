@@ -1,4 +1,14 @@
 RoboFleet chart {{ .Chart.Version }} installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}" ({{ .Values.environment }}).
+{{- if .Values.stores.enabled }}
+
+The stores read the Secret "{{ .Values.stores.secretName }}", which this chart does not create.
+Create it once, before the first install (fresh random values, never printed):
+  node scripts/k8s-secrets.mjs
+Without it the store pods stay in CreateContainerConfigError.
+
+Watch the stores become Ready:
+  kubectl get pods,svc,pvc -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
 
 See what it created:
   kubectl get configmap {{ .Release.Name }}-platform-info -n {{ .Release.Namespace }} -o yaml

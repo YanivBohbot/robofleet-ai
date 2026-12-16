@@ -1,0 +1,33 @@
+{{- if and .Values.stores.enabled .Values.stores.mongo.enabled }}
+# Step K2. Two Services for MongoDB: `mongo-headless` gives the StatefulSet's pod its stable DNS name
+# (required by the StatefulSet), `mongo` is the stable address the apps use.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo-headless
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "mongo") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "mongo") | nindent 4 }}
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: mongo
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "mongo") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "mongo") | nindent 4 }}
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: mongo
+{{- end }}

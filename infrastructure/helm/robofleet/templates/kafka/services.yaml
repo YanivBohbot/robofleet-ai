@@ -1,0 +1,42 @@
+{{- if and .Values.stores.enabled .Values.stores.kafka.enabled }}
+# Step K2. Two Services for Kafka:
+# - `kafka-headless` gives the broker its stable DNS name,
+#   kafka-0.kafka-headless.<namespace>.svc.<clusterDomain>, which it advertises to clients and uses
+#   as its own controller quorum voter. publishNotReadyAddresses: the name must resolve BEFORE the
+#   pod is Ready, because the KRaft controller has to reach itself at that name to start at all.
+# - `kafka` is the bootstrap address the apps use (kafka:19092). A client connects there once, gets
+#   the advertised pod name back in the metadata, and talks to that name from then on.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "kafka") | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "kafka") | nindent 4 }}
+  ports:
+    - name: kafka
+      port: 19092
+      targetPort: kafka
+    - name: controller
+      port: 29093
+      targetPort: controller
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "kafka") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "kafka") | nindent 4 }}
+  ports:
+    - name: kafka
+      port: 19092
+      targetPort: kafka
+{{- end }}

@@ -1,0 +1,94 @@
+{{- if and .Values.stores.enabled .Values.stores.redis.enabled }}
+{{- $redis := .Values.stores.redis }}
+# Step K2. Redis, the ephemeral `live:*` read model (ADR-0007). It has NO volume: after a restart it
+# is empty and refills from new telemetry, exactly as in compose.
+# Why a StatefulSet without a volume rather than a Deployment: a StatefulSet never runs two pods of
+# the same identity, while a Deployment's rolling update briefly runs two Redis servers behind one
+# Service, and writers and readers could each land on a different, half-filled copy.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "redis") | nindent 4 }}
+spec:
+  serviceName: redis-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "redis") | nindent 6 }}
+  template:
+    metadata:
+      # Only the stable labels: a chart version label here would restart the store on every chart bump.
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "redis") | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      # The image's `redis` user is uid 999, gid 1000.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: "{{ $redis.image.repository }}:{{ $redis.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          env:
+            # Read by the shell below, and by redis-cli in the probes (so no password in a probe).
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: redis-password
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: redis-password
+          # Same flags as compose. The password is not a flag: `redis-server -` reads extra config
+          # from stdin, fed by a here-document, so it appears neither in the pod spec
+          # (`kubectl describe`) nor in the process's command line (/proc/1/cmdline).
+          # `exec` makes redis-server PID 1, so it receives SIGTERM directly.
+          command:
+            - sh
+            - -c
+            - |
+              exec redis-server - --save '' --appendonly no \
+                --maxmemory {{ $redis.maxmemory }} --maxmemory-policy noeviction <<EOF
+              requirepass $REDIS_PASSWORD
+              EOF
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: [redis-cli, ping]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [redis-cli, ping]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml $redis.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            # Redis's working directory; nothing is persisted there (--save '' --appendonly no).
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- end }}
