@@ -34,8 +34,9 @@ How it runs (checked in strands 1.69.0, `strands/types/interrupt.py` `_Interrupt
    the backend's role check) insert the work order. Anything else writes nothing.
 
 Why the model cannot approve: the response is not a tool argument. Strands only takes it from the
-`interruptResponse` blocks of a new invocation, which only `api/chat_pipeline.py`'s approve path
-builds (the chat path sends a plain string, and refuses to run while a proposal is pending).
+`interruptResponse` blocks of a new invocation, which only the approve route
+(`api/pipeline/approval.py`) builds (the chat path sends a plain string, and refuses to run while a
+proposal is pending).
 """
 
 import unicodedata

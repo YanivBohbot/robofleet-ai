@@ -1,10 +1,17 @@
 """HTTP errors as RFC 9457 problem details (`application/problem+json`).
 
 Role in the architecture: every error the API returns goes through `problem_response`, so the
-shape is the same as the backend's. A `Problem` carries the status, a
+shape is the same as the backend's. Any step raises a `Problem`; `api/app.py` (`_serve` and the
+exception handlers) turns it into the response. A `Problem` carries the status, a
 public detail and an internal `outcome` label for the log line. Error bodies never carry
 internal details (no exception text, no rejected input). `extensions` adds RFC 9457 extension
 members, e.g. the pending `needs_approval` of a 409 (ADR-0020).
+
+Contents:
+- `PROBLEM_CONTENT_TYPE`: `application/problem+json`.
+- `Problem`: the exception a step raises for an HTTP error.
+- `problem_response`: the problem details response (with the correlation id header).
+- `validation_errors`: Pydantic errors as field and message only, never the rejected input.
 """
 
 from http import HTTPStatus
@@ -17,6 +24,8 @@ PROBLEM_CONTENT_TYPE = "application/problem+json"
 
 
 class Problem(Exception):
+    """An HTTP error a step raises: status, public detail, log outcome, headers, extras."""
+
     def __init__(
         self,
         status: int,
@@ -46,6 +55,7 @@ def problem_response(
     errors: list[dict[str, str]] | None = None,
     extensions: dict[str, Any] | None = None,
 ) -> JSONResponse:
+    """The `application/problem+json` response, with the correlation id in body and header."""
     body: dict[str, Any] = {
         "type": "about:blank",
         "title": HTTPStatus(status).phrase,

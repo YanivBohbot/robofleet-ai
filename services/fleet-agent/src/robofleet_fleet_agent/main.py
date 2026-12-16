@@ -24,7 +24,7 @@ import uvicorn
 from pydantic import ValidationError
 
 from . import __version__
-from .api.routes import create_app
+from .api.app import create_app
 from .config.json_logs import configure_logging, get_logger, set_run_id
 from .config.settings import FleetAgentSettings, describe_errors, enabled_tracing_variables
 

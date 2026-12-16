@@ -1,19 +1,33 @@
 """The FastAPI app: `GET /health`, `POST /assistant/v1/chat` and `POST .../chat/approve`.
 
-Role in the architecture: the HTTP entry point (contract in the README). `create_app()` wires the
-long-lived objects once (in the app lifespan): the backend HTTP client, the shared Bedrock model,
-the SQL and Kafka data sources, the conversation memory and the MongoDB MCP client with its
-tools (both ADR-0019), the INSERT-only work-order store of the maintenance copilot (ADR-0020),
-the rate limiters, the cache of recently accepted token hashes and the agent slots. Each request
-then goes through `api/chat_pipeline.py`. Tests call
-`create_app()` with fakes (a scripted model, an `httpx.MockTransport` backend, in-memory data
-sources, no MCP source), so no test needs the network or AWS.
+Role in the architecture: the HTTP entry point (contract in the README), served by `main.py`.
+`create_app()` wires the long-lived objects once (in the app lifespan): the backend HTTP client,
+the shared Bedrock model, the SQL and Kafka data sources, the conversation memory and the MongoDB
+MCP client with its tools (both ADR-0019), the INSERT-only work-order store of the maintenance
+copilot (ADR-0020), the rate limiters, the cache of recently accepted token hashes and the agent
+slots. Each request then goes through `pipeline/steps.py` (the step order is in
+`api/__init__.py`). Tests call `create_app()` with fakes (a scripted model, an
+`httpx.MockTransport` backend, in-memory data sources, no MCP source), so no test needs the
+network or AWS.
 
 Both POST routes go through `_serve` and write ONE log line per request: status, outcome,
 refused, tool names, stop reason, token usage, the approval decision, duration, stage, a
 12-character caller hash and the error class. Never the message, the answer or the token. An
 unexpected error becomes a generic 500 here (not re-raised, so uvicorn never logs its traceback,
 which could echo request data).
+
+Contents:
+- `CHAT_PATH`, `APPROVE_PATH`: the two POST paths.
+- `PipelineStep`: the type of `ChatPipeline.chat` / `ChatPipeline.decide`, which `_serve` runs.
+- `ModelFactory`: the model factory tests inject (a scripted model, or None).
+- `_production_model`: the Bedrock model, or None when no AWS credentials are found (503).
+- `create_app`: builds the app. Inside it:
+  - `lifespan`: creates the long-lived objects and the `ChatPipeline`, closes them at shutdown;
+  - `health`, `chat`, `approve`: the three routes;
+  - `_serve`: the correlation id, a `Problem` turned into problem details, the generic 500,
+    the one log line;
+  - `http_problem`, `validation_problem`, `unexpected_problem`: FastAPI's own errors (404,
+    405, 422, 500) answered as problem details too.
 """
 
 import asyncio
@@ -40,11 +54,12 @@ from ..tools.registry import ALLOWED_TOOL_NAMES, PROPOSAL_TOOL
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
 from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
 from ..tools.streaming.kafka_reader import KafkaTelemetryReader, TelemetrySource
-from .auth import correlation_id as read_correlation_id
-from .chat_pipeline import OVERALL_TIMEOUT_S, ChatPipeline, Outcome
-from .problems import Problem, problem_response
-from .rate_limit import RateLimiter
-from .token_cache import VerifiedTokenCache
+from .contract.problems import Problem, problem_response
+from .contract.responses import Outcome
+from .pipeline.steps import OVERALL_TIMEOUT_S, ChatPipeline
+from .security.bearer_token import correlation_id as read_correlation_id
+from .security.rate_limits import RateLimiter
+from .security.token_cache import VerifiedTokenCache
 
 CHAT_PATH = "/assistant/v1/chat"
 APPROVE_PATH = "/assistant/v1/chat/approve"
@@ -55,6 +70,7 @@ _log = get_logger("api")
 
 
 def _production_model(settings: FleetAgentSettings) -> Model | None:
+    """The shared Bedrock model, or None (chat answers 503) when no AWS credentials are found."""
     if not aws_credentials_available():
         _log.warning("no AWS credentials found: chat requests will answer 503")
         return None
@@ -77,6 +93,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Create the long-lived objects and the `ChatPipeline`; close them at shutdown."""
         http = create_http_client(settings.backend_url, backend_transport)
         model = model_factory() if model_factory is not None else _production_model(settings)
         database_url = settings.database_url_value()
@@ -157,6 +174,7 @@ def create_app(
         return {"status": "ok"}
 
     async def _serve(request: Request, path: str, step: PipelineStep) -> Response:
+        """Run one POST route: correlation id, the pipeline step, problem details, the log line."""
         correlation_id = read_correlation_id(request)
         reset_token = correlation_id_var.set(correlation_id)
         started = time.perf_counter()
@@ -219,6 +237,7 @@ def create_app(
 
     @app.exception_handler(StarletteHTTPException)
     async def http_problem(request: Request, error: StarletteHTTPException) -> JSONResponse:
+        """Starlette's HTTP errors (404, 405...) as problem details; a 5xx detail is hidden."""
         detail = error.detail if error.status_code < 500 and isinstance(error.detail, str) else ""
         return problem_response(
             error.status_code,
@@ -230,12 +249,14 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def validation_problem(request: Request, error: RequestValidationError) -> JSONResponse:
+        """FastAPI's request validation error as a generic 422 (no rejected input echoed)."""
         return problem_response(
             422, "The request is invalid.", instance=request.url.path, correlation_id=None
         )
 
     @app.exception_handler(Exception)
     async def unexpected_problem(request: Request, error: Exception) -> JSONResponse:
+        """Anything else that escaped: logged by class name only, answered as a generic 500."""
         _log.error(
             "unexpected error",
             extra={"fields": {"path": request.url.path, "error_class": type(error).__name__}},

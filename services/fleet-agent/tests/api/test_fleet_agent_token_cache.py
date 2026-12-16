@@ -22,10 +22,10 @@ from fleet_agent_fakes import (
 from strands.types.exceptions import ModelThrottledException
 
 from robofleet_fleet_agent.agents.fleet_assistant import AgentDeadlineExceededError
-from robofleet_fleet_agent.api import chat_pipeline
-from robofleet_fleet_agent.api.rate_limit import caller_key, jwt_expiry
-from robofleet_fleet_agent.api.routes import CHAT_PATH
-from robofleet_fleet_agent.api.token_cache import VerifiedTokenCache
+from robofleet_fleet_agent.api.app import CHAT_PATH
+from robofleet_fleet_agent.api.pipeline import chat as chat_step
+from robofleet_fleet_agent.api.security.rate_limits import caller_key, jwt_expiry
+from robofleet_fleet_agent.api.security.token_cache import VerifiedTokenCache
 from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.tools.api.backend_client import BackendAuthError
 
@@ -352,7 +352,7 @@ def test_a_401_recorded_by_a_tool_evicts_the_token_even_if_the_run_then_fails_ot
         assert client.post(CHAT_PATH, json=QUESTION, headers=auth()).status_code == 200
         cache: VerifiedTokenCache = client.app.state.pipeline.verified_tokens  # type: ignore[attr-defined]
         assert cache.contains(caller_key(GOOD_TOKEN))
-        monkeypatch.setattr(chat_pipeline, "run_fleet_agent", run_that_sees_a_401_then_fails)
+        monkeypatch.setattr(chat_step, "run_fleet_agent", run_that_sees_a_401_then_fails)
         response = client.post(CHAT_PATH, json=QUESTION, headers=auth())
     assert response.status_code == status
     assert not cache.contains(caller_key(GOOD_TOKEN))

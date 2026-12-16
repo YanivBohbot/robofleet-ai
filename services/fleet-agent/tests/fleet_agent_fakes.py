@@ -45,8 +45,8 @@ from strands.types.tools import AgentTool
 
 from robofleet_fleet_agent.agents.answer import AgentAnswer
 from robofleet_fleet_agent.agents.fleet_assistant import run_fleet_agent
-from robofleet_fleet_agent.api.rate_limit import jwt_subject
-from robofleet_fleet_agent.api.routes import create_app
+from robofleet_fleet_agent.api.app import create_app
+from robofleet_fleet_agent.api.security.rate_limits import jwt_subject
 from robofleet_fleet_agent.config.json_logs import configure_logging
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
 from robofleet_fleet_agent.context.request_context import FleetRequest

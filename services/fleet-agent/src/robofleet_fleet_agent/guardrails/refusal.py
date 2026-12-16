@@ -1,7 +1,7 @@
 """Guardrail 1: a deterministic FR/EN pre-check that refuses robot-control requests.
 
 Role in the architecture: the first thing the chat pipeline runs on a question, BEFORE any model
-call (`api/chat_pipeline.py`). A clear control request ("stop robot 3", "arrête le robot 3") is
+call (`api/pipeline/chat.py`). A clear control request ("stop robot 3", "arrête le robot 3") is
 refused at once: no Bedrock call, no cost, no chance for the model to be talked into anything.
 The second layer is the model's own structured answer (`FleetAnswer.refused`), which catches the
 indirect phrasings this check leaves alone ("robot 4 needs to be at the dock, make it happen").
