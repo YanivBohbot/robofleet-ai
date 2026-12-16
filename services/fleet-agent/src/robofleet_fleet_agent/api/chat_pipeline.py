@@ -60,7 +60,7 @@ from dataclasses import dataclass, field
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from strands.interrupt import Interrupt
 from strands.models import Model
 from strands.session import SnapshotSessionManager
@@ -165,6 +165,14 @@ class Outcome:
     memory: bool | None = None  # True when the run used the server-side memory
     decision: str | None = None  # approve or reject, on the approval route only
 
+    def record_run(self, result: AgentAnswer) -> None:
+        """The stop reason and token counts of a finished agent run."""
+        self.stop_reason = result.stop_reason
+        self.input_tokens = result.input_tokens
+        self.output_tokens = result.output_tokens
+        self.cache_read_tokens = result.cache_read_tokens
+        self.cache_write_tokens = result.cache_write_tokens
+
 
 def _too_many(wait_s: float, outcome: str) -> Problem:
     return Problem(
@@ -185,6 +193,34 @@ async def _read_body(request: Request) -> bytes:
         if len(body) > MAX_BODY_BYTES:
             raise Problem(413, "The request body is too large.", outcome="body_too_large")
     return bytes(body)
+
+
+async def _parse_body[Body: BaseModel](request: Request, schema: type[Body]) -> Body:
+    """Size-capped read, then schema validation (422 with the field errors)."""
+    raw = await _read_body(request)
+    try:
+        return schema.model_validate_json(raw)
+    except ValidationError as error:
+        raise Problem(
+            422,
+            "The request is invalid.",
+            outcome="invalid_body",
+            errors=validation_errors(error),
+        ) from error
+
+
+def _run_response(
+    result: AgentAnswer, correlation_id: str, decision_outcome: DecisionOutcome | None = None
+) -> ChatResponse:
+    """The body of a finished run: the answer, plus a pending proposal if it made one."""
+    return ChatResponse(
+        answer=result.answer,
+        refused=result.refused,
+        tools_used=result.tools_used,
+        correlation_id=correlation_id,
+        needs_approval=None if result.approval is None else _needs_approval(result.approval),
+        decision_outcome=decision_outcome,
+    )
 
 
 @dataclass
@@ -249,16 +285,7 @@ class ChatPipeline:
         started: float,
     ) -> JSONResponse:
         outcome.stage = "body"
-        raw = await _read_body(request)
-        try:
-            chat_request = ChatRequest.model_validate_json(raw)
-        except ValidationError as error:
-            raise Problem(
-                422,
-                "The request is invalid.",
-                outcome="invalid_body",
-                errors=validation_errors(error),
-            ) from error
+        chat_request = await _parse_body(request, ChatRequest)
         message = chat_request.message
 
         await self._authenticate(token, caller, correlation_id, outcome)
@@ -304,11 +331,7 @@ class ChatPipeline:
             )
 
         result = await self._run_agent(run, fleet_request, user_lock, caller, outcome, started)
-        outcome.stop_reason = result.stop_reason
-        outcome.input_tokens = result.input_tokens
-        outcome.output_tokens = result.output_tokens
-        outcome.cache_read_tokens = result.cache_read_tokens
-        outcome.cache_write_tokens = result.cache_write_tokens
+        outcome.record_run(result)
         if result.approval is not None:
             kind = "needs_approval"
         elif result.refused:
@@ -317,20 +340,7 @@ class ChatPipeline:
             kind = "answered"
         else:
             kind = "incomplete"
-        return _ok(
-            correlation_id,
-            outcome,
-            ChatResponse(
-                answer=result.answer,
-                refused=result.refused,
-                tools_used=result.tools_used,
-                correlation_id=correlation_id,
-                needs_approval=None
-                if result.approval is None
-                else _needs_approval(result.approval),
-            ),
-            result=kind,
-        )
+        return _ok(correlation_id, outcome, _run_response(result, correlation_id), result=kind)
 
     async def _decide(
         self,
@@ -343,16 +353,7 @@ class ChatPipeline:
     ) -> JSONResponse:
         """`POST /assistant/v1/chat/approve`: a human's decision on a pending proposal."""
         outcome.stage = "body"
-        raw = await _read_body(request)
-        try:
-            body = ApprovalRequest.model_validate_json(raw)
-        except ValidationError as error:
-            raise Problem(
-                422,
-                "The request is invalid.",
-                outcome="invalid_body",
-                errors=validation_errors(error),
-            ) from error
+        body = await _parse_body(request, ApprovalRequest)
         approve = body.decision == "approve"
         outcome.decision = body.decision
 
@@ -412,24 +413,11 @@ class ChatPipeline:
                 ),
                 result=f"{decided.decision}d_after_error",
             )
-        outcome.stop_reason = result.stop_reason
-        outcome.input_tokens = result.input_tokens
-        outcome.output_tokens = result.output_tokens
-        outcome.cache_read_tokens = result.cache_read_tokens
-        outcome.cache_write_tokens = result.cache_write_tokens
+        outcome.record_run(result)
         return _ok(
             correlation_id,
             outcome,
-            ChatResponse(
-                answer=result.answer,
-                refused=result.refused,
-                tools_used=result.tools_used,
-                correlation_id=correlation_id,
-                needs_approval=None
-                if result.approval is None
-                else _needs_approval(result.approval),
-                decision_outcome=_decision_outcome(fleet_request),
-            ),
+            _run_response(result, correlation_id, _decision_outcome(fleet_request)),
             result="needs_approval" if result.approval is not None else f"{body.decision}d",
         )
 

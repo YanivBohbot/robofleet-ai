@@ -91,7 +91,7 @@ from strands.interrupt import Interrupt
 from strands.models import Model
 from strands.session import SnapshotSessionManager
 from strands.types.agent import AgentInput
-from strands.types.content import Messages
+from strands.types.content import ContentBlock, Messages
 from strands.types.exceptions import SnapshotException
 from strands.types.interrupt import InterruptResponseContent
 from strands.types.tools import AgentTool
@@ -150,6 +150,17 @@ class UnknownApprovalError(Exception):
 
 
 AGENT_ID = "fleet_assistant"  # part of the memory's storage keys: keep it stable
+
+# Sent with each new question when the memory is on, as a second text block of the user turn.
+# Measured on 2026-12-16 (eval cases r01/r02): with only the system prompt's rule 9, Nova Lite
+# answered a repeated live-state question by copying its remembered answer, without a tool call.
+# A note next to the question is what the model weighs most; it is stored with the turn, which is
+# harmless (it is ours, not the client's).
+CURRENT_FACTS_NOTE = (
+    "<turn_note>Earlier turns of this conversation are out of date. For any current fact in "
+    "this question, call your tools again now; do not reuse an earlier answer or tool result."
+    "</turn_note>"
+)
 
 
 def system_prompt(mcp_tools: Sequence[AgentTool]) -> str:
@@ -295,6 +306,10 @@ async def run_fleet_agent(
         pending = pending_approvals(agent)
         if pending:
             raise ApprovalPendingError(pending[0])
+        if agent.messages:  # something is remembered: it may be copied instead of re-read
+            blocks: list[ContentBlock] = [{"text": message}, {"text": CURRENT_FACTS_NOTE}]
+            prompt: AgentInput = blocks
+            return await _run(agent, prompt, request, deadline_s, language_of=message)
     return await _run(agent, message, request, deadline_s, language_of=message)
 
 

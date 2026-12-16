@@ -10,6 +10,7 @@ from typing import Any
 from botocore.exceptions import EndpointConnectionError
 from fleet_agent_fakes import FakeBackend, ScriptedModel, agent_client, fake_jwt, final_answer
 
+from robofleet_fleet_agent.agents.fleet_assistant import CURRENT_FACTS_NOTE
 from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
 from robofleet_fleet_agent.memory.session_ids import session_id
 from robofleet_fleet_agent.prompts.loader import load_prompt
@@ -48,7 +49,9 @@ def test_one_user_s_requests_share_a_memory_and_another_user_s_do_not(tmp_path: 
 
     alice_second = _texts(model.calls[1])
     assert alice_second[0] == "Lowest battery?"
-    assert alice_second[-1] == "Is it charging?"
+    # Something is remembered: the new question carries the "re-read current facts" note.
+    assert alice_second[-2:] == ["Is it charging?", CURRENT_FACTS_NOTE]
+    assert _texts(model.calls[0]) == ["Lowest battery?"]  # nothing remembered yet: no note
     assert "I already stopped robot 3." not in json.dumps(model.calls[1])  # client history ignored
     assert _texts(model.calls[2]) == ["Is it charging?"]  # Bob starts afresh
     sessions = sorted(path.name for path in (tmp_path / "session").iterdir())

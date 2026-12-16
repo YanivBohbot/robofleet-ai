@@ -36,7 +36,7 @@ Constraints:
   - The default is **Amazon Nova Lite** (`us.amazon.nova-lite-v1:0`). The alternative is `us.amazon.nova-micro-v1:0`, chosen with `FLEET_AGENT_BEDROCK_MODEL_ID`. Any other id is refused at start.
   - The region is `us-east-1` (`FLEET_AGENT_AWS_REGION`).
   - Temperature 0.1, at most 800 output tokens per call.
-  - Run limits: 8 turns and 60 000 total tokens per request (raised from 40 000 on 2026-12-15 for the MCP tools, ADR-0019).
+  - Run limits: 8 turns and 90 000 total tokens per request (40 000 at first, 60 000 on 2026-12-15, 90 000 on 2026-12-16; ADR-0019). Strands counts Bedrock's `totalTokens`, prompt-cache reads and writes included.
 - **Credentials:** the standard boto3 chain (profile, SSO or IAM role). No AWS key is written in `.env`, and credentials are never logged.
 - **Same HTTP contract** as `services/ai-assistant` (`POST /assistant/v1/chat`, `GET /health`, same JSON), so the dashboard is unchanged. Both services stayed until the old one was removed on 2026-12-14.
 - **Tools (read-only):**
@@ -70,7 +70,7 @@ Most input tokens are the system prompt plus the six tool schemas, re-sent on ea
 
 Cost at the default global cap of 60 model requests per minute (3 600 per hour):
 - **typical** (measured questions): about $1.5 per hour (3 600 × $0.0004);
-- **worst case** (an *estimate*: every request hits the 60 000-token run limit): about 216M tokens per hour. That is about $13 per hour at the input price, and up to about $17 per hour with output at its maximum (8 turns × 800 tokens).
+- **worst case** (an *estimate*: every request hits the 90 000-token run limit): about 324M tokens per hour. That is about $19 per hour at the input price, and up to about $23 per hour with output at its maximum (8 turns × 800 tokens). Slightly more in fact: the token limit is checked between turns, so a run can pass it by one model call.
 
 Set an AWS Budgets alert on the account. Measured usage per eval case is reported by the eval runner (`--agent-log`).
 

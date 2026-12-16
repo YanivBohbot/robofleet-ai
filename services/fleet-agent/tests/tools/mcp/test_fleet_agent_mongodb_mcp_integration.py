@@ -9,13 +9,13 @@ the read-only user; then these tests prove:
 - `fleet_agent_mcp_reader` can read the `fleet_agent` database and nothing else: no write, no
   `$out`, no other database, no `admin.system.users`;
 - the npm `mongodb-mcp-server` 3.5.0 started with OUR configuration (`tools/mcp/mongodb.py`)
-  offers exactly `find`, `count`, `aggregate` and `collection-schema`, even before the
-  client-side `tool_filters`: an upgrade that adds a tool fails here; it refuses `$where`, the
-  `admin` database and an `aggregate` that would write (`$out`);
+  offers exactly `find`, `count` and `collection-schema`, even before the client-side
+  `tool_filters`: an upgrade that adds a tool fails here; it refuses `$where`, the `admin`
+  database and the disabled `aggregate` (no `$out` through the server);
 - a real Strands agent (scripted model) calls `mongo_find` and `mongo_count` through the real
   server, and the model receives the results wrapped as tool data by the hook;
-- the question "How many major incidents does robot 3 have, and how do incidents split by
-  severity?" goes through `mongo_collection-schema`, `mongo_count` and `mongo_aggregate`.
+- the question "How many major incidents does robot 3 have, and how many overall?" goes
+  through `mongo_collection-schema` and `mongo_count` (one count per filter).
 The server tests are skipped when Node.js or `pnpm install`'s copy of the package is missing.
 """
 
@@ -151,11 +151,11 @@ def _client(urls: Urls) -> MCPClient:
 
 
 @needs_server
-def test_the_server_offers_exactly_the_four_chosen_tools(urls: Urls) -> None:
+def test_the_server_offers_exactly_the_three_chosen_tools(urls: Urls) -> None:
     client = _client(urls)
     with client:  # no filter, no prefix: the server's own list
         names = sorted(t.mcp_tool.name for t in client.list_tools_sync(prefix="", tool_filters={}))
-    assert names == ["aggregate", "collection-schema", "count", "find"]
+    assert names == ["collection-schema", "count", "find"]
 
 
 @needs_server
@@ -182,7 +182,7 @@ def test_the_server_refuses_server_side_javascript_and_other_databases(urls: Url
 
 
 @needs_server
-def test_an_aggregate_that_would_write_is_refused(urls: Urls) -> None:
+def test_the_disabled_aggregate_cannot_write(urls: Urls) -> None:
     client = _client(urls)
     with client:
         result = client.call_tool_sync(
@@ -206,7 +206,6 @@ def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
     tools = asyncio.run(start_mcp_tools(client))
     try:
         assert sorted(t.tool_name for t in tools) == [
-            "mongo_aggregate",
             "mongo_collection-schema",
             "mongo_count",
             "mongo_find",
@@ -241,7 +240,7 @@ def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
 
 
 @needs_server
-def test_a_counting_question_uses_schema_count_and_aggregate(urls: Urls) -> None:
+def test_a_counting_question_uses_schema_and_count(urls: Urls) -> None:
     """The scripted model plays what Nova Lite is expected to do for this question."""
     client = _client(urls)
     tools = asyncio.run(start_mcp_tools(client))
@@ -256,32 +255,19 @@ def test_a_counting_question_uses_schema_count_and_aggregate(urls: Urls) -> None
                     {**notes, "query": {"robot_id": "rbt-sim-amr-0003", "severity": "major"}},
                 )
             ],
-            [
-                tool_call(
-                    "mongo_aggregate",
-                    {
-                        **notes,
-                        "pipeline": [
-                            {"$group": {"_id": "$severity", "n": {"$sum": 1}}},
-                            {"$sort": {"_id": 1}},
-                        ],
-                    },
-                )
-            ],
-            [final_answer("Robot 3 has no major incident; 2 major, 1 info and 3 minor overall.")],
+            [tool_call("mongo_count", {**notes, "query": {"severity": "major"}})],
+            [final_answer("Robot 3 has no major incident; there are 2 major incidents overall.")],
         )
         answer, _request = run_agent(
             model,
-            message="How many major incidents does robot 3 have, and how do incidents split "
-            "by severity?",
+            message="How many major incidents does robot 3 have, and how many overall?",
             mcp_tools=tools,
         )
     finally:
         asyncio.run(stop_mcp_client(client))
-    assert answer.tools_used == ["mongo_collection-schema", "mongo_count", "mongo_aggregate"]
-    schema, counted, grouped = model.tool_results()
+    assert answer.tools_used == ["mongo_collection-schema", "mongo_count"]
+    schema, counted, overall = model.tool_results()
     assert schema.startswith('<tool_data source="mcp:mongo_collection-schema">')
     assert '"severity":{"types":[{"bsonType":"String"}]}' in schema
     assert '"count":0' in counted
-    groups = json.loads(grouped.split("\n")[1])["documents"]
-    assert groups == [{"_id": "info", "n": 1}, {"_id": "major", "n": 2}, {"_id": "minor", "n": 3}]
+    assert '"count":2' in overall

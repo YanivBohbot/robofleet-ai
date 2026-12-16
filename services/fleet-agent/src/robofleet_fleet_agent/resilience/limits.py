@@ -22,7 +22,11 @@ from types import TracebackType
 from strands.types.agent import Limits
 
 MAX_TURNS = 8  # one turn = one model call + the tools it asked for
-MAX_TOTAL_TOKENS = 60_000  # input + output, summed over the request's model calls
+# Input + output, summed over the request's model calls. Strands checks Bedrock's `totalTokens`,
+# which INCLUDES the prompt-cache reads and writes (`strands/agent/invocation_context.py`), so the
+# cache lowers the price of a call but not its weight here. Each call re-sends the system prompt
+# and every tool spec; 90k leaves room for 3 to 4 tool rounds (ADR-0019, 2026-12-16).
+MAX_TOTAL_TOKENS = 90_000
 MAX_STRUCTURED_OUTPUT_ATTEMPTS = 2
 MAX_OUTPUT_TOKENS_PER_CALL = 800  # set on the model (models/bedrock.py)
 MAX_ANSWER_CHARS = 4000  # the answer returned to the dashboard is cut here

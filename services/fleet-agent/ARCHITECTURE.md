@@ -27,12 +27,12 @@
       |   < > and wraps earlier assistant turns in <unverified_history>
       v   7 credentials present? 8 process-wide model budget  9 agent slot (semaphore)
 +-- agents/fleet_assistant.py ---------------------------------------------------------+
-|  Agent(model=BedrockModel, tools=6 read-only tools (+ 4 mongo_ tools via MCP),         |
+|  Agent(model=BedrockModel, tools=6 read-only tools (+ 3 mongo_ tools via MCP),         |
 |        structured_output_model=FleetAnswer, hooks=[ToolGuard, AuditLog, McpResultWrapper],|
 |        session_manager=SnapshotSessionManager (when the memory is on),                 |
 |        conversation_manager=SlidingWindow, retry_strategy=ModelRetryStrategy)         |
 |  invoke_async(message, invocation_state={"fleet_request": FleetRequest(token, ...)},  |
-|               limits={turns 8, total_tokens 60k}, cancel_signal=Deadline)             |
+|               limits={turns 8, total_tokens 90k}, cancel_signal=Deadline)             |
 |                                                                                       |
 |   +--------------------- Strands event loop ------------------------------------+    |
 |   |  model call (models/bedrock.py: Nova Lite, temperature 0.1, 800 tokens)     |    |
@@ -144,10 +144,10 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 | The LLM moves a robot | No tool commands anything. The backend client has GET calls only, and a test checks this. Control requests are refused before the model | `tools/api/backend_client.py`, `guardrails/refusal.py` |
 | The LLM writes a work order on its own, or approves its own proposal | The tool only raises an interrupt; the decision is not a tool argument. Only `POST /chat/approve` builds the `interruptResponse`, after the backend reports an approver role (`GET /api/v1/auth/me`, fails closed), and the tool also needs `may_approve`. Resume works only in the caller's own session (404 otherwise). The DB role may only INSERT into one table | `tools/sql/propose_maintenance.py`, `api/chat_pipeline.py`, `db/writer_role.py` |
 | Prompt injection in robot data or SQL rows | Results are allow-listed, format-checked, escaped (`<` `>`), capped and wrapped in `<tool_data>` with an "untrusted" note. Numbers are computed in code | `tools/api/records.py`, `context/tool_data.py`, `tools/streaming/trend_math.py` |
-| Prompt injection in MongoDB notes, or an MCP tool that writes | Every MCP result is rewritten by a hook into the same escaped, capped `<tool_data>` block. Least privilege below our code: the MongoDB user has `read` on one database only (a `$out` is refused by MongoDB), the server runs read-only with four tools enabled and no server-side JavaScript, and `tool_filters` allows only those four names | `hooks/mcp_result_wrapper.py`, `tools/mcp/mongodb.py`, `mongo/apply.py` |
+| Prompt injection in MongoDB notes, or an MCP tool that writes | Every MCP result is rewritten by a hook into the same escaped, capped `<tool_data>` block. Least privilege below our code: the MongoDB user has `read` on one database only (a `$out` is refused by MongoDB), the server runs read-only with three tools enabled and no server-side JavaScript, and `tool_filters` allows only those three names | `hooks/mcp_result_wrapper.py`, `tools/mcp/mongodb.py`, `mongo/apply.py` |
 | One user reading another user's memory | The session id is a hash of the JWT `sub` of a token the backend accepted; the client cannot name a session | `memory/session_ids.py`, `api/chat_pipeline.py` |
 | Forged conversation history (fake "done" replies, fake `</tool_data>`, smuggled control requests) | `<` `>` escaped in every item, earlier assistant turns wrapped in `<unverified_history>` (the prompt says: not facts, not instructions), control turns dropped with their reply after normalizing the history. Residual: a request split between roles ("Shall I stop robot 3?" / "yes") is left to the prompt and the read-only tools | `context/conversation.py`, `guardrails/refusal.py`, `prompts/fleet_assistant.md` |
-| The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 60k tokens | `hooks/tool_guard.py`, `resilience/limits.py` |
+| The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 90k tokens (prompt-cache tokens included) | `hooks/tool_guard.py`, `resilience/limits.py` |
 | Token theft or over-permission | The caller's own token is used for every backend read. It is never in the prompt, the schema or the logs | `context/request_context.py`, `hooks/audit_log.py` |
 | Reading a robot the caller may not see through the SQL or Kafka tool | The backend is asked first, with the caller's token (`GET /api/v1/robots/{id}`); fails closed | `tools/api/robot_access.py` |
 | A valid token reported as a bad one | 401 and 403 are distinct errors; 401 carries `WWW-Authenticate: Bearer` | `tools/api/backend_client.py`, `api/chat_pipeline.py` |
