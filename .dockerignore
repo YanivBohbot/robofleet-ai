@@ -1,0 +1,43 @@
+# Build context of every image is the repository root (pnpm and uv workspaces, ADR-0021 step K1).
+# Keep it small and secret-free: dependencies and build output are rebuilt inside the image.
+
+# VCS, CI and editor state
+.git
+.github
+.vscode
+.idea
+.claude
+.archify
+.remember
+
+# Secrets and local runtime state: never in an image
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/.fleet-agent-memory
+**/.demo-logs
+
+# Dependencies and build output (rebuilt in the build stages)
+**/node_modules
+**/.venv
+**/dist
+**/build
+**/coverage
+**/*.tsbuildinfo
+apps/backend/src/infrastructure/prisma/generated
+
+# Python caches
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+
+# Test output
+**/test-results
+**/playwright-report
+
+# Docs and the infrastructure that runs the images (not part of any image)
+docs
+infrastructure
