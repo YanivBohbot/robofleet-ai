@@ -23,6 +23,18 @@ curl -i http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/live -H "authorizat
 
 The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` and the six `SEED_*_PASSWORD` (one per role, plus `SEED_SIMULATOR_PASSWORD` for the simulator's service account). Prisma 7 does not read `.env` by itself; `prisma.config.ts` loads the root one when `DATABASE_URL` is not already set.
 
+
+### Container images (Kubernetes step K1, ADR-0021)
+
+[`Dockerfile`](Dockerfile) has two targets, built from the repository root (the pnpm workspace):
+
+```bash
+docker build -f apps/backend/Dockerfile --target runtime -t robofleet/backend:dev .          # node dist/main.js
+docker build -f apps/backend/Dockerfile --target migrate -t robofleet/backend-migrate:dev .  # prisma migrate deploy, then the seed
+```
+
+Both run as uid 10001 with `NODE_ENV=production`, so the published example `JWT_SECRET` is refused. Configuration comes from the environment only (the same variables as above; set `BACKEND_HOST=0.0.0.0` in a container). The migrate image ships the Prisma CLI and its schema engine (fetched at build time, never at run time); it needs `DATABASE_URL` and the six `SEED_*_PASSWORD`.
+
 ## Layout and boundaries
 
 | Path | Layer | May import |

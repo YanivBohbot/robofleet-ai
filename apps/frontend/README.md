@@ -24,6 +24,16 @@ Log in with a seeded user, for example `observer@robofleet.local` with `SEED_OBS
 | `test` | Vitest unit and component tests (jsdom). The root `pnpm test` runs it |
 | `test:e2e` | Playwright smoke test against the running stack (not in `pnpm test`, not in CI) |
 
+
+### Container image (Kubernetes step K1, ADR-0021)
+
+```bash
+docker build -f apps/frontend/Dockerfile -t robofleet/frontend:dev .   # from the repository root
+docker run --rm -p 127.0.0.1:8080:8080 robofleet/frontend:dev
+```
+
+The Vite build is served by nginx's unprivileged image (uid 101) on port 8080 ([`nginx/default.conf`](nginx/default.conf)). Any unknown path falls back to `index.html` (single-page app), `/assets/` files are cached for a year, and `index.html` is never cached. nginx does not proxy `/api` or `/assistant`: in the cluster the Gateway routes them (step K5), so on its own the image shows the login page only.
+
 ### Ports and proxy
 
 The browser only talks to the Vite server. Vite proxies two prefixes, so every call is same-origin and the backend needs no CORS configuration:

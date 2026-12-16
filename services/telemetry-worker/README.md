@@ -71,6 +71,15 @@ Exit codes:
 - `2`: configuration error. The message names the variable, never its value.
 - `3`: poison record.
 
+
+### Container image (Kubernetes step K1, ADR-0021)
+
+```bash
+docker build -f services/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .   # from the repository root
+```
+
+The image holds only a virtual environment (this package, the contracts and their locked dependencies) and runs as uid 10001. The entry point is `robofleet-telemetry-worker`; configuration comes from the environment. `docker stop` sends SIGTERM, so the clean stop above applies (exit code 0).
+
 ## Configuration (environment only, see `.env.example`)
 
 | Variable | Default | Meaning |

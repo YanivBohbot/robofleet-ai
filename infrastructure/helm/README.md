@@ -1,6 +1,6 @@
 # RoboFleet on Kubernetes (kind + Helm)
 
-> **Status: step K0 implemented** (2026-12-16): the local cluster and an empty chart. The platform itself is not deployed yet; steps K1 to K6 add it ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
+> **Status: steps K0 and K1 implemented** (2026-12-16): the local cluster, an empty chart and the container images. The platform itself is not deployed yet; steps K2 to K6 add it ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
 
 ## The two tools in one picture
 
@@ -55,6 +55,29 @@ kind delete cluster --name robofleet
 ```
 
 Measured on 2026-12-16: the node became Ready, `helm lint` passed, install, upgrade and rollback worked (`helm history` shows revisions 1 install, 2 upgrade, 3 "Rollback to 1"), and the empty cluster uses **657 MiB** of RAM.
+
+## Step K1: container images
+
+One Dockerfile per app, built from the repository root (the pnpm and uv workspaces). Multi-stage, base images pinned by tag and digest, numeric non-root user, no secret in any layer: configuration comes from the environment.
+
+| Image | Build | Size (measured 2026-12-16, disk / compressed) | User |
+|---|---|---|---|
+| backend | `docker build -f apps/backend/Dockerfile --target runtime -t robofleet/backend:dev .` | 572 MB / 124 MB | 10001 |
+| backend-migrate | `docker build -f apps/backend/Dockerfile --target migrate -t robofleet/backend-migrate:dev .` | 1.04 GB / 208 MB | 10001 |
+| telemetry-worker | `docker build -f services/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .` | 225 MB / 55 MB | 10001 |
+| simulator | `docker build -f robotics/python-simulator/Dockerfile -t robofleet/simulator:dev .` | 313 MB / 74 MB | 10001 |
+| fleet-agent | `docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .` | 1.05 GB / 266 MB | 10001 |
+| frontend | `docker build -f apps/frontend/Dockerfile -t robofleet/frontend:dev .` | 93 MB / 26 MB | 101 |
+
+Load them into the kind node (there is no registry, ADR-0021):
+
+```bash
+for i in backend backend-migrate telemetry-worker simulator fleet-agent frontend; do
+  kind load docker-image robofleet/$i:dev --name robofleet
+done
+```
+
+What it teaches: an image is a stack of read-only layers; a multi-stage build keeps compilers and caches out of the final image; a numeric `USER` lets Kubernetes enforce `runAsNonRoot`. CI (the `images` job) builds all six targets on every change to the apps and fails on any CRITICAL vulnerability (Trivy, ADR-0015); nothing is pushed.
 
 ## How the files fit
 
