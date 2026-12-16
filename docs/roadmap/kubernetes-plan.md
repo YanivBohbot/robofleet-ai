@@ -1,6 +1,6 @@
 # Kubernetes plan, and what the remaining phases would add
 
-> **Status: Proposed** (2026-12-16). Nothing in this plan is implemented. The decision is [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md). Each step is its own PR and starts only after the owner approves it; installing `kind` and Helm (and Calico, if needed) also needs the owner's approval.
+> **Status: in progress.** Step **K0 is implemented** (2026-12-16: kind cluster, empty Helm chart, see [infrastructure/helm/README.md](../../infrastructure/helm/README.md)); K1 to K6 are Proposed. The decision is [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md). Each step is its own PR and starts only after the owner approves it; installing `kind` and Helm (and Calico, if needed) also needs the owner's approval.
 
 Part 1 is the plan to run the platform on a local Kubernetes cluster. Part 2 lists the phases that stay Proposed: what each one would bring, and how it would fit into the cluster later.
 

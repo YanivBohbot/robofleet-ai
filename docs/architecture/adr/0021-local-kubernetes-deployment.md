@@ -1,6 +1,6 @@
 # ADR-0021: Deploy the platform to a local Kubernetes cluster (kind), packaged as a Helm chart
 
-- **Status:** Proposed
+- **Status:** Accepted (owner, 2026-12-16: PR #37 merged and step K0 started)
 - **Date:** 2026-12-16
 - **Implementation:** Phase 8 (subset; this ADR adds Kubernetes to that phase's scope), steps K0 to K6 of the [Kubernetes plan](../../roadmap/kubernetes-plan.md)
 
