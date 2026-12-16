@@ -40,6 +40,16 @@ Retries: login is retried only on `ConnectError` and `ConnectTimeout`, where no 
 
 The capabilities sent for every simulated robot are fixed (`SIM_CAPABILITIES` in `registration.py`). Changing them turns the next start into a 409 for each robot already registered.
 
+
+### Container image (Kubernetes step K1, ADR-0021)
+
+```bash
+docker build -f robotics/python-simulator/Dockerfile -t robofleet/simulator:dev .   # from the repository root
+docker run --rm robofleet/simulator:dev                                             # warehouse-1, 10 s, stdout
+```
+
+The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and it runs as uid 10001. Pass your own arguments to run it against Kafka (`scenarios/warehouse-1.yaml --sink kafka --duration-s 86400 --real-time-factor 1`). Until step K4, `SIM_API_BASE_URL` must still be a loopback address over plain HTTP.
+
 ## Layout
 
 | Module | Role |

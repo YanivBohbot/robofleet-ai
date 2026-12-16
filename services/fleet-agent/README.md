@@ -48,6 +48,15 @@ curl -s -X POST http://127.0.0.1:8100/assistant/v1/chat \
 
 Errors: 401 (`WWW-Authenticate: Bearer`) for a missing or refused token, **403** for a valid token whose role the backend refuses, 429 for the rate limits, 503 if the backend or Bedrock is down, 504 on the 30 s deadline.
 
+
+### Container image (Kubernetes step K1, ADR-0021)
+
+```bash
+docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .   # from the repository root
+```
+
+One image for the three commands: `robofleet-fleet-agent` (default), `robofleet-fleet-agent-db` and `robofleet-fleet-agent-mongo-db`. It runs as uid 10001 and ships the Node.js binary and the pinned `mongodb-mcp-server`, at the path `tools/mcp/mongodb.py` computes from the source tree (`/app/services/fleet-agent/mcp-servers/mongodb/node_modules/...`). `FLEET_AGENT_MEMORY_DIR` defaults to `/var/lib/fleet-agent/memory` in the image (writable by uid 10001; a volume in the cluster). Until step K6 the agent still binds 127.0.0.1 and accepts only loopback plain-HTTP URLs, so in a container `/health` answers from inside it only (`docker exec <container> python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8100/health').read())"`).
+
 ## Environment variables
 
 All are optional and documented in the root [`.env.example`](../../.env.example). The service reads no `.env` file itself: pass it with `uv run --env-file .env`.
