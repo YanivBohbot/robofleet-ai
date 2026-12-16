@@ -19,11 +19,18 @@ A seed user's password (here the admin's), shown only to you:
 {{- end }}
 {{- if .Values.apps.enabled }}
 
-The apps (backend, telemetry worker, simulator) are Deployments. Helm does not wait for them:
+The apps (backend, telemetry worker, simulator, frontend) are Deployments. Helm does not wait for them:
   kubectl rollout status deployment/backend -n {{ .Release.Namespace }}
-  kubectl get pods -n {{ .Release.Namespace }} -l 'app.kubernetes.io/component in (backend,telemetry-worker,simulator)'
-Reach the backend from the host (until the Gateway of step K5):
+  kubectl get pods -n {{ .Release.Namespace }} -l 'app.kubernetes.io/component in (backend,telemetry-worker,simulator,frontend)'
+{{- if .Values.gateway.enabled }}
+The Gateway (class "{{ .Values.gateway.className }}") routes / /api{{ if .Values.gateway.routes.assistant }} /assistant{{ end }}; check that it is Programmed:
+  kubectl get gateway,httproute -n {{ .Release.Namespace }}
+On kind, the dashboard is then at http://127.0.0.1:8080 (node port 30080, set in the implementation's values).
+{{- else }}
+Reach them from the host (no Gateway yet: gateway.enabled is false):
   kubectl port-forward -n {{ .Release.Namespace }} svc/backend 3000:3000    # then http://127.0.0.1:3000/health/ready
+  kubectl port-forward -n {{ .Release.Namespace }} svc/frontend 8081:8080   # then http://127.0.0.1:8081 (the dashboard, without /api)
+{{- end }}
 {{- end }}
 
 See what it created:

@@ -307,18 +307,86 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3000/api/v1/robots/li
 
 What it teaches: Deployment, ReplicaSet and rolling update (`maxSurge`/`maxUnavailable`, `Recreate`), Service and readiness, startup/readiness/liveness probes (HTTP and exec) and why liveness must not check dependencies, init containers for ordering, ConfigMaps with `envFrom` and the checksum annotation, requests and limits, `helm upgrade` and `helm rollback`.
 
+## Step K5: the dashboard and the entry point
+
+The dashboard is on **http://127.0.0.1:8080**, login included. One **Gateway** sends `/` to the dashboard and `/api` to the backend. **NGINX Gateway Fabric** (NGF) implements it; it is a third-party chart installed apart from ours. The login limit is global on the laptop, by decision (see below).
+
+| Object | What it is, and why |
+|---|---|
+| **Deployment** `frontend` + **Service** `frontend:8080` | The dashboard image of K1: the Vite build on unprivileged nginx (uid 101), `/assets/` cached for a year, any other unknown path answers `index.html` (single-page-app fallback). No ConfigMap and no secret. Probes on `/` (nginx answers it from its own files, no dependency). Read-only root filesystem; nginx writes its pid file and temp folders to a `/tmp` `emptyDir` |
+| **Gateway** `robofleet` | `templates/gateway/gateway.yaml`: one HTTP listener on port 80 (`gateway.listenerPort`), class `nginx` (`gateway.className`, the GatewayClass NGF's chart creates). Standard Gateway API v1 only. Off in `values.yaml`, on in `values-kind.yaml` |
+| **HTTPRoute** `frontend`, `api` (and `assistant` at K6) | `templates/gateway/httproutes.yaml`: `/` → `frontend:8080`, `/api` → `backend:3000`, `/assistant` → `fleet-agent:8100` (`gateway.routes.assistant: false` until K6). No prefix rewriting: the dashboard calls same-origin `/api/v1/...` and `/assistant/v1/...`, as through the Vite dev proxy. The longest prefix wins, so `/` takes only the rest. `/health/*` is outside `/api`, so it is never exposed |
+| NGF's **control plane** (namespace `nginx-gateway`) | Watches the Gateway API objects; for our Gateway it creates the **data plane**, Deployment and Service `robofleet-nginx` **in our namespace** (labels `app.kubernetes.io/instance=ngf`, not part of our release). The Service is a NodePort, fixed at 30080, which `infrastructure/kind/cluster.yaml` publishes on 127.0.0.1:8080 |
+| **CRDs** | The Gateway API v1.7.0 standard channel (10 CRDs and a `safe-upgrades` ValidatingAdmissionPolicy), cluster-wide |
+
+Why nginx in the frontend image does not proxy `/api` itself: on the frontend Service, `/api/v1/robots` answers `index.html` with 200 (the fallback). The Gateway's `/api` route must claim it first.
+
+### Install (once per cluster) and uninstall
+
+```bash
+# 1. Gateway API CRDs, pinned to the NGF release (v1.7.0, standard channel)
+kubectl kustomize "https://github.com/nginx/nginx-gateway-fabric/config/crd/gateway-api/standard?ref=v2.9.2" \
+  | kubectl apply --server-side -f -
+# 2. NGF from its official chart (ghcr.io), our values: NodePort 30080, measured limits, no telemetry
+helm install ngf oci://ghcr.io/nginx/charts/nginx-gateway-fabric --version 2.9.2 \
+  --namespace nginx-gateway --create-namespace \
+  -f infrastructure/helm/nginx-gateway-fabric/values-kind.yaml --wait
+kubectl get gatewayclass nginx                    # ACCEPTED True
+# 3. Our chart, as before (values-kind.yaml turns the Gateway on)
+kind load docker-image robofleet/frontend:dev --name robofleet
+node scripts/k8s-secrets.mjs
+helm upgrade --install robofleet infrastructure/helm/robofleet \
+  -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --timeout 12m
+kubectl get gateway,httproute -n robofleet        # PROGRAMMED True
+# Open http://127.0.0.1:8080 and log in (the admin's password: see NOTES / step K3)
+```
+
+Uninstall, in this order (our Gateway first, so NGF removes its data plane):
+
+```bash
+helm upgrade robofleet infrastructure/helm/robofleet -f infrastructure/helm/robofleet/values-kind.yaml \
+  -n robofleet --set gateway.enabled=false --timeout 12m
+helm uninstall ngf -n nginx-gateway
+# The CRDs stay: deleting them deletes every Gateway API object in the cluster. Only on purpose:
+# kubectl kustomize "https://github.com/nginx/nginx-gateway-fabric/config/crd/gateway-api/standard?ref=v2.9.2" | kubectl delete -f -
+```
+
+The login recipe of step K4 works through the Gateway: replace `http://127.0.0.1:3000` with `http://127.0.0.1:8080`, no port-forward needed.
+
+### The login limit is global on the laptop (decision, ADR-0021)
+
+The backend allows 5 logins per minute **per client address**. Behind the Gateway every browser has the same address, so it is 5 per minute **for everyone**: a sixth try answers `429` with `Retry-After: 60`. Wait a minute. Running the Playwright suite (3 specs log in) and using the dashboard at the same time can hit it. Trusting the Gateway's `X-Forwarded-For` would not help on kind: the data plane itself sees one address for every client (measured below). The option for a real deployment is described in ADR-0021.
+
+### Verified on 2026-12-16
+
+- `helm lint` (kind values, and default values): 0 failures. With the default values: 0 Gateway, 0 HTTPRoute; kind values: 1 Gateway, 2 HTTPRoutes; with the assistant route: 3. `helm template` fails with a clear message if `gateway.enabled=true` has no `gateway.className`.
+- **Frontend alone** (revision 16, through `kubectl port-forward svc/frontend`): `/` 200 `no-cache`; `/fleet/robot-1` 200 `index.html`; `/assets/index-<hash>.js` 200 `max-age=31536000, immutable`; `/assets/nope.js` 404. `id`: `uid=101(nginx) gid=101(nginx)`; entrypoint log `can not modify /etc/nginx/conf.d/default.conf (read-only file system?)`, as expected.
+- **NGF:** CRDs applied (bundle v1.7.0, standard), `helm install` deployed; the control plane Ready, the cert-generator Job Complete, GatewayClass `nginx` Accepted. Images: `ghcr.io/nginx/nginx-gateway-fabric:2.9.2` and `ghcr.io/nginx/nginx-gateway-fabric/nginx:2.9.2`.
+- **Our release with the Gateway** (revision 17, 79 s): Gateway `Accepted` and `Programmed`, listener `http` with 2 attached routes, `ResolvedRefs` True; HTTPRoutes `frontend` and `api` `Accepted` and `ResolvedRefs`. Service `robofleet-nginx` `NodePort 80:30080`.
+- **From the host, http://127.0.0.1:8080:** `/` 200 `text/html`; `/fleet/robot-1` 200; `/assets/nope.js` 404; `/api/v1/robots` without a token 401 `application/problem+json` (the backend, not `index.html`); `/health/ready` answers the dashboard's `index.html` (health not exposed). Admin login (password piped from the Secret, never printed): a token; `GET /api/v1/robots` 5 robots `rbt-sim-amr-0001` to `0005`; `GET /api/v1/robots/live` 5 robots `ONLINE`.
+- **Login limit:** after a quiet minute, 6 failed logins of a made-up account in a row: 5 × 401 then `429` `Retry-After: 60`. The backend logged `remoteAddress` `10.244.0.120` (the data plane pod) for every request.
+- **Client address through the kind port mapping** (a temporary NodePort Service, deleted after the test): with `externalTrafficPolicy: Local` (NGF's default) the pod saw `172.26.0.1`, the Docker network's gateway; with `Cluster`, `10.244.0.1` (SNAT).
+- **Hardening of NGF's pods** (chart defaults): control plane and data plane (and its init container) run as uid 101, `runAsNonRoot`, read-only root filesystem, `allowPrivilegeEscalation: false`, all capabilities dropped, `RuntimeDefault` seccomp. Nothing runs as root. The data plane sets the namespaced sysctl `net.ipv4.ip_unprivileged_port_start=0` (to listen on 80 without a capability), and both pods mount a ServiceAccount token (the control plane watches the API; why the data plane needs one was not checked: a K6 review item).
+- **Measured memory** (`crictl stats`): frontend 7.8 MB (limit 64 MiB); NGF control plane 32 MB idle, 31 MB after load; data plane (nginx + nginx-agent) 33 MB idle, **35 MB after 2,000 requests, 40 in parallel**. Limits set from that: 48 MiB request, 128 MiB limit each. Node container 2.85 GiB before K5, 3.17 to 3.37 GiB with the frontend and NGF.
+- nginx starts 8 workers in the frontend and in the data plane: `worker_processes auto` counts the node's 8 CPUs, not the CPU limit.
+
+What it teaches: a stateless Deployment with no configuration, a read-only root filesystem with an `emptyDir`, CRDs (an API added to the cluster), installing a third-party chart from an OCI registry, GatewayClass / Gateway / HTTPRoute and their status conditions, a controller that creates objects for you (the data plane), NodePort, why the client address is lost behind NAT, and keeping a chart installable when an optional API is missing (a feature flag around CRD-based objects).
+
 ## How the files fit
 
 | File | Role |
 |---|---|
 | `infrastructure/kind/cluster.yaml` | The cluster: one node, its image pinned by digest, node port 30080 published on **127.0.0.1**:8080 only (for the Gateway, step K5) |
 | `robofleet/Chart.yaml` | The chart's name and versions (`version` = the chart, `appVersion` = the platform) |
-| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3; `apps:` since K4) |
+| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3; `apps:` since K4; `gateway:` since K5) |
 | `robofleet/values-kind.yaml` | Only what differs on the laptop |
 | `robofleet/templates/_helpers.tpl` | The labels every object carries, the selector labels of each component, the shared container security settings |
 | `robofleet/templates/<store>/` | Step K2: one folder per store (`statefulset.yaml`, `services.yaml`) |
 | `robofleet/templates/jobs/` | Step K3: the four setup Jobs (Helm hooks); their shared settings are in `_helpers.tpl` |
 | `robofleet/templates/backend/`, `telemetry-worker/`, `simulator/` | Step K4: one folder per app (`deployment.yaml`, `configmap.yaml`, and the backend's `service.yaml`); their shared pod settings are `robofleet.appPodSpec` in `_helpers.tpl` |
+| `robofleet/templates/frontend/` | Step K5: the dashboard (`deployment.yaml`, `service.yaml`) |
+| `robofleet/templates/gateway/` | Step K5: the Gateway and its HTTPRoutes, rendered only when `gateway.enabled` is true |
+| `nginx-gateway-fabric/values-kind.yaml` | Step K5: our values for the third-party NGINX Gateway Fabric chart (node port, limits, telemetry off) |
 | `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, (K3) the seed and fleet agent role passwords, and (K4) the backend's JWT signing key (not part of the chart) |
 | `robofleet/templates/platform-info.yaml` | K0's only object: a ConfigMap saying what was installed |
 | `robofleet/templates/NOTES.txt` | What Helm prints after an install |

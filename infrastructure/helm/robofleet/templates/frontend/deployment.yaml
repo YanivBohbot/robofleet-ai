@@ -1,0 +1,78 @@
+{{- if and .Values.apps.enabled .Values.apps.frontend.enabled }}
+{{- $app := .Values.apps.frontend }}
+# Step K5. The dashboard: the Vite build served by unprivileged nginx (apps/frontend/Dockerfile and
+# apps/frontend/nginx/default.conf): fingerprinted /assets/ cached for a year, any other unknown
+# path answers index.html (single-page-app fallback). No settings and no secrets: the browser calls
+# same-origin /api and /assistant, which the Gateway routes to the backend and the fleet agent.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "frontend") | nindent 4 }}
+spec:
+  replicas: {{ $app.replicas }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "frontend") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # The new pod serves before the old one stops: no gap for the browser.
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "frontend") | nindent 8 }}
+    spec:
+      # The base image's unprivileged nginx user (uid and gid 101, `USER 101:101` in the Dockerfile).
+      {{- include "robofleet.appPodSpec" (dict "uid" 101) | nindent 6 }}
+      # Stop: containerd sends the image's STOPSIGNAL, SIGQUIT for nginx (graceful: open requests
+      # finish). Static files only, so a few seconds are enough.
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: frontend
+          image: "{{ .Values.images.frontend.repository }}:{{ .Values.images.frontend.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.connections.frontendPort }}
+          # nginx itself answers `/` (index.html from the pod's own files): no dependency, so the
+          # same check serves startup, readiness and liveness.
+          startupProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 2
+            failureThreshold: 15
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            {{- toYaml $app.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          # The unprivileged nginx.conf writes its pid file and every temp folder under /tmp; the
+          # root filesystem stays read-only (the entrypoint scripts that would edit /etc/nginx skip
+          # it, as it is not writable).
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+{{- end }}

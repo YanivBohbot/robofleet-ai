@@ -68,8 +68,15 @@ What makes this hard today:
      - `/api` → backend (its global prefix);
      - `/assistant` → fleet agent.
    - Health endpoints are not routed.
-   - The implementation is chosen at K5 after a test on Windows. Candidates are Envoy Gateway, or the one built into [cloud-provider-kind](https://github.com/kubernetes-sigs/cloud-provider-kind). The latter needs an administrator shell on Windows.
-   - Its Service is a fixed NodePort that the kind port mapping targets, on `127.0.0.1` only.
+   - The implementation was chosen at K5 (owner, 2026-12-16): **NGINX Gateway Fabric 2.9.2** (Apache-2.0), from its official chart `oci://ghcr.io/nginx/charts/nginx-gateway-fabric`, in its own namespace `nginx-gateway`, with the Gateway API **v1.7.0 standard-channel** CRDs pinned to its release. Why it over the other candidates:
+     - its chart and images are on ghcr.io; Envoy Gateway's and Traefik's default images are on Docker Hub, whose pull limit already blocks our CI;
+     - it needs only the standard channel; Envoy Gateway installs the experimental channel by default;
+     - the fixed node port is a value of its chart (`nginx.service.nodePorts`); Envoy Gateway needs a patch through its own `EnvoyProxy` resource, and Traefik's listener port must equal its entrypoint port;
+     - it creates the data plane (nginx) in the Gateway's namespace, which keeps the K6 NetworkPolicies in one namespace;
+     - measured: 32 MB for the control plane and 35 MB for the data plane under load;
+     - [cloud-provider-kind](https://github.com/kubernetes-sigs/cloud-provider-kind) needs an administrator shell on Windows, and Istio or Cilium are too heavy for the laptop.
+   - Its Service is a fixed NodePort (30080) that the kind port mapping targets, on `127.0.0.1` only. Its product telemetry is turned off.
+   - Our chart holds only the standard `Gateway` and `HTTPRoute` objects, behind `gateway.enabled` (off by default), so it still installs on a cluster without the CRDs.
 6. **Configuration and secrets.**
    - Non-secret settings go in **ConfigMaps**.
    - Secrets go in **Secrets**, made by a script. **The script generates fresh values** (JWT secret, database passwords). It does not copy the published development values of `.env.example`.
@@ -127,7 +134,16 @@ The chart alone is not enough. These code changes are part of the plan, each in 
 3. **Backend: decide, do not ignore.**
    - The login throttle is keyed by client IP. Behind the Gateway every browser shares the data plane's IP, so the limit becomes 5 logins per minute **for everyone**. Playwright runs and a second user will hit 429.
    - Either the backend trusts the Gateway's forwarded address (an Express `trust proxy` setting limited to the Gateway, which is a security review item), or the limit is accepted as global on the laptop and documented.
-   - The choice is made at K5.
+   - **Decision (owner, 2026-12-16, at K5): the limit is accepted as global on the laptop. No code change.** Measured on kind:
+     - the backend sees every browser as the data plane pod's address;
+     - even the data plane cannot see the real client: through Docker Desktop's port mapping, every client arrives as the Docker network's gateway (`172.26.0.1`) with `externalTrafficPolicy: Local`, or as the node's SNAT address (`10.244.0.1`) with `Cluster`. Trusting `X-Forwarded-For` would therefore only forward that one address;
+     - this is not new: the host-run backend listens on 127.0.0.1, so every local client already shares one address there.
+     - A sixth login inside a minute answers 429 with `Retry-After: 60`, for everyone. The simulator logs in to `backend:3000` from its own pod address, so it has its own count.
+   - **For a real deployment (not done, needs approval and a security review):**
+     - the backend gets a setting, off by default, that turns on Express's `trust proxy` for the Gateway data plane's addresses only. `@nestjs/throttler` keys on `req.ip`, so the guard does not change;
+     - pods have no stable address, so the trusted range would be the pod network. That is only safe once the K6 NetworkPolicies allow `backend:3000` from the Gateway, the simulator and the fleet agent only; before that, any pod could forge `X-Forwarded-For`;
+     - the Gateway must see the real client, which needs a real load balancer in front of it, not a laptop port mapping;
+     - a per-client limit at the Gateway is required anyway before any exposure beyond the host (see the ADR-0017 relation above).
 
 `BACKEND_HOST` and the telemetry worker need no change.
 

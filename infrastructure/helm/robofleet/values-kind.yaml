@@ -1,10 +1,11 @@
 # Values for the local kind cluster (infrastructure/kind/cluster.yaml). Only what differs from
 # values.yaml goes here.
 #
-#   for i in backend-migrate fleet-agent backend telemetry-worker simulator; do  # K3 and K4 images
+#   for i in backend-migrate fleet-agent backend telemetry-worker simulator frontend; do  # K3-K5 images
 #     kind load docker-image robofleet/$i:dev --name robofleet
 #   done
 #   node scripts/k8s-secrets.mjs        # before every upgrade: adds missing keys, keeps the others
+#   # step K5, once: the Gateway API CRDs and NGINX Gateway Fabric (see its values-kind.yaml)
 #   helm upgrade --install robofleet infrastructure/helm/robofleet \
 #     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace \
 #     --timeout 12m
@@ -25,3 +26,14 @@ images:
   # The images exist only inside the node (`kind load docker-image`). `Never` fails at once with
   # ErrImageNeverPull if one was not loaded, instead of a slow, failing pull from Docker Hub.
   pullPolicy: Never
+
+# Step K5: the entry point, http://127.0.0.1:8080. Needs the Gateway API CRDs and NGINX Gateway
+# Fabric installed first (infrastructure/helm/nginx-gateway-fabric/values-kind.yaml): without them
+# the upgrade fails with "no matches for kind Gateway".
+gateway:
+  enabled: true
+  # The GatewayClass NGINX Gateway Fabric's chart creates.
+  className: nginx
+  # Its node port 30080 maps to this listener port (nginx.service.nodePorts in its values).
+  listenerPort: 80
+  # The fleet agent route stays off until step K6 deploys it (values.yaml).

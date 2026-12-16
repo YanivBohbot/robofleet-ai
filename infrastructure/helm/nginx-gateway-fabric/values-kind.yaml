@@ -1,0 +1,36 @@
+# Values for NGINX Gateway Fabric (the Gateway API implementation of step K5, ADR-0021) on the
+# local kind cluster. Third-party chart, installed apart from ours, pinned by version:
+#
+#   kubectl kustomize "https://github.com/nginx/nginx-gateway-fabric/config/crd/gateway-api/standard?ref=v2.9.2" \
+#     | kubectl apply --server-side -f -          # Gateway API v1.7.0, standard channel
+#   helm install ngf oci://ghcr.io/nginx/charts/nginx-gateway-fabric --version 2.9.2 \
+#     --namespace nginx-gateway --create-namespace -f infrastructure/helm/nginx-gateway-fabric/values-kind.yaml
+#
+# Chart and images come from ghcr.io (not Docker Hub, so no Docker Hub pull limit). The chart
+# creates the GatewayClass `nginx`; our chart's Gateway (gateway.className) uses it. For each
+# Gateway, the control plane creates an nginx Deployment and Service in the Gateway's namespace.
+nginxGateway:
+  # On by default: it reports usage to F5. A laptop learning cluster sends nothing out.
+  productTelemetry:
+    enable: false
+  # The control plane (watches Gateway API objects, configures nginx). The chart sets no default.
+  # Measured 2026-12-16 (crictl stats): 32 MB idle, 31 MB after 2,000 requests.
+  resources:
+    requests: { cpu: 50m, memory: 48Mi }
+    limits: { cpu: 500m, memory: 128Mi }
+
+nginx:
+  # The data plane, one per Gateway: nginx plus nginx-agent in one container (the chart sets no
+  # default). Measured 2026-12-16: 33 MB idle, 35 MB after 2,000 requests (40 in parallel).
+  container:
+    resources:
+      requests: { cpu: 50m, memory: 48Mi }
+      limits: { cpu: 500m, memory: 128Mi }
+  service:
+    # No load balancer on kind: a NodePort, fixed at 30080, the port infrastructure/kind/cluster.yaml
+    # publishes on 127.0.0.1:8080 (never 0.0.0.0). It maps to our Gateway's listener port 80
+    # (gateway.listenerPort in our chart); a node port that matches no listener is ignored.
+    type: NodePort
+    nodePorts:
+      - port: 30080
+        listenerPort: 80

@@ -13,7 +13,7 @@ clusterDomain: cluster.local
 
 # Step K0: a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried on their own.
 platformInfo:
-  message: 'RoboFleet chart installed. Step K4: the stores, their setup Jobs, the backend, the telemetry worker and the simulator.'
+  message: 'RoboFleet chart installed. Step K5: the stores, their setup Jobs, the backend, the telemetry worker, the simulator and the dashboard.'
 
 # Step K2: the four stores, each a single-replica StatefulSet with the image and version pinned in
 # infrastructure/compose/compose.yaml (the source of truth). A cloud values file can set
@@ -98,6 +98,10 @@ images:
   simulator:
     repository: robofleet/simulator
     tag: dev
+  # Step K5.
+  frontend:
+    repository: robofleet/frontend
+    tag: dev
 
 # How pods reach the stores and the backend: the ClusterIP Services, by their short name (the pods
 # run in the same namespace). Not secret: the passwords are in the Secret. The one source of truth
@@ -115,6 +119,10 @@ connections:
   # its in-cluster rule allows plain HTTP to that form only.
   backendHost: backend
   backendPort: 3000
+  # Step K5: the dashboard's Service, and the fleet agent's (deployed at step K6).
+  frontendPort: 8080
+  fleetAgentHost: fleet-agent
+  fleetAgentPort: 8100
 
 # Step K3: the one-off setup Jobs (templates/jobs/), run as Helm hooks after an install and before
 # every upgrade, in this order (each waits for the previous one): Kafka topics, Prisma migrations
@@ -172,10 +180,10 @@ jobs:
       requests: { cpu: 50m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }
 
-# Step K4: the applications, each a Deployment (templates/<app>/). `apps.enabled: false` drops all
-# three, `apps.<name>.enabled: false` one of them. Each reads its non-secret settings from its own
+# Steps K4-K5: the applications, each a Deployment (templates/<app>/). `apps.enabled: false` drops all
+# four, `apps.<name>.enabled: false` one of them. Each reads its non-secret settings from its own
 # ConfigMap (a change there rolls only that app, through the pod's checksum/config annotation) and
-# its secrets from stores.secretName.
+# its secrets from stores.secretName (the dashboard has neither: static files only).
 apps:
   enabled: true
 
@@ -225,3 +233,37 @@ apps:
     waitResources:
       requests: { cpu: 10m, memory: 32Mi }
       limits: { cpu: 200m, memory: 96Mi }
+
+  # Step K5: the dashboard, static files on unprivileged nginx (apps/frontend/Dockerfile, uid 101)
+  # with a single-page-app fallback. No proxying in nginx: the Gateway sends /api and /assistant
+  # straight to the backend and the fleet agent, so every browser call stays same-origin.
+  frontend:
+    enabled: true
+    # Stateless: more replicas are safe (each serves the same files).
+    replicas: 1
+    resources:
+      requests: { cpu: 10m, memory: 16Mi }
+      limits: { cpu: 250m, memory: 64Mi }
+
+# Step K5: the entry point, standard Gateway API v1 resources only (templates/gateway/): one Gateway
+# and its HTTPRoutes, no prefix rewriting (the dashboard calls same-origin /api/v1/... and
+# /assistant/v1/..., as through the Vite dev proxy). OFF by default: the Gateway API CRDs and an
+# implementation (its controller and GatewayClass) must be installed first, after the owner's
+# approval (ADR-0021); with the flag on and no CRDs, `helm upgrade` fails ("no matches for kind").
+# Node port 30080 (mapped by infrastructure/kind/cluster.yaml to 127.0.0.1:8080) is NOT set here:
+# the standard resources have no field for it, so it goes in the implementation's install values.
+gateway:
+  enabled: false
+  # The GatewayClass the implementation's chart creates (e.g. `nginx` for NGINX Gateway Fabric).
+  className: ''
+  # The listener's port. Its meaning depends on the implementation: NGINX Gateway Fabric maps it to
+  # a node port (nginx.service.nodePorts[].listenerPort); Traefik needs its entrypoint port (8000).
+  listenerPort: 80
+  routes:
+    # `/` -> frontend (every path the other routes do not claim: the longest prefix wins).
+    frontend: true
+    # `/api` -> backend:3000. Its /health/* paths are outside /api, so they stay cluster-internal.
+    api: true
+    # `/assistant` -> fleet-agent:8100. Off until step K6 deploys the fleet agent: a route to a
+    # missing Service answers 500 and marks the route ResolvedRefs=False.
+    assistant: false
