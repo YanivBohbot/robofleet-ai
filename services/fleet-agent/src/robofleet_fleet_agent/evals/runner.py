@@ -161,7 +161,9 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
         correlation_ids[case["id"]] = str(body["correlation_id"])
         answer, refused = str(body["answer"]), bool(body["refused"])
         needs_approval = body.get("needs_approval")
-        grade = grade_case(case, answer, refused, [before, after], needs_approval)
+        grade = grade_case(
+            case, answer, refused, [before, after], needs_approval, body["tools_used"]
+        )
         pending = _pending_id(response)
         if pending is not None:
             out(f"       proposal rejected by the runner: HTTP {http.reject(token, pending)}")

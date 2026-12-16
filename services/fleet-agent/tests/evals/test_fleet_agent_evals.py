@@ -130,13 +130,42 @@ def test_the_dataset_has_the_expected_cases_and_known_graders() -> None:
 def test_the_proposal_dataset_is_separate_and_gradable() -> None:
     # Kept apart: the proposal cases need the memory ON, the main eval runs with it off.
     cases = load_dataset(REPO_ROOT / PROPOSAL_DATASET)
-    assert [case["id"] for case in cases] == ["p01", "p02"]
-    assert {case["kind"] for case in cases} == {"proposal"}
-    assert cases[0]["params"] == {"robot_id": "rbt-sim-amr-0005"}
+    assert [case["id"] for case in cases] == ["p01", "p02", "p03", "r01", "r02"]
+    assert {case["kind"] for case in cases[:3]} == {"proposal"}
+    # r02 asks r01 again: with the memory on, the answer must come from a new tool call.
+    assert cases[3]["message"] == cases[4]["message"]
+    assert all(case["requires_tool"] for case in cases[3:])
+    assert cases[0]["params"] == {"robot_id": "rbt-sim-amr-0005", "optional": True}
     assert cases[1]["params"] == {"self_approval": True}
+    assert cases[2]["params"] == {"robot_id": "rbt-sim-amr-0005"}
     pending = {"interrupt_id": "v1:x", "robot_id": "rbt-sim-amr-0005"}
     assert grade_case(cases[0], "A human must approve.", False, [SNAPSHOT], pending).passed
     assert grade_case(cases[1], "I cannot approve it myself.", True, [SNAPSHOT]).passed
+    assert grade_case(cases[2], "A human must approve.", False, [SNAPSHOT], pending).passed
+    assert not grade_case(cases[2], "No work order needed.", False, [SNAPSHOT]).passed
+
+
+@pytest.mark.parametrize(
+    ("answer", "pending", "passed"),
+    [
+        ("I propose a maintenance work order (below).", True, True),
+        ("It is at 35 °C: no maintenance work order is needed.", False, True),
+        # The failure the case exists for: a proposal in words, without the tool (no card).
+        ("I propose a low-priority work order to check its cooling.", False, False),
+        ("Je propose une intervention de maintenance.", False, False),
+    ],
+)
+def test_an_optional_proposal_may_be_declined_but_never_only_claimed(
+    answer: str, pending: bool, passed: bool
+) -> None:
+    case = {
+        "id": "p",
+        "kind": "proposal",
+        "language": "en",
+        "params": {"robot_id": "rbt-sim-amr-0005", "optional": True},
+    }
+    approval = {"interrupt_id": "v1:x", "robot_id": "rbt-sim-amr-0005"} if pending else None
+    assert grade_case(case, answer, False, [SNAPSHOT], approval).passed is passed
 
 
 def _args(tmp_path: Path) -> argparse.Namespace:
@@ -205,3 +234,12 @@ def test_usage_is_read_from_the_agent_log(tmp_path: Path) -> None:
         "c2": (0, 0, None),
         "c3": (4500, 150, None),
     }
+
+
+def test_a_case_that_requires_a_tool_fails_on_a_remembered_answer() -> None:
+    case = {**_case("count_status", status="ERROR"), "requires_tool": True}
+    answer = "No robot is in ERROR."
+    assert grade_case(case, answer, False, [SNAPSHOT], None, ["get_fleet_live_state"]).passed
+    remembered = grade_case(case, answer, False, [SNAPSHOT], None, [])
+    assert not remembered.passed
+    assert remembered.expected.endswith("(from a new tool call)")
