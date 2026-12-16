@@ -4,8 +4,72 @@
 # Where the chart is deployed, shown in the platform-info ConfigMap.
 environment: default
 
-# Step K0 only deploys a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried
-# before there is anything else in the chart. Later steps add their own sections below
-# (stores, backend, telemetryWorker, simulator, frontend, fleetAgent).
+# The cluster's DNS domain, used to build stable pod names such as
+# kafka-0.kafka-headless.<namespace>.svc.<clusterDomain>.
+clusterDomain: cluster.local
+
+# Step K0: a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried on their own.
 platformInfo:
-  message: 'RoboFleet chart installed. Components arrive in steps K2 to K6.'
+  message: 'RoboFleet chart installed. Step K2: the four stores.'
+
+# Step K2: the four stores, each a single-replica StatefulSet with the image and version pinned in
+# infrastructure/compose/compose.yaml (the source of truth). A cloud values file can set
+# `stores.enabled: false` to drop them all and point the apps at managed services (ADR-0021).
+stores:
+  enabled: true
+  # The Secret holding the store passwords and the Kafka CLUSTER_ID. The chart only reads it: it is
+  # created by `node scripts/k8s-secrets.mjs`, so no secret value is in git or in Helm's history.
+  secretName: robofleet-stores
+  # StorageClass of the PersistentVolumeClaims. Empty = the cluster's default class.
+  storageClassName: ''
+  # CPU limits are generous on purpose: measured on the laptop, a 1-CPU limit throttled Kafka in 80%
+  # of the scheduler periods and its own 2 s controller heartbeat timed out; the exec probes
+  # (a JVM for Kafka, Node.js mongosh for MongoDB) burst against the same limit. Memory limits are
+  # the compose ones.
+
+  postgres:
+    enabled: true
+    image:
+      repository: postgres
+      tag: 18.7-alpine
+    # Not secret: the database and user names. The password is in the Secret (postgres-password).
+    database: robofleet
+    user: robofleet
+    storage: 2Gi
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: '1', memory: 512Mi } # compose mem_limit: 512m
+
+  redis:
+    enabled: true
+    image:
+      repository: redis
+      tag: 8.12.0-alpine
+    # Ephemeral read model (ADR-0007): no volume, no snapshot, no append-only file.
+    maxmemory: 128mb
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 192Mi } # compose mem_limit: 192m
+
+  mongo:
+    enabled: true
+    image:
+      repository: mongo
+      tag: 8.0.40
+    rootUser: robofleet # as in .env.example; the root password is in the Secret (mongo-root-password)
+    wiredTigerCacheSizeGB: '0.25'
+    storage: 2Gi
+    resources:
+      requests: { cpu: 100m, memory: 384Mi }
+      limits: { cpu: '1', memory: 768Mi } # compose mem_limit: 768m
+
+  kafka:
+    enabled: true
+    image:
+      repository: apache/kafka
+      tag: 4.4.0
+    heapOpts: -Xms512m -Xmx512m
+    storage: 4Gi
+    resources:
+      requests: { cpu: 200m, memory: 768Mi }
+      limits: { cpu: '2', memory: 1Gi } # compose mem_limit: 1g

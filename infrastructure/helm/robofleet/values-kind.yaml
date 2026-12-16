@@ -1,6 +1,18 @@
 # Values for the local kind cluster (infrastructure/kind/cluster.yaml). Only what differs from
 # values.yaml goes here.
 #
-#   helm install robofleet infrastructure/helm/robofleet \
+#   node scripts/k8s-secrets.mjs        # once: the stores' Secret (step K2)
+#   helm upgrade --install robofleet infrastructure/helm/robofleet \
 #     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace
 environment: kind
+
+stores:
+  # kind's only StorageClass: the local-path provisioner, a folder inside the node container.
+  storageClassName: standard
+  # Small disks: the node's folder lives in Docker Desktop's virtual disk.
+  postgres:
+    storage: 1Gi
+  mongo:
+    storage: 1Gi
+  kafka:
+    storage: 2Gi

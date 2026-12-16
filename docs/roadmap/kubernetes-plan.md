@@ -1,6 +1,6 @@
 # Kubernetes plan, and what the remaining phases would add
 
-> **Status: in progress.** Step **K0 is implemented** (2026-12-16: kind cluster, empty Helm chart, see [infrastructure/helm/README.md](../../infrastructure/helm/README.md)); step **K1 is implemented** (2026-12-16: Dockerfiles for the five apps plus the migrate target, and a CI job that builds and scans them); K2 to K6 are Proposed. The decision is [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md). Each step is its own PR and starts only after the owner approves it; installing `kind` and Helm (and Calico, if needed) also needs the owner's approval.
+> **Status: in progress.** Step **K0 is implemented** (2026-12-16: kind cluster, empty Helm chart, see [infrastructure/helm/README.md](../../infrastructure/helm/README.md)); step **K1 is implemented** (2026-12-16: Dockerfiles for the five apps plus the migrate target, and a CI job that builds and scans them); step **K2 is implemented** (2026-12-16: the four stores as StatefulSets in our chart, the `scripts/k8s-secrets.mjs` Secret script, persistence and cross-pod Kafka checks); K3 to K6 are Proposed. The decision is [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md). Each step is its own PR and starts only after the owner approves it; installing `kind` and Helm (and Calico, if needed) also needs the owner's approval.
 
 Part 1 is the plan to run the platform on a local Kubernetes cluster. Part 2 lists the phases that stay Proposed: what each one would bring, and how it would fit into the cluster later.
 

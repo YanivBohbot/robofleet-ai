@@ -1,0 +1,35 @@
+{{- if and .Values.stores.enabled .Values.stores.postgres.enabled }}
+# Step K2. Two Services for PostgreSQL:
+# - `postgres-headless` (clusterIP: None) gives the StatefulSet's pod its stable DNS name,
+#   postgres-0.postgres-headless.<namespace>.svc. The StatefulSet requires one (serviceName).
+# - `postgres` is the address the apps use: a stable virtual IP in front of the pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-headless
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "postgres") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "postgres") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "postgres") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "postgres") | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+{{- end }}

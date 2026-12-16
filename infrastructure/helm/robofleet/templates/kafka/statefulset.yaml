@@ -1,0 +1,159 @@
+{{- if and .Values.stores.enabled .Values.stores.kafka.enabled }}
+{{- $kafka := .Values.stores.kafka }}
+{{- $podDns := printf "kafka-0.kafka-headless.%s.svc.%s" .Release.Namespace .Values.clusterDomain }}
+# Step K2. Kafka as ONE KRaft node (broker and controller in the same process), a StatefulSet with
+# its own PersistentVolumeClaim (data-kafka-0) for the logs and the cluster metadata.
+# Same image, settings, heap and memory limit as compose, with two differences:
+# - it advertises its stable pod DNS name instead of `kafka` and 127.0.0.1;
+# - there is no host listener: host tools use `kubectl port-forward` (ADR-0021).
+# Topics are created by a Job in step K3 (auto-create is off).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "kafka") | nindent 4 }}
+spec:
+  serviceName: kafka-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "kafka") | nindent 6 }}
+  template:
+    metadata:
+      # Only the stable labels: a chart version label here would restart the store on every chart bump.
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "kafka") | nindent 8 }}
+    spec:
+      # Kubernetes injects KAFKA_SERVICE_HOST, KAFKA_PORT... for the `kafka` Service by default, and
+      # this image turns EVERY KAFKA_* variable into a broker property (checked: `port=tcp://...`
+      # and `service.host=...` end up in server.properties). Turn the injection off.
+      enableServiceLinks: false
+      # Room for a controlled shutdown (the log is flushed and closed cleanly).
+      terminationGracePeriodSeconds: 60
+      # The image's `appuser` is uid/gid 1000 and the image already runs as it.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kafka
+          image: "{{ $kafka.image.repository }}:{{ $kafka.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: KAFKA_NODE_ID
+              value: '1'
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            - name: KAFKA_LISTENERS
+              value: CONTROLLER://:29093,PLAINTEXT://:19092
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: PLAINTEXT://{{ $podDns }}:19092
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: PLAINTEXT
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 1@{{ $podDns }}:29093
+            # Fixed in the Secret, so the volume formatted with it is accepted after every restart.
+            - name: CLUSTER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: kafka-cluster-id
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
+            # Single node: every internal topic has replication factor 1 (as compose).
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: '1'
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: '1'
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: '1'
+            - name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR
+              value: '1'
+            - name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR
+              value: '1'
+            - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+              value: '0'
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: 'false'
+            - name: KAFKA_HEAP_OPTS
+              value: {{ $kafka.heapOpts | quote }}
+          ports:
+            - name: kafka
+              containerPort: 19092
+            - name: controller
+              containerPort: 29093
+          # The probe tool is a second JVM inside the same memory limit: give it a small heap
+          # instead of inheriting the broker's 512 MB. It bootstraps on 127.0.0.1, then follows the
+          # advertised pod name, so Ready also proves that the advertised listener resolves.
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - KAFKA_HEAP_OPTS=-Xmx128m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:19092 > /dev/null 2>&1
+            periodSeconds: 10
+            timeoutSeconds: 15
+            failureThreshold: 18
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - KAFKA_HEAP_OPTS=-Xmx128m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:19092 > /dev/null 2>&1
+            # Every 30 s: each run starts a JVM (about 1 CPU for a few seconds on the laptop).
+            periodSeconds: 30
+            timeoutSeconds: 15
+            failureThreshold: 3
+          # Liveness only checks the port: a slow JVM tool start must never get the broker killed.
+          livenessProbe:
+            tcpSocket:
+              port: kafka
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml $kafka.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+            # The root filesystem is read-only. The image's start script writes the final
+            # server.properties and log4j files to /opt/kafka/config; the JVM writes to /tmp, the
+            # start scripts to /opt/kafka/logs.
+            - name: config
+              mountPath: /opt/kafka/config
+            - name: logs
+              mountPath: /opt/kafka/logs
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "robofleet.selectorLabels" (dict "root" $ "component" "kafka") | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.stores.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $kafka.storage }}
+{{- end }}

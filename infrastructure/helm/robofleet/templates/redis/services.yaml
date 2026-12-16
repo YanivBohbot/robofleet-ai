@@ -1,0 +1,33 @@
+{{- if and .Values.stores.enabled .Values.stores.redis.enabled }}
+# Step K2. Two Services for Redis: `redis-headless` gives the StatefulSet's pod its stable DNS name
+# (required by the StatefulSet), `redis` is the stable address the apps use.
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-headless
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "redis") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "redis") | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "redis") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "redis") | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+{{- end }}
