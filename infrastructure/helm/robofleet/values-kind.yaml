@@ -1,0 +1,6 @@
+# Values for the local kind cluster (infrastructure/kind/cluster.yaml). Only what differs from
+# values.yaml goes here.
+#
+#   helm install robofleet infrastructure/helm/robofleet \
+#     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace
+environment: kind

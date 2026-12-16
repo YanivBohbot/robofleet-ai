@@ -1,0 +1,5 @@
+# Files Helm leaves out of the packaged chart.
+.DS_Store
+*.swp
+*.bak
+*.tmp

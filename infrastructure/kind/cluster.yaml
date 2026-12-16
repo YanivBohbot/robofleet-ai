@@ -1,0 +1,21 @@
+# kind cluster for the local Kubernetes deployment (ADR-0021, step K0).
+#
+#   kind create cluster --config infrastructure/kind/cluster.yaml
+#   kind delete cluster --name robofleet
+#
+# One node (a Docker container) that is both the control plane and the worker: enough for a
+# laptop with 16 GB of RAM. See infrastructure/helm/README.md for the walkthrough.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: robofleet
+nodes:
+  - role: control-plane
+    # Pinned by digest, as the kind v0.33.0 release notes require for images built for a release.
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    # The only way in from the host: node port 30080 (the Gateway, step K5) on 127.0.0.1:8080.
+    # listenAddress is explicit: kind's default is 0.0.0.0, which would expose it to the network.
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8080
+        listenAddress: 127.0.0.1
+        protocol: TCP

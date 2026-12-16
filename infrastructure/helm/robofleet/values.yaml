@@ -1,0 +1,11 @@
+# Default values of the RoboFleet chart. A values file per environment overrides only what
+# differs (values-kind.yaml for the laptop). Templates read these as {{ .Values.<key> }}.
+
+# Where the chart is deployed, shown in the platform-info ConfigMap.
+environment: default
+
+# Step K0 only deploys a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried
+# before there is anything else in the chart. Later steps add their own sections below
+# (stores, backend, telemetryWorker, simulator, frontend, fleetAgent).
+platformInfo:
+  message: 'RoboFleet chart installed. Components arrive in steps K2 to K6.'

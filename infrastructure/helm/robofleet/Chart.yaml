@@ -1,0 +1,10 @@
+# The RoboFleet Helm chart (ADR-0021). One chart for the whole platform; each component gets its
+# own folder under templates/ as the steps K2 to K6 add it.
+apiVersion: v2
+name: robofleet
+description: RoboFleet AI on Kubernetes (local kind cluster, production-like, not production)
+type: application
+# The chart's own version: bump it when the templates change.
+version: 0.1.0
+# The version of the platform it deploys.
+appVersion: '0.1.0'
