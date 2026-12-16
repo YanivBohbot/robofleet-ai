@@ -16,7 +16,7 @@ flowchart TD
     evals["evals/: 13 cases, deterministic graders"]
     main["main.py: tracing refusal, uvicorn 127.0.0.1"]
     config["config/: FLEET_AGENT_* settings, JSON logs"]
-    api["api/: FastAPI routes, chat_pipeline order, limits, token cache"]
+    api["api/: FastAPI app, pipeline/ step order, security/ limits and token cache, contract/"]
     guard["guardrails/: control pre-check, fixed answers"]
 
     subgraph agentbox["Strands Agent assembled per request - agents/fleet_assistant.py"]
@@ -63,7 +63,7 @@ flowchart TD
 |---|---|---|---|
 | `main.py` | Entry point: JSON logs, refuse to start if a tracing export variable is set, uvicorn on 127.0.0.1 | Telemetry: the spans go nowhere, `OTEL_SDK_DISABLED=true` | `main.py` |
 | `config/` | `FLEET_AGENT_*` settings (pydantic-settings), JSON log format | none | `settings.py`, `json_logs.py` |
-| `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, token cache, problem details | Strands exceptions mapped to HTTP | `routes.py`, `chat_pipeline.py`, `rate_limit.py`, `token_cache.py` |
+| `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, token cache, problem details | Strands exceptions mapped to HTTP | `app.py`, `pipeline/steps.py`, `security/rate_limits.py`, `security/token_cache.py` |
 | `guardrails/` | Deterministic FR/EN refusal of control requests, fixed answers | none (runs before the model) | `refusal.py`, `fixed_answers.py` |
 | `agents/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `invoke_async`, `structured_output_model`, `callback_handler=None` | `fleet_assistant.py`, `answer.py` |
 | `prompts/` | System prompt as a Markdown file, header comment stripped | `system_prompt` | `fleet_assistant.md`, `loader.py` |
@@ -81,10 +81,10 @@ Each Strands API in this table was checked in the installed package `strands-age
 
 ## Source of truth
 
-Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70`:
+Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
 
 - [`main.py`](../../services/fleet-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [`config/json_logs.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/json_logs.py)
-- [`api/routes.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes.py), [`api/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/chat_pipeline.py), [`api/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py)
+- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py), [`api/pipeline/steps.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/steps.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py)
 - [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py), [`guardrails/fixed_answers.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/fixed_answers.py)
 - [`agents/fleet_assistant.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/fleet_assistant.py), [`agents/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/answer.py)
 - [`prompts/fleet_assistant.md`](../../services/fleet-agent/src/robofleet_fleet_agent/prompts/fleet_assistant.md), [`prompts/loader.py`](../../services/fleet-agent/src/robofleet_fleet_agent/prompts/loader.py), [`models/bedrock.py`](../../services/fleet-agent/src/robofleet_fleet_agent/models/bedrock.py)

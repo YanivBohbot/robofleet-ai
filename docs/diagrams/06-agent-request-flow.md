@@ -1,6 +1,6 @@
 # 06. Fleet agent: the path of one question
 
-> **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). The diagram follows the code order in `api/chat_pipeline.py`, not a simplified order.
+> **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). The diagram follows the code order in `api/pipeline/steps.py`, not a simplified order.
 
 A chat question goes through 19 numbered steps. The cheap checks come first: token shape, the per-token limit, the body, and then the backend token check, done before any money is spent on the model. A deterministic guardrail refuses robot-control requests before the model sees them. Only then does a new Strands `Agent` run the Bedrock loop: model call, `ToolGuard` hook, read-only tool, `tool_data` wrapping, repeated until the model calls `FleetAnswer`. Red boxes are checks: the tag shows the HTTP status a check answers when it stops the request. Step 15 is the exception, because it cancels only one tool call and the run goes on.
 
@@ -89,7 +89,7 @@ flowchart TD
   - 403: the token is valid but the backend refuses its role (6).
   - 503: backend down (6, 16), no AWS credentials (9), a Bedrock or model error during the run (14, 18).
   - 504: the 30 s deadline, which starts at step 3, or the agent's own deadline 2 s before it.
-  - 500: any unexpected error, with a generic body (`api/routes.py`).
+  - 500: any unexpected error, with a generic body (`api/app.py`).
   - uvicorn also answers a plain-text 503 by itself past 32 open connections (`main.py`); this is not drawn.
 - **200 answers that are not normal answers:**
   - the pre-check refusal (8), `refused=true`, with no Bedrock call and no cost;
@@ -103,11 +103,11 @@ flowchart TD
 
 ## Source of truth
 
-Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70`:
+Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
 
-- [`api/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/chat_pipeline.py): the step order, `chat`, `_answer`, `_check_token`, the error mapping
-- [`api/routes.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes.py): the route, generic 500, AWS credentials at startup
-- [`api/auth.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/auth.py), [`api/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/schemas.py), [`api/rate_limit.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/rate_limit.py), [`api/token_cache.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/token_cache.py), [`api/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/problems.py)
+- [`api/pipeline/steps.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/steps.py): the step order, `chat`; [`api/pipeline/chat.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat.py): `answer`, `_conversation`; [`api/security/access_check.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/access_check.py): `AccessCheck.authenticate`, `_check_token`; [`api/contract/error_mapping.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
+- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py): the route, generic 500, AWS credentials at startup
+- [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/security/token_cache.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/token_cache.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py)
 - [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py): default limits (10, 120, 60 per minute; 4 runs; TTL 60 s)
 - [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py): `is_control_request`, `drop_control_turns`
 - [`context/conversation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/conversation.py), [`context/request_context.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/request_context.py), [`context/tool_data.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/tool_data.py)
