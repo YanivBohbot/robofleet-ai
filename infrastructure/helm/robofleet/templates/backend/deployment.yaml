@@ -1,0 +1,103 @@
+{{- if and .Values.apps.enabled .Values.apps.backend.enabled }}
+{{- $app := .Values.apps.backend }}
+{{- $c := .Values.connections }}
+{{- $pg := .Values.stores.postgres }}
+# Step K4. The NestJS backend (modular monolith, ADR-0002): REST API under /api/v1, health at the
+# root. A Deployment: stateless pods behind the `backend` Service, replaced one by one on a change.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "backend") | nindent 4 }}
+spec:
+  replicas: {{ $app.replicas }}
+  # The ReplicaSets kept for `kubectl rollout undo` (Helm's own rollback does not need them).
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "backend") | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Start the new pod first and stop the old one only once the new one is Ready: no gap.
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "backend") | nindent 8 }}
+      annotations:
+        # A ConfigMap change does not restart the pods that read it. Its hash in the pod template
+        # does: a new value gives a new template, so a rolling update.
+        checksum/config: {{ include (print $.Template.BasePath "/backend/configmap.yaml") . | sha256sum }}
+    spec:
+      # The backend image's user (uid 10001, K1).
+      {{- include "robofleet.appPodSpec" (dict "uid" 10001) | nindent 6 }}
+      # SIGTERM: Nest's shutdown hooks close the HTTP server, the pg pool and the Redis client
+      # (ADR-0012); a few seconds. 30 s leaves room for in-flight requests.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: backend
+          image: "{{ .Values.images.backend.repository }}:{{ .Values.images.backend.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: backend-config
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: postgres-password
+            # Built by Kubernetes from the variable above (as in the backend-migrate Job): the pod
+            # spec and Helm's release keep the literal "$(POSTGRES_PASSWORD)".
+            - name: DATABASE_URL
+              value: "postgresql://{{ $pg.user }}:$(POSTGRES_PASSWORD)@{{ $c.postgresHost }}:{{ $c.postgresPort }}/{{ $pg.database }}"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: redis-password
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: backend-jwt-secret
+          ports:
+            - name: http
+              containerPort: {{ $c.backendPort }}
+          # /health/live: the process serves HTTP (no dependency checked, so a database outage never
+          # restarts a healthy backend). /health/ready: PostgreSQL and Redis answer; while they do
+          # not, the pod leaves the Service's endpoints but keeps running.
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $app.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

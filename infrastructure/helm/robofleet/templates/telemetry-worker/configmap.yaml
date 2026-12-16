@@ -1,0 +1,22 @@
+{{- if and .Values.apps.enabled .Values.apps.telemetryWorker.enabled }}
+{{- $app := .Values.apps.telemetryWorker }}
+{{- $c := .Values.connections }}
+# Step K4. The telemetry worker's non-secret settings (services/telemetry-worker/README.md), read
+# with `envFrom`. Its only secret, REDIS_PASSWORD, comes from the Secret in the Deployment.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: telemetry-worker-config
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "telemetry-worker") | nindent 4 }}
+data:
+  # The bootstrap Service; the broker then advertises its pod name
+  # (kafka-0.kafka-headless.<namespace>.svc.<clusterDomain>:19092), which every pod resolves.
+  KAFKA_BOOTSTRAP_SERVERS: {{ $c.kafkaBootstrap | quote }}
+  TELEMETRY_GROUP_ID: {{ $app.groupId | quote }}
+  REDIS_URL: "redis://{{ $c.redisHost }}:{{ $c.redisPort }}"
+  # On the /tmp emptyDir (read-only root filesystem). The probes read its age.
+  WORKER_HEALTH_FILE: /tmp/robofleet-telemetry-worker.health
+  TELEMETRY_COMMIT_EVERY_RECORDS: {{ $app.commitEveryRecords | quote }}
+  TELEMETRY_COMMIT_INTERVAL_MS: {{ $app.commitIntervalMs | quote }}
+{{- end }}
