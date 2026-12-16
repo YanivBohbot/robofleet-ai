@@ -1,6 +1,6 @@
 # RoboFleet AI diagrams
 
-Eight diagrams that explain RoboFleet AI from end to end: the platform, its data flow, its users, how it runs, and the Strands fleet agent (how a question is answered, how the agent is built and how it is protected).
+Ten diagrams that explain RoboFleet AI from end to end: the platform, its data flow, its users, how it runs, and the Strands fleet agent (how a question is answered, how the agent is built and how it is protected).
 
 Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archify), a Mermaid version that GitHub renders, the files it was checked against, and status notes. Every element was checked against the code at commit `d205db3`. **Implemented** parts are drawn as built; parts that are only designed are labelled **Proposed**. The interactive HTML viewer next to each page adds dark/light themes and source links on every box (download it and open it in a browser).
 
@@ -23,6 +23,8 @@ Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archif
 | 6 | [Request flow](06-agent-request-flow.md) | What happens to one question, from the bearer token to the answer, and where can it be stopped? |
 | 7 | [Components](07-agent-components.md) | How is the agent built, folder by folder, and which Strands concepts does each part use? |
 | 8 | [Security layers](08-agent-security.md) | Which protections does the agent have, what does each block, and what risks remain? |
+| 9 | [Architecture overview](09-fleet-agent-architecture.svg) (SVG only, commit `8c85d9b`) | What surrounds the agent: checks, guardrail, hooks, tools, memory, the data sources and the one write path? |
+| 10 | [Question and approval flow](10-fleet-agent-approval-flow.svg) (SVG only, commit `8c85d9b`) | How does a question get answered, and how does a maintenance proposal get approved by a human before anything is written? |
 
 ## The rules every diagram shows
 

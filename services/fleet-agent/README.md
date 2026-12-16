@@ -11,6 +11,12 @@
 
 How a question flows through the code, and which Strands concept lives in which file: [ARCHITECTURE.md](ARCHITECTURE.md).
 
+![Fleet agent architecture](../../docs/diagrams/09-fleet-agent-architecture.svg)
+
+![Fleet agent flow: a read-only question, then a maintenance proposal approved by a human](../../docs/diagrams/10-fleet-agent-approval-flow.svg)
+
+Both diagrams were checked against the code at commit `8c85d9b`.
+
 ## Run it
 
 Needs: the backend running and seeded (see the root [CLAUDE.md](../../CLAUDE.md) commands), and AWS credentials in the standard boto3 chain (`aws configure`, `AWS_PROFILE`, or an IAM role) with access to the Nova models in `us-east-1`. Without credentials the service still starts: `/health` works and control requests are refused, but every other chat request answers 503 `llm_not_configured`.
