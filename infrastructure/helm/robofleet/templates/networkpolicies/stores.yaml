@@ -54,7 +54,8 @@ spec:
 {{- end }}
 {{- if .Values.stores.mongo.enabled }}
 ---
-# MongoDB: the fleet agent (its MongoDB MCP child) and its MongoDB setup Job.
+# MongoDB: the fleet agent (its MongoDB MCP child) and its MongoDB setup Job, and (Phase 2 step H1)
+# the telemetry history store's setup Job. The telemetry worker itself joins in step H2.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -70,6 +71,7 @@ spec:
     - from:
         {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "fleet-agent") | nindent 8 }}
         {{- include "robofleet.npJobPeer" (dict "root" $ "job" "fleet-agent-mongo-db") | nindent 8 }}
+        {{- include "robofleet.npJobPeer" (dict "root" $ "job" "telemetry-mongo-db") | nindent 8 }}
       ports:
         - protocol: TCP
           port: mongo

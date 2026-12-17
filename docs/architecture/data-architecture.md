@@ -1,6 +1,6 @@
 # Data Architecture
 
-> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), the telemetry worker writes the Redis `live:v1` keys (P1-10), and the backend reads them read-only (P1-11). MongoDB comes in Phase 2. Last updated 2026-12-09. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
+> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), the telemetry worker writes the Redis `live:v1` keys (P1-10), and the backend reads them read-only (P1-11). The MongoDB `telemetry` history store and its writer user exist (Phase 2 step H1, 2026-12-17); nothing writes samples yet (step H2, Proposed). Last updated 2026-12-17. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
 
 ## 1. Ownership: one writer per store
 
@@ -9,7 +9,7 @@
 | Postgres schema `identity` | backend `auth` module | — | users, roles, password hashes | durable |
 | Postgres schema `fleet` | backend `fleet` module | — | robots (**implemented**, P1-07); sites, `robot_lifecycle_events`, `processed_events` (proposed) | durable |
 | Postgres `mission`, `control`, `incident`, `outbox` (P4) | owning module | — | missions, sessions, commands, incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
-| MongoDB db `telemetry` (P2) | telemetry-worker | analytics (read-only user, P4+) | time-series `samples`, `diagnostics` documents | TTL 30 days (proposed) |
+| MongoDB db `telemetry` (P2) | telemetry-worker, as `telemetry_writer` (custom role `telemetry_samples_writer`: `insert` on `telemetry.samples` only). Created by its setup command `robofleet-telemetry-worker-db` (**implemented**, H1); the samples writes are H2 (proposed) | analytics (read-only user, P4+) | time-series `samples` (**implemented**, empty until H2); `diagnostics` documents (proposed) | TTL 30 days on `ingested_at` (`TELEMETRY_HISTORY_TTL_S`, implemented) |
 | Postgres schema `fleet_agent` | fleet agent's `robofleet-fleet-agent-db` (migrations, seed) | fleet agent (`fleet_agent_reader`: SELECT on `maintenance_event` only) | FICTIONAL maintenance events | durable (demo data) |
 | Local directory `FLEET_AGENT_MEMORY_DIR` (default `.fleet-agent-memory/`, gitignored) | fleet agent (Strands `SnapshotSessionManager` on `LocalFileStorage`, ADR-0019) | fleet agent only | one JSON conversation snapshot per user (hash of the JWT `sub`) | never purged automatically; delete the directory to forget |
 | MongoDB db `fleet_agent` | fleet agent's `robofleet-fleet-agent-mongo-db` (seed only) | MongoDB MCP server as `fleet_agent_mcp_reader` (role `read` on this db only, ADR-0019) | FICTIONAL `incident_notes`, `shift_reports` | durable (demo data) |
@@ -88,21 +88,39 @@ erDiagram
 
 ### MongoDB time-series (Phase 2)
 
+**The store is implemented (step H1, 2026-12-17)** by the worker's one-off setup command `robofleet-telemetry-worker-db` (`services/telemetry-worker/src/robofleet_telemetry_worker/mongo_setup.py`), run as a MongoDB administrator: by hand against compose, as the Helm hook Job `telemetry-mongo-db` (weight 40) in the cluster. The running worker never needs admin rights. What it creates, idempotently:
+
 ```js
+// database `telemetry` (same mongod as `fleet_agent`: two databases, two owners)
 db.createCollection("samples", {
-  timeseries: { timeField: "occurred_at", metaField: "meta", granularity: "seconds" },
-  expireAfterSeconds: 2592000 // 30 days (proposed)
+  timeseries: { timeField: "ingested_at", metaField: "meta", granularity: "seconds" },
+  expireAfterSeconds: 2592000 // 30 days, TELEMETRY_HISTORY_TTL_S
 });
-// meta = { robot_id, site_id, schema_version }; measurements flattened from the payload
-// secondary index for per-robot range queries:
-db.samples.createIndex({ "meta.robot_id": 1, occurred_at: -1 });
+// a robot's history by event time; NOT unique (time-series collections do not support it)
+db.samples.createIndex({ "meta.robot_id": 1, occurred_at: -1 }, { name: "meta_robot_id_occurred_at" });
+// MongoDB 6.3+ also adds { meta: 1, ingested_at: 1 } by itself on a new time-series collection.
+// then the role, then the user: the writer never exists before the time-series collection
+db.createRole({ role: "telemetry_samples_writer", roles: [],
+                privileges: [{ resource: { db: "telemetry", collection: "samples" }, actions: ["insert"] }] });
+db.createUser({ user: "telemetry_writer", pwd: <TELEMETRY_MONGO_WRITER_PASSWORD>,
+                roles: [{ role: "telemetry_samples_writer", db: "telemetry" }], mechanisms: ["SCRAM-SHA-256"] });
 ```
 
-To verify in Phase 2 against the MongoDB docs:
-- whether unique indexes are supported on time-series collections (assumed **no**, so dedup happens in Redis);
-- granularity and bucketing options in the installed MongoDB version.
+- **Time field `ingested_at`, not `occurred_at`** (decision D3 of the [Phase 2 plan](../roadmap/phase-2-plan.md)). A time-series TTL counts from the time field. The simulator's clock starts on 2026-01-01, so a TTL on the event time would delete every simulated document within a minute. `ingested_at` is the worker's wall clock at insert; `occurred_at` stays a normal, indexed field. Cost: range queries on event time cannot use bucket pruning (fine at 15 events/s).
+- **Re-runs:** an existing `samples` keeps its data; only its TTL is realigned (`collMod`, which takes no other option for a time-series collection). A collection of another shape (not time-series, another `timeField`, `metaField` or `granularity`) cannot be converted in place, so the command stops (exit 1) without touching it. The role's privileges and the writer's password and roles are reset on every run, from the environment (in the cluster, the Secret key `telemetry-mongo-writer-password`).
+- **Proposed document shape (written from H2):** `{ ingested_at, occurred_at, event_id, event_type, meta: { robot_id, site_id, schema_version }, ...measurements flattened from the payload }`. Heartbeats are stored too, with no measurements, so the history shows gaps.
+- **Least privilege (after the H1 security review):** `telemetry_writer` has one custom role, `telemetry_samples_writer`, whose only privilege is `insert` on `telemetry.samples`. No `find`: H2 only inserts, and dedupe (H3) is in Redis. Testcontainers-tested on `mongo:8.0.40`:
+  - `insert_many` into the time-series collection works with that privilege alone; the buckets collection `system.buckets.samples` needs no privilege of its own;
+  - `find`, `update_one`, `delete_many`, `drop`, `create_index`, `create_collection` and an insert into another `telemetry` collection all get code 13 "unauthorized", as does any read or write on another database (`fleet_agent`, `admin`, any other).
+- **Measured limit: implicit creation.** The `insert` action alone lets an insert into a **missing** `samples` create it implicitly, as a plain collection with no TTL; no privilege can forbid that. Two guards: the setup command creates the collection, then the role, then the user, so on a fresh store the writer never exists before the time-series collection; and if an administrator drops `samples` while the worker runs, the next setup run sees the plain collection and stops (exit 1). Both are Testcontainers-tested. H2 could also check the collection type at worker start (it would need `listCollections` on `telemetry`); not decided.
+- **Isolation is by database and user, not by process:** one mongod serves both owners. A noisy telemetry writer can slow the fleet agent's reads. Accepted on a laptop; noted for Phase 8.
 
-**Writes** are batched with `insert_many(ordered=False)`. A batch closes at 500 documents or 200 ms, whichever comes first (tunable in the Phase 8 benchmarks).
+Verified against the MongoDB manual (time-series automatic removal, `collMod`, secondary-index limitations, built-in roles) and the installed pymongo 4.20.3 (`Database.create_collection` forwards `timeseries` and `expireAfterSeconds`):
+
+- unique indexes are **not** supported on time-series collections, so dedup happens in Redis (H3);
+- secondary indexes on a `metaField` subfield and on a measurement field (`occurred_at`) are supported.
+
+**Writes (step H2, proposed)** are batched with `insert_many(ordered=False)`. A batch closes at 500 documents or 200 ms, whichever comes first (tunable in the Phase 8 benchmarks).
 
 ### Redis key contract `live:v1` (Phase 1)
 
@@ -175,7 +193,7 @@ flowchart LR
 |---|---|---|
 | Kafka `robot.telemetry.v1` | 24 h | `retention.ms` |
 | Kafka lifecycle / alerts / incidents / missions / commands | 7 / 14 / 30 / 30 / 30 days | `retention.ms` |
-| Mongo telemetry samples | 30 days | TTL (`expireAfterSeconds`) |
+| Mongo telemetry samples | 30 days (implemented in H1, configurable) | Time-series TTL (`expireAfterSeconds`) on `ingested_at`, `TELEMETRY_HISTORY_TTL_S` |
 | Aggregates (Phase 4+) | 1 year | Analytics store (to decide: Postgres rollup tables or Mongo `$merge`) |
 | Postgres audit (commands, sessions, incidents) | ≥ 1 year | Partition by month (Phase 8) |
 | Redis live and dedupe | Minutes | TTL and overwrite |

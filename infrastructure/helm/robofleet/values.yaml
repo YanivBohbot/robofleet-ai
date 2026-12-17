@@ -126,7 +126,8 @@ connections:
 
 # Step K3: the one-off setup Jobs (templates/jobs/), run as Helm hooks after an install and before
 # every upgrade, in this order (each waits for the previous one): Kafka topics, Prisma migrations
-# then the seed, the fleet agent's PostgreSQL setup, its MongoDB setup. Every Job is idempotent, so
+# then the seed, the fleet agent's PostgreSQL setup, its MongoDB setup, and (Phase 2 step H1) the
+# telemetry worker's MongoDB history store. Every Job is idempotent, so
 # each `helm upgrade` runs them again safely. They read their passwords from stores.secretName.
 jobs:
   enabled: true
@@ -173,6 +174,21 @@ jobs:
   fleetAgentMongoDb:
     enabled: true
     # mongosh (Node.js) in the wait container needs more than the default wait budget.
+    waitResources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+
+  # Phase 2 step H1: the telemetry worker's MongoDB history store (`robofleet-telemetry-worker-db`,
+  # worker image): database `telemetry`, time-series `samples`, user telemetry_writer.
+  telemetryMongoDb:
+    enabled: true
+    # TELEMETRY_HISTORY_TTL_S: the samples' TTL on `ingested_at` (decision D3), 30 days. Changing it
+    # here realigns the existing collection on the next `helm upgrade` (collMod).
+    ttlSeconds: 2592000
+    # mongosh (Node.js) in the wait container, as for fleetAgentMongoDb.
     waitResources:
       requests: { cpu: 50m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }
