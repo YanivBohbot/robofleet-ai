@@ -1,0 +1,35 @@
+{{- if and .Values.apps.enabled .Values.apps.fleetAgent.enabled }}
+{{- $app := .Values.apps.fleetAgent }}
+{{- $c := .Values.connections }}
+# Step K6. The fleet agent's non-secret settings (services/fleet-agent/README.md, .env.example),
+# read with `envFrom`. Its secrets (the three connection URLs' passwords, the AWS credentials) come
+# from Secrets in the Deployment.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fleet-agent-config
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "fleet-agent") | nindent 4 }}
+data:
+  # The in-cluster mode (ADR-0021 code change 1, off by default, refused outside a pod): bind
+  # 0.0.0.0 (the Gateway's data plane is another pod), and accept plain http to the backend and no
+  # TLS to MongoDB for a Service's ABSOLUTE name only, with its trailing dot (as the simulator).
+  FLEET_AGENT_IN_CLUSTER: 'true'
+  FLEET_AGENT_PORT: {{ $c.fleetAgentPort | quote }}
+  FLEET_AGENT_BACKEND_URL: "http://{{ $c.backendHost }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}.:{{ $c.backendPort }}"
+  FLEET_AGENT_KAFKA_BOOTSTRAP_SERVERS: {{ $c.kafkaBootstrap | quote }}
+  # Amazon Bedrock (ADR-0017): the model id must be one the code allows (Nova Lite or Micro).
+  FLEET_AGENT_BEDROCK_MODEL_ID: {{ $app.bedrockModelId | quote }}
+  FLEET_AGENT_AWS_REGION: {{ $app.awsRegion | quote }}
+  # The conversation memory (ADR-0019) on the PersistentVolumeClaim: an absolute path, so it does
+  # not depend on the working directory. Pending proposals (ADR-0020) live there too.
+  FLEET_AGENT_MEMORY_ENABLED: 'true'
+  FLEET_AGENT_MEMORY_DIR: {{ $app.memory.mountPath | quote }}
+  # No instance metadata service: without credentials boto3's chain would otherwise try it (a
+  # network call to 169.254.169.254 from the pod) before it gives up. Credentials come only from
+  # the robofleet-aws Secret (scripts/k8s-aws-credentials.mjs) or nowhere (chat answers 503).
+  AWS_EC2_METADATA_DISABLED: 'true'
+  # The read-only root filesystem: Python, boto3 and the MongoDB MCP server (a Node.js child that
+  # inherits HOME) write under $HOME, an emptyDir.
+  HOME: /tmp
+{{- end }}

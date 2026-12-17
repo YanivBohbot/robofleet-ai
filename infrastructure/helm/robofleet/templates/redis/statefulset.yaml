@@ -24,6 +24,8 @@ spec:
         {{- include "robofleet.selectorLabels" (dict "root" $ "component" "redis") | nindent 8 }}
     spec:
       enableServiceLinks: false
+      # Step K6 (K4 review): no API token in the pod. No store calls Kubernetes.
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       # The image's `redis` user is uid 999, gid 1000.
       securityContext:

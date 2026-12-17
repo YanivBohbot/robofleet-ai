@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (owner, 2026-12-16: PR #37 merged and step K0 started)
 - **Date:** 2026-12-16
-- **Implementation:** Phase 8 (subset; this ADR adds Kubernetes to that phase's scope), steps K0 to K6 of the [Kubernetes plan](../../roadmap/kubernetes-plan.md)
+- **Implementation:** Phase 8 (subset; this ADR adds Kubernetes to that phase's scope), steps K0 to K6 of the [Kubernetes plan](../../roadmap/kubernetes-plan.md). K0 to K6 implemented (K6 on 2026-12-17, see "K6 notes" below). The K6 NetworkPolicies are in the chart but **not enforced on the laptop** and untested for effect (owner decision "option 3", 2026-12-17); a real Bedrock answer is not verified (owner's credentials)
 
 ## Context and problem
 
@@ -96,7 +96,7 @@ What makes this hard today:
      - Egress from the agent:
        - DNS to kube-dns;
        - the backend, PostgreSQL, Kafka and MongoDB;
-       - TCP 443 to addresses outside the cluster.
+       - TCP 443 to public IPv4 addresses (private, link-local and shared ranges excluded after the K6 security review).
 
        Core NetworkPolicy has no domain-name rules, so "only Bedrock" cannot be expressed; 443 also covers the STS and SSO endpoints the credentials need. The policy is stated as what it is.
 8. **Replicas.**
@@ -141,11 +141,23 @@ The chart alone is not enough. These code changes are part of the plan, each in 
      - A sixth login inside a minute answers 429 with `Retry-After: 60`, for everyone. The simulator logs in to `backend:3000` from its own pod address, so it has its own count.
    - **For a real deployment (not done, needs approval and a security review):**
      - the backend gets a setting, off by default, that turns on Express's `trust proxy` for the Gateway data plane's addresses only. `@nestjs/throttler` keys on `req.ip`, so the guard does not change;
-     - pods have no stable address, so the trusted range would be the pod network. That is only safe once the K6 NetworkPolicies allow `backend:3000` from the Gateway, the simulator and the fleet agent only; before that, any pod could forge `X-Forwarded-For`;
+     - pods have no stable address, so the trusted range would be the pod network. That is only safe once the K6 NetworkPolicies allowing `backend:3000` from the Gateway, the simulator and the fleet agent only are **enforced**. They are in the chart since K6 but this laptop's cluster does not enforce them, so here any pod could still forge `X-Forwarded-For`;
      - the Gateway must see the real client, which needs a real load balancer in front of it, not a laptop port mapping;
      - a per-client limit at the Gateway is required anyway before any exposure beyond the host (see the ADR-0017 relation above).
 
 `BACKEND_HOST` and the telemetry worker need no change.
+
+## K6 notes (2026-12-17)
+
+- **Fleet agent in-cluster mode (code change 1): implemented**, off by default, the simulator's rule: `FLEET_AGENT_IN_CLUSTER=true` (only `true`/`false`), refused without `KUBERNETES_SERVICE_HOST`; binds `0.0.0.0`; plain http to the backend and a MongoDB URL without TLS only for `<service>.<namespace>.svc.cluster.local.` (trailing dot). PostgreSQL and Kafka needed no change (no host rule existed for them). Waiting for the `security-reviewer`.
+- **Decision 8: as written.** 1 replica, `Recreate`, a ReadWriteOnce claim at the absolute `FLEET_AGENT_MEMORY_DIR`, `fsGroup` 10001.
+- **Decision 6, AWS credentials:** `scripts/k8s-aws-credentials.mjs` runs `aws configure export-credentials --format process` and refuses long-lived keys. The Secret holds the three credential variables only; the region stays a chart value (`FLEET_AGENT_AWS_REGION`, the variable the agent reads). Not run with real credentials: the owner approves that and the first Bedrock call.
+- **Gateway timeout:** NGINX Gateway Fabric 2.9.2 rejects the HTTPRoute `timeouts` field. Its nginx keeps the default 60 s read timeout, above the agent's own 30 s deadline, so nothing is configured.
+- **Decision 7, NetworkPolicies: written, not enforced on the laptop. This departs from the ADR.** The default-deny test failed: ingress and egress default-deny policies blocked nothing. kindnet's nftables sync fails every second with `operation not supported`, and the Docker Desktop WSL2 kernel (5.15.167.4) is built without `CONFIG_NFT_QUEUE`, which kindnet's policy engine (kube-network-policies, NFQUEUE) needs; this is the likely cause. The Risks section says "we add Calico". Adding a CNI needs the owner's approval, so three options went to the owner: Calico (cluster recreated without kindnet), a kernel with `nft_queue`, or documented non-enforcement.
+  - **Owner decision, 2026-12-17: option 3.** The policies are in the chart (`templates/networkpolicies/`, `networkPolicies.enabled`, on by default): a default deny of ingress and egress for every pod of the release, DNS to `kube-system` `kube-dns`, and one policy per app, store and setup Job that allows exactly the flows listed in `infrastructure/helm/README.md` (both sides of each flow). The fleet agent's way out is TCP 443 to any address outside kind's default pod and Service ranges (no domain rule exists in core NetworkPolicy). The Gateway's data plane is a peer, not selected. Chart 0.7.0.
+  - **Status:** implemented as API objects, accepted by the API server; **not enforced** here (measured: a denied connection from the telemetry worker to `backend:3000` still connects); **untested for effect**: the only check is a static evaluation of the rendered policies against the flow table. A cluster whose network plugin enforces NetworkPolicy (Calico, Cilium, kindnet on a kernel with `nft_queue`) applies them as written; the README gives the test to run there.
+  - **Consequence:** on the laptop any pod can still reach the agent, the backend and the stores. ADR-0017's 127.0.0.1 premise does not hold inside the cluster; the Gateway itself still listens on 127.0.0.1 only. **Acceptance criterion 4 is not met.** A `security-reviewer` pass on the policies is still open.
+- **K4 review note:** the store pods set `automountServiceAccountToken: false`.
 
 ## Alternatives
 

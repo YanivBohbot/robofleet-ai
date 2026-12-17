@@ -46,7 +46,7 @@ Retries: login is retried only on `ConnectError` and `ConnectTimeout`, where no 
 
 A port outside 1-65535 is refused in every mode.
 
-In the cluster the login crosses the pod network in clear text: NetworkPolicies (step K6), not the loopback rule, are the control there. This is a security review item (`security-reviewer`). Text from the backend's error responses is untrusted: control characters are escaped and each field is capped before it is printed.
+In the cluster the login crosses the pod network in clear text: NetworkPolicies (step K6), not the loopback rule, are meant to be the control there. They are in the chart since K6 but **not enforced on the laptop's kind cluster** (see `infrastructure/helm/README.md`, step K6), so there that control is absent. This is a security review item (`security-reviewer`). Text from the backend's error responses is untrusted: control characters are escaped and each field is capped before it is printed.
 
 The capabilities sent for every simulated robot are fixed (`SIM_CAPABILITIES` in `registration.py`). Changing them turns the next start into a 409 for each robot already registered.
 

@@ -1,0 +1,198 @@
+{{- if and .Values.networkPolicies.enabled .Values.apps.enabled }}
+{{- $np := .Values.networkPolicies }}
+{{- $c := .Values.connections }}
+{{- $gw := and .Values.gateway.enabled $np.gatewayDataPlaneLabels }}
+# Step K6. What each application may receive and send, on top of the default deny and DNS
+# (default-deny.yaml). NOT ENFORCED ON THE LAPTOP, effect untested: see default-deny.yaml.
+# Ingress rules name the container port (resolved on the selected pod); egress rules give the
+# number (connections.*Port for the apps, which their Deployments also use as containerPort;
+# robofleet.npStorePort for the stores).
+# The kubelet's probes come from the node, not from a pod: Calico and Cilium allow node-to-local-pod
+# traffic by default, so no rule is written for them (an assumption, not tested here).
+{{- if .Values.apps.backend.enabled }}
+---
+# backend:3000 from the Gateway's data plane, the simulator and the fleet agent only (closes the K4
+# security review's item once enforced). Out: PostgreSQL and Redis (its ConfigMap has no Kafka).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-backend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "backend") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- if $gw }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $np.gatewayDataPlaneLabels | nindent 14 }}
+        {{- end }}
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "simulator") | nindent 8 }}
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "fleet-agent") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: http
+  egress:
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "postgres") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "postgres" }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "redis") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "redis" }}
+{{- end }}
+{{- if .Values.apps.frontend.enabled }}
+---
+# frontend:8080 from the Gateway's data plane only. Out: nothing (static files; DNS only).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-frontend
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "frontend") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if $gw }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $np.gatewayDataPlaneLabels | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: http
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress: []
+{{- end }}
+{{- if .Values.apps.fleetAgent.enabled }}
+---
+# fleet-agent:8100 from the Gateway's data plane only. Out: the backend (with the caller's token),
+# PostgreSQL (the read-only role and the work-order role), MongoDB (its MCP child), Kafka, and TCP
+# 443 OUTSIDE the cluster for Amazon Bedrock. Core NetworkPolicy has no domain-name rule, so "only
+# Bedrock" cannot be written: 443 to public IPv4 addresses (private, link-local and shared ranges
+# excluded, values.yaml) is what it is (it also covers the STS and SSO endpoints of the credentials).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-fleet-agent
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "fleet-agent") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if $gw }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $np.gatewayDataPlaneLabels | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: http
+  {{- else }}
+  ingress: []
+  {{- end }}
+  egress:
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "backend") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $c.backendPort }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "postgres") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "postgres" }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "mongo") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "mongo" }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "kafka") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "kafka" }}
+    {{- with $np.externalHttps }}
+    - to:
+        - ipBlock:
+            cidr: {{ required "networkPolicies.externalHttps.cidr is required (or set externalHttps: null)" .cidr }}
+            {{- with .except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+{{- end }}
+{{- if .Values.apps.simulator.enabled }}
+---
+# simulator: no ingress (it serves nothing). Out: the backend (login, registration; its init
+# container too, same pod) and Kafka (telemetry).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-simulator
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "simulator") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "backend") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $c.backendPort }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "kafka") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "kafka" }}
+{{- end }}
+{{- if .Values.apps.telemetryWorker.enabled }}
+---
+# telemetry-worker: no ingress (its health is a file, read by exec probes). Out: Kafka and Redis.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-telemetry-worker
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "telemetry-worker") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "kafka") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "kafka" }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "redis") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "redis" }}
+{{- end }}
+{{- end }}

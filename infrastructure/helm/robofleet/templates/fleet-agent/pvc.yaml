@@ -1,0 +1,26 @@
+{{- if and .Values.apps.enabled .Values.apps.fleetAgent.enabled }}
+{{- $memory := .Values.apps.fleetAgent.memory }}
+# Step K6. The fleet agent's conversation memory (ADR-0019): one Strands session file per user,
+# pending maintenance proposals included (ADR-0020), so they survive a pod restart.
+# ReadWriteOnce: one node mounts it. A Deployment (not a StatefulSet) with ONE replica and
+# `strategy: Recreate`: the old pod lets go of the volume before the new one starts, and two
+# agents never write the same session files (the per-user locks are in one process's memory).
+# `helm.sh/resource-policy: keep`: `helm uninstall` leaves the claim and its data, as the stores'
+# claims (delete it yourself: kubectl delete pvc fleet-agent-memory -n <namespace>).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fleet-agent-memory
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "fleet-agent") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.stores.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $memory.storage }}
+{{- end }}
