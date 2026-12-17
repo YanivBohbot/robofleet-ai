@@ -1,0 +1,140 @@
+{{- if and .Values.apps.enabled .Values.apps.fleetAgent.enabled }}
+{{- $app := .Values.apps.fleetAgent }}
+{{- $c := .Values.connections }}
+{{- $pg := .Values.stores.postgres }}
+# Step K6. The Strands fleet agent (ADR-0017): the dashboard's read-only AI assistant on
+# /assistant/v1/chat. Its tools read the backend with the caller's token, its own PostgreSQL schema
+# (read-only role), MongoDB through the MongoDB MCP server (a Node.js child, read-only user) and
+# Kafka; it may INSERT an approved work order (INSERT-only role, ADR-0020). AI output stays a
+# proposal: nothing here gives it more rights than on the host.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet-agent
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "fleet-agent") | nindent 4 }}
+spec:
+  # ONE replica, by design (ADR-0021 decision 8): the conversation memory is a ReadWriteOnce volume
+  # and the per-user locks and rate limits are in the process's memory. Not a value on purpose.
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "fleet-agent") | nindent 6 }}
+  # Recreate: the old pod stops (and lets go of the volume) before the new one starts. A rolling
+  # update would run two agents on the same session files. The assistant is down for the restart.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        {{- include "robofleet.selectorLabels" (dict "root" $ "component" "fleet-agent") | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/fleet-agent/configmap.yaml") . | sha256sum }}
+    spec:
+      # The fleet agent image's user (uid 10001, K1). fsGroup: the memory volume's files get gid
+      # 10001, so the non-root user can write there.
+      {{- include "robofleet.appPodSpec" (dict "uid" 10001 "fsGroup" 10001) | nindent 6 }}
+      # SIGTERM: uvicorn stops accepting, lets open requests finish (a chat is bounded by the
+      # agent's own 30 s deadline), then the lifespan stops the MCP child and closes the clients.
+      terminationGracePeriodSeconds: 45
+      # Defence in depth for the in-cluster rule (as the simulator): a name with a dot is looked up
+      # as it is first. The backend and MongoDB URLs are absolute names anyway.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: '1'
+      containers:
+        - name: fleet-agent
+          image: "{{ .Values.images.fleetAgent.repository }}:{{ .Values.images.fleetAgent.tag }}"
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: fleet-agent-config
+          env:
+            # Short-lived AWS credentials, written by scripts/k8s-aws-credentials.mjs, never by the
+            # chart. Three named keys, not `envFrom` on the whole Secret: any other key someone
+            # adds to it (AWS_ENDPOINT_URL, AWS_CA_BUNDLE, HTTPS_PROXY...) never reaches the agent.
+            # Optional: without the Secret the agent starts, /health is OK and chat answers 503.
+            # Read once at start: after a refresh, `kubectl rollout restart deployment/fleet-agent`.
+            {{- range list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $app.awsSecretName }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            # The three passwords, then the URLs Kubernetes builds from them (as the Jobs): the pod
+            # spec and Helm's release keep the literal "$(...)". The generated passwords are
+            # base64url, so they need no percent-encoding in a URL.
+            - name: DB_READER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: fleet-agent-db-reader-password
+            - name: DB_WRITER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: fleet-agent-db-writer-password
+            - name: MONGO_READER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: fleet-agent-mongo-reader-password
+            # Read-only role fleet_agent_reader (the SQL tool).
+            - name: FLEET_AGENT_DATABASE_URL
+              value: "postgresql://fleet_agent_reader:$(DB_READER_PASSWORD)@{{ $c.postgresHost }}:{{ $c.postgresPort }}/{{ $pg.database }}"
+            # INSERT-only role fleet_agent_work_order_writer (approved proposals only, ADR-0020).
+            - name: FLEET_AGENT_WORK_ORDER_DATABASE_URL
+              value: "postgresql://fleet_agent_work_order_writer:$(DB_WRITER_PASSWORD)@{{ $c.postgresHost }}:{{ $c.postgresPort }}/{{ $pg.database }}"
+            # Read-only user fleet_agent_mcp_reader, for the MongoDB MCP server. No TLS, so the code
+            # accepts it only for the Service's absolute name (in-cluster mode, trailing dot).
+            # directConnection=true: talk to this one host only, never to other members a replica
+            # set configuration could announce (MongoDB is a single standalone node here).
+            - name: FLEET_AGENT_MONGO_MCP_URL
+              value: "mongodb://fleet_agent_mcp_reader:$(MONGO_READER_PASSWORD)@{{ $c.mongoHost }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}.:{{ $c.mongoPort }}/fleet_agent?authSource=fleet_agent&directConnection=true"
+          ports:
+            - name: http
+              containerPort: {{ $c.fleetAgentPort }}
+          # GET /health answers once the app's startup is done (the MCP child started or given
+          # up, the clients built); it checks no dependency, so a backend or Bedrock outage never
+          # restarts the agent (those answer 503 per request).
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml $app.resources | nindent 12 }}
+          securityContext:
+            {{- include "robofleet.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: memory
+              mountPath: {{ $app.memory.mountPath }}
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: memory
+          persistentVolumeClaim:
+            claimName: fleet-agent-memory
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

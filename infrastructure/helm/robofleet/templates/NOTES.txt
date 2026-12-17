@@ -19,11 +19,16 @@ A seed user's password (here the admin's), shown only to you:
 {{- end }}
 {{- if .Values.apps.enabled }}
 
-The apps (backend, telemetry worker, simulator, frontend) are Deployments. Helm does not wait for them:
+The apps (backend, telemetry worker, simulator, frontend, fleet agent) are Deployments. Helm does not wait for them:
   kubectl rollout status deployment/backend -n {{ .Release.Namespace }}
-  kubectl get pods -n {{ .Release.Namespace }} -l 'app.kubernetes.io/component in (backend,telemetry-worker,simulator,frontend)'
+  kubectl get pods -n {{ .Release.Namespace }} -l 'app.kubernetes.io/component in (backend,telemetry-worker,simulator,frontend,fleet-agent)'
+{{- if .Values.apps.fleetAgent.enabled }}
+The fleet agent's chat answers 503 until short-lived AWS credentials are loaded (owner's approval: Bedrock cost):
+  node scripts/k8s-aws-credentials.mjs --profile <profile>
+  kubectl rollout restart deployment/fleet-agent -n {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.gateway.enabled }}
-The Gateway (class "{{ .Values.gateway.className }}") routes / /api{{ if .Values.gateway.routes.assistant }} /assistant{{ end }}; check that it is Programmed:
+The Gateway (class "{{ .Values.gateway.className }}") routes / /api{{ if and .Values.gateway.routes.assistant .Values.apps.fleetAgent.enabled }} /assistant{{ end }}; check that it is Programmed:
   kubectl get gateway,httproute -n {{ .Release.Namespace }}
 On kind, the dashboard is then at http://127.0.0.1:8080 (node port 30080, set in the implementation's values).
 {{- else }}
@@ -31,6 +36,13 @@ Reach them from the host (no Gateway yet: gateway.enabled is false):
   kubectl port-forward -n {{ .Release.Namespace }} svc/backend 3000:3000    # then http://127.0.0.1:3000/health/ready
   kubectl port-forward -n {{ .Release.Namespace }} svc/frontend 8081:8080   # then http://127.0.0.1:8081 (the dashboard, without /api)
 {{- end }}
+{{- end }}
+{{- if .Values.networkPolicies.enabled }}
+
+NetworkPolicies (default deny plus the allowed flows) are installed:
+  kubectl get networkpolicy -n {{ .Release.Namespace }}
+They take effect ONLY if the cluster's network plugin enforces NetworkPolicy. kind's kindnet does
+not on the Docker Desktop WSL2 kernel (no nft_queue): there they are untested API objects.
 {{- end }}
 
 See what it created:

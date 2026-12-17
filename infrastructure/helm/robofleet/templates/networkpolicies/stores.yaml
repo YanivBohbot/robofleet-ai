@@ -1,0 +1,121 @@
+{{- if and .Values.networkPolicies.enabled .Values.stores.enabled }}
+# Step K6. Who may reach each store, on top of the default deny and DNS (default-deny.yaml). NOT
+# ENFORCED ON THE LAPTOP, effect untested: see default-deny.yaml. The stores open no connection
+# of their own (`egress: []`, DNS only), except Kafka to itself. Each client also needs the matching
+# egress rule in apps.yaml or jobs.yaml. The ports are the containers' port names.
+{{- if .Values.stores.postgres.enabled }}
+---
+# PostgreSQL: the backend, the fleet agent (its read-only and work-order roles), the Prisma
+# migrations Job and the fleet agent's PostgreSQL setup Job.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-postgres
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "postgres") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "backend") | nindent 8 }}
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "fleet-agent") | nindent 8 }}
+        {{- include "robofleet.npJobPeer" (dict "root" $ "job" "backend-migrate") | nindent 8 }}
+        {{- include "robofleet.npJobPeer" (dict "root" $ "job" "fleet-agent-db") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: postgres
+  egress: []
+{{- end }}
+{{- if .Values.stores.redis.enabled }}
+---
+# Redis: the backend (reads live:v1) and the telemetry worker (writes it, ADR-0007).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-redis
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "redis") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "backend") | nindent 8 }}
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "telemetry-worker") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: redis
+  egress: []
+{{- end }}
+{{- if .Values.stores.mongo.enabled }}
+---
+# MongoDB: the fleet agent (its MongoDB MCP child) and its MongoDB setup Job.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-mongo
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "mongo") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "fleet-agent") | nindent 8 }}
+        {{- include "robofleet.npJobPeer" (dict "root" $ "job" "fleet-agent-mongo-db") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: mongo
+  egress: []
+{{- end }}
+{{- if .Values.stores.kafka.enabled }}
+---
+# Kafka: the broker port (19092) from the simulator, the telemetry worker, the fleet agent and the
+# topics Job. Clients bootstrap on the `kafka` Service, then follow the advertised name
+# kafka-0.kafka-headless, which is the same pod on the same port: one rule covers both hops.
+# Kafka itself on both ports (its KRaft controller is in the same process and is reached through
+# kafka-0.kafka-headless:29093, its own pod address), hence the self rule on both sides.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-kafka
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" (dict "root" $ "component" "kafka") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "simulator") | nindent 8 }}
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "telemetry-worker") | nindent 8 }}
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "fleet-agent") | nindent 8 }}
+        {{- include "robofleet.npJobPeer" (dict "root" $ "job" "kafka-topics") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: kafka
+    - from:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "kafka") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: kafka
+        - protocol: TCP
+          port: controller
+  egress:
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "kafka") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "kafka" }}
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "controller" }}
+{{- end }}
+{{- end }}

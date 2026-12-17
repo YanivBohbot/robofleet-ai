@@ -97,6 +97,8 @@ Kubernetes), no injected *_SERVICE_HOST / *_PORT variables (the `backend` Servic
 BACKEND_PORT=tcp://10.96.x.x:3000, which the backend reads as its own port and refuses), and a
 non-root numeric user (the K1 images' uid). Call it with a dict:
   {{ include "robofleet.appPodSpec" (dict "uid" 10001) }}
+Step K6: an app with a volume adds "fsGroup" (the volume's files get that group, so the non-root
+user can write there): (dict "uid" 10001 "fsGroup" 10001).
 */}}
 {{- define "robofleet.appPodSpec" -}}
 automountServiceAccountToken: false
@@ -105,6 +107,47 @@ securityContext:
   runAsNonRoot: true
   runAsUser: {{ .uid }}
   runAsGroup: {{ .uid }}
+  {{- with .fsGroup }}
+  fsGroup: {{ . }}
+  {{- end }}
   seccompProfile:
     type: RuntimeDefault
+{{- end }}
+
+{{/*
+Step K6, NetworkPolicies (templates/networkpolicies/). A peer that is one component's pods, for a
+`from:` or `to:` list. Same namespace, so a podSelector alone is enough. Call it with a dict:
+  {{ include "robofleet.npComponentPeer" (dict "root" $ "component" "postgres") }}
+*/}}
+{{- define "robofleet.npComponentPeer" -}}
+- podSelector:
+    matchLabels:
+      {{- include "robofleet.selectorLabels" . | nindent 6 }}
+{{- end }}
+
+{{/*
+Step K6. A peer that is ONE setup Job's pods. The four Jobs share component=setup-job, so each is
+told apart by its robofleet.dev/job label (set in templates/jobs/*.yaml). Call it with a dict:
+  {{ include "robofleet.npJobPeer" (dict "root" $ "job" "backend-migrate") }}
+*/}}
+{{- define "robofleet.npJobPeer" -}}
+- podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .root.Chart.Name }}
+      app.kubernetes.io/instance: {{ .root.Release.Name }}
+      app.kubernetes.io/component: setup-job
+      robofleet.dev/job: {{ .job }}
+{{- end }}
+
+{{/*
+Step K6. The container ports of the stores. The StatefulSets write them as literals (5432, 6379,
+27017, 19092 and 29093 in templates/<store>/statefulset.yaml) and their Services map to them by
+name, while connections.*Port are the SERVICE ports. A NetworkPolicy matches the pod's port (after
+the Service's address translation), so ingress rules use the containers' port NAMES (resolved on
+the selected pod, always right) and egress rules the numbers below. Keep them in step with the
+StatefulSets. Call it as: {{ include "robofleet.npStorePort" "kafka" }}
+*/}}
+{{- define "robofleet.npStorePort" -}}
+{{- $ports := dict "postgres" 5432 "redis" 6379 "mongo" 27017 "kafka" 19092 "controller" 29093 -}}
+{{- required (printf "unknown store port %s" .) (get $ports .) -}}
 {{- end }}

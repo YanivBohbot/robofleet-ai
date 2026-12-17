@@ -29,6 +29,8 @@ spec:
       # this image turns EVERY KAFKA_* variable into a broker property (checked: `port=tcp://...`
       # and `service.host=...` end up in server.properties). Turn the injection off.
       enableServiceLinks: false
+      # Step K6 (K4 review): no API token in the pod. No store calls Kubernetes.
+      automountServiceAccountToken: false
       # Room for a controlled shutdown (the log is flushed and closed cleanly).
       terminationGracePeriodSeconds: 60
       # The image's `appuser` is uid/gid 1000 and the image already runs as it.

@@ -13,7 +13,7 @@ clusterDomain: cluster.local
 
 # Step K0: a small ConfigMap, so `helm install`, `upgrade` and `rollback` can be tried on their own.
 platformInfo:
-  message: 'RoboFleet chart installed. Step K5: the stores, their setup Jobs, the backend, the telemetry worker, the simulator and the dashboard.'
+  message: 'RoboFleet chart installed. Step K6: the stores, their setup Jobs, the backend, the telemetry worker, the simulator, the dashboard, the fleet agent and NetworkPolicies (not enforced on kind here).'
 
 # Step K2: the four stores, each a single-replica StatefulSet with the image and version pinned in
 # infrastructure/compose/compose.yaml (the source of truth). A cloud values file can set
@@ -119,7 +119,7 @@ connections:
   # its in-cluster rule allows plain HTTP to that form only.
   backendHost: backend
   backendPort: 3000
-  # Step K5: the dashboard's Service, and the fleet agent's (deployed at step K6).
+  # Step K5: the dashboard's Service; step K6: the fleet agent's.
   frontendPort: 8080
   fleetAgentHost: fleet-agent
   fleetAgentPort: 8100
@@ -180,8 +180,8 @@ jobs:
       requests: { cpu: 50m, memory: 128Mi }
       limits: { cpu: 500m, memory: 256Mi }
 
-# Steps K4-K5: the applications, each a Deployment (templates/<app>/). `apps.enabled: false` drops all
-# four, `apps.<name>.enabled: false` one of them. Each reads its non-secret settings from its own
+# Steps K4-K6: the applications, each a Deployment (templates/<app>/). `apps.enabled: false` drops all
+# five, `apps.<name>.enabled: false` one of them. Each reads its non-secret settings from its own
 # ConfigMap (a change there rolls only that app, through the pod's checksum/config annotation) and
 # its secrets from stores.secretName (the dashboard has neither: static files only).
 apps:
@@ -245,6 +245,29 @@ apps:
       requests: { cpu: 10m, memory: 16Mi }
       limits: { cpu: 250m, memory: 64Mi }
 
+  # Step K6: the Strands fleet agent (ADR-0017), the dashboard's read-only assistant on /assistant.
+  # Always ONE replica with `strategy: Recreate` (not a value: its memory volume is ReadWriteOnce
+  # and its per-user locks and rate limits live in one process, ADR-0021 decision 8).
+  fleetAgent:
+    enabled: true
+    # Amazon Bedrock. The code allows only us.amazon.nova-lite-v1:0 and us.amazon.nova-micro-v1:0
+    # (a new model is a code change and a cost decision, ADR-0017); the us.* inference profiles
+    # need a US region.
+    bedrockModelId: us.amazon.nova-lite-v1:0
+    awsRegion: us-east-1
+    # The Secret with the SHORT-LIVED AWS credentials, written by scripts/k8s-aws-credentials.mjs
+    # (never by the chart, never long-lived keys). Optional: without it chat answers 503.
+    awsSecretName: robofleet-aws
+    # The conversation memory (ADR-0019): a PersistentVolumeClaim mounted at this absolute path
+    # (FLEET_AGENT_MEMORY_DIR; the image creates it, owned by uid 10001). A few KB per user.
+    memory:
+      mountPath: /var/lib/fleet-agent/memory
+      storage: 256Mi
+    # Measured at step K6 (README): the Python process plus its MongoDB MCP child (Node.js).
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { cpu: '1', memory: 768Mi }
+
 # Step K5: the entry point, standard Gateway API v1 resources only (templates/gateway/): one Gateway
 # and its HTTPRoutes, no prefix rewriting (the dashboard calls same-origin /api/v1/... and
 # /assistant/v1/..., as through the Vite dev proxy). OFF by default: the Gateway API CRDs and an
@@ -264,6 +287,46 @@ gateway:
     frontend: true
     # `/api` -> backend:3000. Its /health/* paths are outside /api, so they stay cluster-internal.
     api: true
-    # `/assistant` -> fleet-agent:8100. Off until step K6 deploys the fleet agent: a route to a
-    # missing Service answers 500 and marks the route ResolvedRefs=False.
-    assistant: false
+    # `/assistant` -> fleet-agent:8100 (step K6). Rendered only while apps.fleetAgent is enabled:
+    # a route to a missing Service answers 500 and marks the route ResolvedRefs=False.
+    assistant: true
+
+# Step K6 (ADR-0021 decision 7; owner decision "option 3", 2026-12-17): NetworkPolicies for every pod
+# of the release (templates/networkpolicies/): a default deny of ingress and egress, DNS, then one
+# policy per store, app and setup Job that allows exactly the flows of README "Allowed flows".
+# WRITTEN BUT NOT ENFORCED on the laptop: kind's kindnet needs the kernel's nft_queue, which the
+# Docker Desktop WSL2 kernel lacks (measured, README). The API server accepts them and nothing
+# applies them, so their effect is UNTESTED. A network plugin that enforces NetworkPolicy (Calico,
+# Cilium, kindnet on a kernel with nft_queue) applies them as written.
+networkPolicies:
+  enabled: true
+  # The cluster DNS, the one destination every pod needs (UDP and TCP 53). kube-system and
+  # k8s-app=kube-dns are the kubeadm/kind defaults (CoreDNS keeps the kube-dns label).
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  # The pods of the Gateway's data plane, allowed in to the frontend, the backend and the fleet
+  # agent. Not ours: NGINX Gateway Fabric creates them, labelled with the Gateway's name (checked on
+  # NGF 2.9.2: gateway.networking.k8s.io/gateway-name=robofleet). Used only while gateway.enabled.
+  # Another implementation labels its proxy differently: set its labels here.
+  gatewayDataPlaneLabels:
+    gateway.networking.k8s.io/gateway-name: robofleet
+    app.kubernetes.io/name: robofleet-nginx
+  # The fleet agent's only way out of the cluster: TCP 443 to `cidr` minus `except` (Amazon
+  # Bedrock, and the STS/SSO endpoints of the credentials). Core NetworkPolicy cannot name a domain,
+  # so this is "443 to public IPv4 addresses", stated as such. `except` removes every private,
+  # link-local and shared range: kind's pod (10.244.0.0/16) and Service (10.96.0.0/16) ranges are
+  # inside 10.0.0.0/8; the kind node and Docker network (172.18.0.0/16), the Docker Desktop host and
+  # the owner's LAN (192.168.0.0/16), cloud metadata endpoints (169.254.0.0/16) and carrier-grade NAT
+  # (100.64.0.0/10) are out too. A cluster that reaches Bedrock through a VPC interface endpoint (a
+  # private IP) needs one extra, explicit allow. Set `externalHttps: null` to give the agent no way
+  # out at all (chat then fails at Bedrock).
+  externalHttps:
+    cidr: 0.0.0.0/0
+    except:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 169.254.0.0/16
+      - 100.64.0.0/10
