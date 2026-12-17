@@ -52,10 +52,13 @@ spec:
         - name: {{ $c.backendHost }}
           port: {{ $c.backendPort }}
 {{- end }}
-{{- if $routes.assistant }}
+{{- if and $routes.assistant .Values.apps.enabled .Values.apps.fleetAgent.enabled }}
 ---
-# `/assistant` -> the fleet agent (step K6). A model answer can take tens of seconds: check the
-# implementation's default request timeout before enabling this route.
+# `/assistant` -> the fleet agent (step K6). A model answer can take tens of seconds. No timeout is
+# set here on purpose: NGINX Gateway Fabric 2.9.2 refuses the route if `rules[].timeouts` is set
+# (it is not supported, `internal/controller/state/graph/httproute.go`), and its nginx keeps the
+# default proxy_read_timeout of 60 s (checked with `nginx -T`), above the agent's own 30 s deadline
+# (it answers 504 itself first). A longer agent deadline would need NGF's ProxySettingsPolicy.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

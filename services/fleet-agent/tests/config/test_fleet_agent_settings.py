@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from robofleet_fleet_agent.config.settings import (
+    IN_CLUSTER_BIND_HOST,
     NOVA_LITE,
     NOVA_MICRO,
     PUBLISHED_DEV_READER_PASSWORD,
@@ -423,3 +424,226 @@ def test_the_env_example_uses_the_published_dev_writer_password() -> None:
     example = Path(__file__).resolve().parents[4] / ".env.example"
     expected_line = f"FLEET_AGENT_DB_WRITER_PASSWORD={PUBLISHED_DEV_WRITER_PASSWORD}"
     assert expected_line in example.read_text(encoding="utf-8").splitlines()
+
+
+# --- the in-cluster mode (ADR-0021 code change 1) --------------------------------------------
+
+CLUSTER_BACKEND = "http://backend.robofleet.svc.cluster.local.:3000"
+CLUSTER_MONGO = (
+    "mongodb://fleet_agent_mcp_reader:pw@mongo.robofleet.svc.cluster.local.:27017/"
+    "fleet_agent?authSource=fleet_agent"
+)
+
+
+@pytest.fixture
+def in_a_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("FLEET_AGENT_IN_CLUSTER", "true")
+
+
+@pytest.fixture(autouse=True)
+def not_in_a_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+
+
+def test_the_in_cluster_mode_is_off_by_default_and_binds_the_loopback() -> None:
+    settings = FleetAgentSettings()
+    assert settings.in_cluster is False
+    assert settings.bind_host == "127.0.0.1"
+
+
+def test_being_in_a_pod_alone_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("FLEET_AGENT_BACKEND_URL", CLUSTER_BACKEND)
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
+    monkeypatch.delenv("FLEET_AGENT_BACKEND_URL")
+    assert FleetAgentSettings().bind_host == "127.0.0.1"
+
+
+@pytest.mark.usefixtures("in_a_pod")
+def test_the_in_cluster_mode_binds_every_interface_and_accepts_service_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_BACKEND_URL", CLUSTER_BACKEND)
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", CLUSTER_MONGO)
+    settings = FleetAgentSettings()
+    assert settings.in_cluster is True
+    assert settings.bind_host == IN_CLUSTER_BIND_HOST == "0.0.0.0"  # noqa: S104
+    assert settings.backend_url == CLUSTER_BACKEND
+    assert settings.mongo_mcp_url_value() == CLUSTER_MONGO
+
+
+@pytest.mark.usefixtures("in_a_pod")
+def test_the_loopback_still_works_in_the_in_cluster_mode() -> None:
+    assert FleetAgentSettings().backend_url == "http://127.0.0.1:3000"
+
+
+def test_the_in_cluster_mode_is_refused_outside_a_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLEET_AGENT_IN_CLUSTER", "true")
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    lines = describe_errors(caught.value)
+    assert any(
+        "FLEET_AGENT_IN_CLUSTER" in line and "KUBERNETES_SERVICE_HOST" in line for line in lines
+    )
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "  ")
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
+
+
+@pytest.mark.parametrize("value", ["TRUE", " true ", "False", "false"])
+def test_the_flag_takes_true_or_false_in_any_case(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("FLEET_AGENT_IN_CLUSTER", value)
+    assert FleetAgentSettings().in_cluster is (value.strip().lower() == "true")
+
+
+@pytest.mark.parametrize("value", ["1", "yes", "on", "t", "y", "0", "no", "enabled"])
+def test_the_flag_refuses_every_other_value(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("FLEET_AGENT_IN_CLUSTER", value)
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    assert any("must be true or false" in line for line in describe_errors(caught.value))
+
+
+@pytest.mark.usefixtures("in_a_pod")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://backend.robofleet.svc.cluster.local:3000",  # relative: no trailing dot
+        "http://backend.robofleet.svc.cluster.local..:3000",  # two dots
+        "http://backend:3000",  # short name
+        "http://backend.robofleet:3000",
+        "http://backend.robofleet.svc:3000",
+        "http://backend.robofleet.svc.example.org.:3000",  # another cluster domain
+        "http://a.b.backend.robofleet.svc.cluster.local.:3000",  # extra labels
+        "http://backend.robofleet.svc.cluster.local.evil.com.:3000",  # look-alike suffix
+        "http://10.96.12.34:3000",  # a ClusterIP (any address could be outside the cluster)
+        "http://back%65nd.robofleet.svc.cluster.local.:3000",  # percent-encoded
+        "http://bäckend.robofleet.svc.cluster.local.:3000",  # non-ASCII
+        "http://-backend.robofleet.svc.cluster.local.:3000",  # invalid label
+        "http://backend.robofleet.svc.cluster.local.:0",  # port 0
+        "http://backend.robofleet.svc.cluster.local.:65536",  # port too high
+        "http://backend.robofleet.svc.cluster.local.:abc",
+        "http://user:pw@backend.robofleet.svc.cluster.local.:3000",  # credentials
+        "http://backend.robofleet.svc.cluster.local.:3000/api",  # a path
+    ],
+)
+def test_the_in_cluster_mode_refuses_every_other_plain_http_backend(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_BACKEND_URL", url)
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    assert "pw@" not in str(caught.value)
+
+
+@pytest.mark.usefixtures("in_a_pod")
+def test_https_to_any_host_stays_allowed_in_the_in_cluster_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_BACKEND_URL", "https://api.example.org")
+    assert FleetAgentSettings().backend_url == "https://api.example.org"
+
+
+@pytest.mark.usefixtures("in_a_pod")
+@pytest.mark.parametrize(
+    ("url", "accepted"),
+    [
+        (CLUSTER_MONGO, True),
+        ("mongodb://fleet_agent_mcp_reader:pw@MONGO.robofleet.svc.cluster.local.:27017/x", True),
+        ("mongodb://fleet_agent_mcp_reader:pw@127.0.0.1:27017/fleet_agent", True),
+        ("mongodb://fleet_agent_mcp_reader:pw@mongo.robofleet.svc.cluster.local:27017/x", False),
+        ("mongodb://fleet_agent_mcp_reader:pw@mongo:27017/fleet_agent", False),
+        ("mongodb://fleet_agent_mcp_reader:pw@10.96.0.20:27017/fleet_agent", False),
+        ("mongodb://fleet_agent_mcp_reader:pw@mongo.robofleet.svc.example.org.:27017/x", False),
+        # Every host of a replica-set list must pass, not only the first.
+        (
+            "mongodb://fleet_agent_mcp_reader:pw@mongo.robofleet.svc.cluster.local.:27017,"
+            "db.example.net:27017/x",
+            False,
+        ),
+        ("mongodb://fleet_agent_mcp_reader:pw@mongo.robofleet.svc.cluster.local.:0/x", False),
+        ("mongodb://robofleet:pw@mongo.robofleet.svc.cluster.local.:27017/x", False),  # root
+    ],
+)
+def test_the_in_cluster_mongo_url(
+    monkeypatch: pytest.MonkeyPatch, url: str, accepted: bool
+) -> None:
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url)
+    if accepted:
+        assert FleetAgentSettings().mongo_mcp_url_value() == url
+        return
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    assert "pw@" not in str(caught.value)
+
+
+def test_the_service_name_is_refused_for_mongo_outside_the_in_cluster_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", CLUSTER_MONGO)
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    assert "must name 127.0.0.1 or ::1, or set tls=true" in str(caught.value)
+
+
+@pytest.mark.usefixtures("in_a_pod")
+@pytest.mark.parametrize(
+    "url",
+    [
+        # U+212A KELVIN SIGN: "\u212a".lower() == "k", so lowercasing alone would accept it.
+        "http://bac\u212aend.robofleet.svc.cluster.local.:3000",
+        "http://backend.robofleet.svc.cluster.\u212c.:3000",
+    ],
+)
+def test_a_non_ascii_name_that_lowercases_to_ascii_is_refused(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    from robofleet_fleet_agent.config.settings import is_in_cluster_service_host
+
+    assert not is_in_cluster_service_host("bac\u212aend.robofleet.svc.cluster.local.")
+    monkeypatch.setenv("FLEET_AGENT_BACKEND_URL", url)
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
+
+
+@pytest.mark.usefixtures("in_a_pod")
+def test_a_non_ascii_mongo_host_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "mongodb://fleet_agent_mcp_reader:pw@mongo.robofleet.svc.cluster.local.:27017/x"
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url.replace("mongo.", "mong\u212a.", 1))
+    with pytest.raises(ValidationError):
+        FleetAgentSettings()
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "tlsInsecure=true",
+        "tlsAllowInvalidCertificates=true",
+        "tlsAllowInvalidHostnames=true",
+        "TLSINSECURE=true",
+    ],
+)
+def test_options_that_turn_tls_checks_off_are_refused(
+    monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    url = f"mongodb://fleet_agent_mcp_reader:pw@db.example.net:27017/fleet_agent?tls=true&{option}"
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url)
+    with pytest.raises(ValidationError) as caught:
+        FleetAgentSettings()
+    assert "pw@" not in str(caught.value)
+
+
+@pytest.mark.usefixtures("in_a_pod")
+def test_the_chart_mongo_url_with_direct_connection_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = CLUSTER_MONGO + "&directConnection=true"
+    monkeypatch.setenv("FLEET_AGENT_MONGO_MCP_URL", url)
+    assert FleetAgentSettings().mongo_mcp_url_value() == url

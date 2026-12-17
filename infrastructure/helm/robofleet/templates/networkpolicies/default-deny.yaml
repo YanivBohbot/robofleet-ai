@@ -1,0 +1,56 @@
+{{- if .Values.networkPolicies.enabled }}
+{{- $np := .Values.networkPolicies }}
+# Step K6 (ADR-0021 decision 7, owner decision "option 3" of 2026-12-17). WRITTEN, NOT ENFORCED ON
+# THE LAPTOP: kind's kindnet cannot enforce NetworkPolicy on the Docker Desktop WSL2 kernel (no
+# nft_queue, see infrastructure/helm/README.md). The API server accepts these objects and nothing
+# applies them, so every pod can still reach every other pod here. On a network plugin that
+# enforces them (Calico, Cilium, kindnet on a kernel with nft_queue) they mean what they say; their
+# EFFECT is untested.
+#
+# 1. Default deny: every pod of THIS release (name + instance labels: the stores, the setup Jobs and
+#    the apps) gets no ingress and no egress except what another policy of this folder allows.
+#    Policies add up: a connection passes when any policy that selects the pod allows it. The
+#    Gateway's data plane (robofleet-nginx, created by NGINX Gateway Fabric) carries other labels,
+#    so it is not selected: it is not ours, and it must keep talking to its control plane.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-default-deny
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+# 2. DNS: every pod of the release may ask the cluster DNS (Services are found by name). The
+#    namespaceSelector and the podSelector are in the SAME list item, so they AND: only the DNS
+#    pods of kube-system, not all of kube-system.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-allow-dns
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $np.dns.podLabels | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}

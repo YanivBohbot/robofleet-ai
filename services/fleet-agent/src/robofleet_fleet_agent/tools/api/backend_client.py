@@ -5,7 +5,8 @@ backend's databases or Redis (single writer per store, ADR-0007): it sees exactl
 could see through `GET /api/v1/...`, with the caller's role, and the backend's RBAC applies to
 every call. Only GET requests exist in this module, so no code path can change state.
 
-One shared `httpx.AsyncClient` (created in the app lifespan), 3 s timeout per call, no redirects.
+One shared `httpx.AsyncClient` (created in the app lifespan), 3 s timeout per call, no redirects,
+no proxy or .netrc from the environment (`trust_env=False`).
 The token goes in the Authorization header only: it is never logged, never put in an error
 message and never given to the model (it travels in `context/request_context.py`).
 
@@ -57,6 +58,9 @@ def create_http_client(
         base_url=base_url,
         timeout=httpx.Timeout(BACKEND_TIMEOUT_S),
         follow_redirects=False,
+        # No proxy, CA bundle or .netrc from the environment: the caller's token goes straight to
+        # the configured backend origin, never to an HTTP(S)_PROXY someone set (as the simulator).
+        trust_env=False,
         transport=transport,
         headers={"Accept": "application/json", "User-Agent": "robofleet-fleet-agent"},
     )

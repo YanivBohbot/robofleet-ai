@@ -1,0 +1,39 @@
+{{- if and .Values.networkPolicies.enabled .Values.jobs.enabled }}
+# Step K6. Each setup Job may reach only its own store (plus DNS, default-deny.yaml). NOT ENFORCED
+# ON THE LAPTOP, effect untested: see default-deny.yaml. The Jobs share component=setup-job, so
+# each policy selects one Job by its robofleet.dev/job label. No ingress: a Job serves nothing.
+# Ordering: these are ordinary release objects, not hooks. On a fresh install the post-install
+# Jobs start after they exist; on an upgrade the pre-upgrade Jobs run BEFORE this upgrade's
+# policies are applied (they see the previous revision's policies, or none on the first upgrade
+# that adds them).
+{{- $jobs := list
+  (dict "job" "kafka-topics" "enabled" .Values.jobs.kafkaTopics.enabled "store" "kafka")
+  (dict "job" "backend-migrate" "enabled" .Values.jobs.backendMigrate.enabled "store" "postgres")
+  (dict "job" "fleet-agent-db" "enabled" .Values.jobs.fleetAgentDb.enabled "store" "postgres")
+  (dict "job" "fleet-agent-mongo-db" "enabled" .Values.jobs.fleetAgentMongoDb.enabled "store" "mongo") }}
+{{- range $jobs }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: robofleet-job-{{ .job }}
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "network-policy") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $.Chart.Name }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      robofleet.dev/job: {{ .job }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" .store) | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" .store }}
+{{- end }}
+{{- end }}
+{{- end }}

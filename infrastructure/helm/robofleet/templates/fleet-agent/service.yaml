@@ -1,0 +1,18 @@
+{{- if and .Values.apps.enabled .Values.apps.fleetAgent.enabled }}
+# Step K6. The fleet agent's stable address in the cluster: fleet-agent:8100, the target of the
+# Gateway's `/assistant` route. Its /health stays cluster-internal (the route is /assistant only).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.connections.fleetAgentHost }}
+  labels:
+    {{- include "robofleet.componentLabels" (dict "root" $ "component" "fleet-agent") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "robofleet.selectorLabels" (dict "root" $ "component" "fleet-agent") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.connections.fleetAgentPort }}
+      targetPort: http
+{{- end }}

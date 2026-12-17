@@ -5,6 +5,8 @@
 #     kind load docker-image robofleet/$i:dev --name robofleet
 #   done
 #   node scripts/k8s-secrets.mjs        # before every upgrade: adds missing keys, keeps the others
+#   # step K6, optional (owner's approval: real AWS credentials, Bedrock cost): short-lived only
+#   # node scripts/k8s-aws-credentials.mjs --profile <profile>
 #   # step K5, once: the Gateway API CRDs and NGINX Gateway Fabric (see its values-kind.yaml)
 #   helm upgrade --install robofleet infrastructure/helm/robofleet \
 #     -f infrastructure/helm/robofleet/values-kind.yaml --namespace robofleet --create-namespace \
@@ -36,4 +38,3 @@ gateway:
   className: nginx
   # Its node port 30080 maps to this listener port (nginx.service.nodePorts in its values).
   listenerPort: 80
-  # The fleet agent route stays off until step K6 deploys it (values.yaml).

@@ -22,9 +22,23 @@ MongoDB URLs (ADR-0019) are parsed with pymongo's own parser (pymongo 4.20.3,
 `pymongo/synchronous/uri_parser.py`, `parse_uri`), which does no network I/O for `mongodb://`.
 `mongodb+srv://` is refused: it would ask DNS which hosts and options to use. `MongoAdminSettings`
 is read ONLY by `mongo/apply.py` (the seed command), like `DbAdminSettings`.
+
+In-cluster mode (`FLEET_AGENT_IN_CLUSTER=true`, ADR-0021 code change 1, OFF by default, the same
+rule as the simulator's `SIM_IN_CLUSTER`, `robofleet_simulator/config.py`). Outside a cluster the
+agent binds 127.0.0.1 and sends bearer tokens (backend URL) and the MongoDB reader password (MCP
+URL) in clear text only to the loopback. In a Kubernetes pod that is impossible: the Gateway and
+the backend are other pods. With the flag on, and only when `KUBERNETES_SERVICE_HOST` is set (the
+kubelet sets it in every container; this class reads it, as the one variable without the
+`FLEET_AGENT_` prefix), the agent binds 0.0.0.0 and plain http / no TLS is ALSO accepted for a
+Service's ABSOLUTE name, exactly `<service>.<namespace>.svc.cluster.local.` with ONE trailing dot
+(see the simulator's module for why the dot: no search-list expansion). No IP address, no short or
+relative name, no other cluster domain. In the cluster, NetworkPolicies, not the loopback, are the
+intended control (ADR-0021 decision 7; `infrastructure/helm/README.md` says whether the local
+cluster enforces them).
 """
 
 import ipaddress
+import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -75,6 +89,24 @@ REFUSED_CONNINFO_KEYS = ("service", "servicefile", "passfile", "options")
 # Keys that must not come from the query string, because they would override the user info and
 # host the checks below look at (`?user=robofleet` wins over `fleet_agent_reader@`).
 REFUSED_QUERY_KEYS = ("user", "password", "host", "hostaddr")
+# MongoDB URL options that turn TLS checks off: with them `tls=true` would no longer protect the
+# reader password (any certificate, any host name). Refused whatever the host.
+INSECURE_MONGO_TLS_OPTIONS = (
+    "tlsInsecure",
+    "tlsAllowInvalidCertificates",
+    "tlsAllowInvalidHostnames",
+)
+# The bind addresses (`main.py`): the loopback by default, every interface of the pod in the
+# in-cluster mode only (a pod's 0.0.0.0 is its own network namespace, not the node's).
+LOOPBACK_BIND_HOST = "127.0.0.1"
+IN_CLUSTER_BIND_HOST = "0.0.0.0"  # noqa: S104 - in-cluster mode only, see the module docstring
+# In-cluster mode: a Kubernetes Service's absolute name, `<service>.<namespace>.svc.cluster.local.`
+# (two RFC 1123 labels, the fixed suffix, one trailing dot); the same pattern as the simulator.
+_DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_IN_CLUSTER_SERVICE_HOST = re.compile(rf"{_DNS_LABEL}\.{_DNS_LABEL}\.svc\.cluster\.local\.")
+# Set by the kubelet in every container (even with enableServiceLinks: false): its absence means
+# the process is not in a pod, where `.local` names may be answered by mDNS or LLMNR on a LAN.
+KUBERNETES_ENV = "KUBERNETES_SERVICE_HOST"
 
 
 # Shared by the three settings classes. `hide_input_in_errors`: a ValidationError's text would
@@ -95,11 +127,26 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def is_in_cluster_service_host(host: str) -> bool:
+    """True for `<service>.<namespace>.svc.cluster.local.` only, with its one trailing dot
+    (case-insensitive: DNS names are). ASCII is checked BEFORE lowercasing: `str.lower()` folds
+    some non-ASCII letters into ASCII ones (the Kelvin sign U+212A becomes `k`), so a name that is
+    not the Service's would otherwise pass."""
+    return host.isascii() and _IN_CLUSTER_SERVICE_HOST.fullmatch(host.lower()) is not None
+
+
 class FleetAgentSettings(BaseSettings):
     model_config = SETTINGS_CONFIG
 
+    # --- In-cluster mode (ADR-0021) -------------------------------------------------------------
+    # Declared FIRST: pydantic validates fields in order, so the validators of `in_cluster`, the
+    # backend URL and the MongoDB URL can read them from `info.data`. The kubelet's variable has no
+    # FLEET_AGENT_ prefix: the alias reads it as it is. Not a switch: only a sign of being in a pod.
+    kubernetes_service_host: str | None = Field(default=None, validation_alias=KUBERNETES_ENV)
+    in_cluster: bool = False
+
     # --- HTTP --------------------------------------------------------------------------------
-    port: int = Field(default=8100, ge=1, le=65_535)  # always bound on 127.0.0.1
+    port: int = Field(default=8100, ge=1, le=65_535)  # 127.0.0.1, or 0.0.0.0 in-cluster only
     backend_url: str = DEFAULT_BACKEND_URL  # the NestJS API the tools call (GET only)
 
     # --- Model (Amazon Bedrock) ----------------------------------------------------------------
@@ -141,6 +188,26 @@ class FleetAgentSettings(BaseSettings):
     # Unset: no MongoDB tools. Must log in as `fleet_agent_mcp_reader`. SecretStr: a password.
     mongo_mcp_url: SecretStr | None = None
 
+    @field_validator("in_cluster", mode="before")
+    @classmethod
+    def _strict_in_cluster(cls, value: object, info: ValidationInfo) -> bool:
+        """`true` or `false` (case-insensitive) only: pydantic's bool would also take 1, yes, on.
+        A typo must not hide which rule applies. `true` outside a pod is refused."""
+        if isinstance(value, bool):
+            flag = value
+        elif isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            flag = value.strip().lower() == "true"
+        else:
+            raise ValueError("must be true or false")
+        if flag and not (info.data.get("kubernetes_service_host") or "").strip():
+            raise ValueError(f"is true outside a Kubernetes pod ({KUBERNETES_ENV} is not set)")
+        return flag
+
+    @property
+    def bind_host(self) -> str:
+        """Where uvicorn listens: 127.0.0.1, or 0.0.0.0 in the in-cluster mode only."""
+        return IN_CLUSTER_BIND_HOST if self.in_cluster else LOOPBACK_BIND_HOST
+
     @field_validator("bedrock_model_id")
     @classmethod
     def _known_model(cls, value: str) -> str:
@@ -150,10 +217,21 @@ class FleetAgentSettings(BaseSettings):
 
     @field_validator("backend_url")
     @classmethod
-    def _backend_origin(cls, value: str) -> str:
-        parts = urlsplit(value)
+    def _backend_origin(cls, value: str, info: ValidationInfo) -> str:
+        # Checked on the RAW value: urlsplit lowercases the host, and `str.lower()` folds some
+        # non-ASCII letters into ASCII (the Kelvin sign U+212A becomes `k`), so a check on
+        # `.hostname` would see a Service name that is not the one the client will resolve.
+        if not value.isascii():
+            raise ValueError("must be ASCII (write an international host name in its xn-- form)")
+        try:
+            parts = urlsplit(value)
+            port = parts.port  # raises ValueError when it is not a number or above 65535
+        except ValueError:
+            raise ValueError("must be an http:// or https:// origin with a valid port") from None
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ValueError("must be an http:// or https:// origin with a host")
+        if port is not None and not 1 <= port <= 65_535:
+            raise ValueError("must have a port between 1 and 65535")
         if parts.username or parts.password:
             raise ValueError("must not contain credentials")
         if parts.path not in ("", "/") or parts.query or parts.fragment:
@@ -161,8 +239,18 @@ class FleetAgentSettings(BaseSettings):
         if parts.hostname == "localhost":
             # Windows resolves localhost to ::1 first, and the backend binds 127.0.0.1 (ADR-0013).
             raise ValueError("use 127.0.0.1, not localhost")
-        # The callers' bearer tokens travel on this link: plain http only on the loopback.
-        if parts.scheme == "http" and not _is_loopback(parts.hostname):
+        # The callers' bearer tokens travel on this link: plain http only on the loopback, or in
+        # the in-cluster mode to a Service's absolute name.
+        in_cluster = info.data.get("in_cluster") is True
+        plain_http_allowed = _is_loopback(parts.hostname) or (
+            in_cluster and is_in_cluster_service_host(parts.hostname)
+        )
+        if parts.scheme == "http" and not plain_http_allowed:
+            if in_cluster:
+                raise ValueError(
+                    "plain http is allowed only for 127.0.0.1, ::1 or "
+                    "<service>.<namespace>.svc.cluster.local. (trailing dot); use https"
+                )
             raise ValueError("plain http is allowed only for 127.0.0.1 or ::1; use https")
         return f"{parts.scheme}://{parts.netloc}"
 
@@ -186,16 +274,33 @@ class FleetAgentSettings(BaseSettings):
 
     @field_validator("mongo_mcp_url")
     @classmethod
-    def _mongo_reader_url(cls, value: SecretStr | None) -> SecretStr | None:
+    def _mongo_reader_url(cls, value: SecretStr | None, info: ValidationInfo) -> SecretStr | None:
         if value is None:
             return None
         parsed = mongo_uri(value)
         if parsed["username"] != MONGO_READER_USER:
             raise ValueError(f"must log in as the read-only user {MONGO_READER_USER}")
+        # pymongo's options mapping is case-insensitive.
+        insecure = [key for key in INSECURE_MONGO_TLS_OPTIONS if parsed["options"].get(key) is True]
+        if insecure:
+            raise ValueError(f"must not set {', '.join(insecure)} (TLS checks stay on)")
+        if parsed["options"].get("tls") is True:
+            return value
+        # No TLS: the reader password crosses the link in clear. Every host must be the
+        # loopback, or (in-cluster mode only) a Service's absolute name.
+        in_cluster = info.data.get("in_cluster") is True
         hosts = [str(host) for host, _port in parsed["nodelist"]]
-        if parsed["options"].get("tls") is not True and not set(hosts) <= set(LOOPBACK_HOSTS):
-            raise ValueError("must name 127.0.0.1 or ::1, or set tls=true for another host")
-        return value
+        if all(
+            host in LOOPBACK_HOSTS or (in_cluster and is_in_cluster_service_host(host))
+            for host in hosts
+        ):
+            return value
+        if in_cluster:
+            raise ValueError(
+                "must name 127.0.0.1, ::1 or <service>.<namespace>.svc.cluster.local. "
+                "(trailing dot), or set tls=true for another host"
+            )
+        raise ValueError("must name 127.0.0.1 or ::1, or set tls=true for another host")
 
     @field_validator("kafka_bootstrap_servers")
     @classmethod
@@ -223,6 +328,9 @@ def mongo_uri(value: SecretStr) -> dict[str, Any]:
     Raises ValueError with a fixed message: never the URL or the parser's error text (it can
     quote the URL, password included)."""
     raw = value.get_secret_value()
+    # On the RAW value, as for the backend URL: pymongo lowercases the hosts (U+212A becomes `k`).
+    if not raw.isascii():
+        raise ValueError("must be ASCII (percent-encode other characters)")
     if not raw.startswith("mongodb://"):
         raise ValueError("must be a mongodb:// URL (mongodb+srv:// is not accepted)")
     try:

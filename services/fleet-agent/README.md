@@ -55,7 +55,19 @@ Errors: 401 (`WWW-Authenticate: Bearer`) for a missing or refused token, **403**
 docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .   # from the repository root
 ```
 
-One image for the three commands: `robofleet-fleet-agent` (default), `robofleet-fleet-agent-db` and `robofleet-fleet-agent-mongo-db`. It runs as uid 10001 and ships the Node.js binary and the pinned `mongodb-mcp-server`, at the path `tools/mcp/mongodb.py` computes from the source tree (`/app/services/fleet-agent/mcp-servers/mongodb/node_modules/...`). `FLEET_AGENT_MEMORY_DIR` defaults to `/var/lib/fleet-agent/memory` in the image (writable by uid 10001; a volume in the cluster). Until step K6 the agent still binds 127.0.0.1 and accepts only loopback plain-HTTP URLs, so in a container `/health` answers from inside it only (`docker exec <container> python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8100/health').read())"`).
+One image for the three commands: `robofleet-fleet-agent` (default), `robofleet-fleet-agent-db` and `robofleet-fleet-agent-mongo-db`. It runs as uid 10001 and ships the Node.js binary and the pinned `mongodb-mcp-server`, at the path `tools/mcp/mongodb.py` computes from the source tree (`/app/services/fleet-agent/mcp-servers/mongodb/node_modules/...`). `FLEET_AGENT_MEMORY_DIR` defaults to `/var/lib/fleet-agent/memory` in the image (writable by uid 10001; a volume in the cluster). Outside a Kubernetes pod the agent binds 127.0.0.1 and accepts only loopback plain-HTTP URLs, so in a plain `docker run` container `/health` answers from inside it only (`docker exec <container> python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8100/health').read())"`).
+
+### In-cluster mode (Kubernetes step K6, ADR-0021)
+
+`FLEET_AGENT_IN_CLUSTER=true` (off by default; only the Helm chart sets it) is the same rule as the simulator's `SIM_IN_CLUSTER`:
+- it is refused unless `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container), and any value other than `true`/`false` is a configuration error (exit 2);
+- the server binds `0.0.0.0` instead of 127.0.0.1 (the Gateway's data plane is another pod);
+- plain `http` for `FLEET_AGENT_BACKEND_URL`, and a MongoDB MCP URL without `tls=true`, are also accepted for a Service's **absolute** name, exactly `<service>.<namespace>.svc.cluster.local.` with one trailing dot (no search-list expansion). IP addresses (a ClusterIP included), short or relative names, other cluster domains, look-alike suffixes, percent-encoded or non-ASCII names and ports outside 1-65535 stay refused. Every host of a MongoDB host list must pass;
+- the loopback and `https` stay allowed; nothing else changes (roles, read-only tools, proposals with human approval).
+
+Always on, in or out of a cluster: the backend URL and the MongoDB URL must be ASCII (checked before any host rule, because `str.lower()` turns the Kelvin sign U+212A into `k`); MongoDB URLs that turn TLS checks off (`tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`) are refused; the backend HTTP client ignores proxy and `.netrc` settings from the environment (`trust_env=False`).
+
+In the cluster the tokens and the MongoDB reader password cross the pod network in clear text. ADR-0021 makes NetworkPolicies the control there; on the local kind cluster they are **not enforced** (see `infrastructure/helm/README.md`, step K6), so any pod of the cluster can reach the agent. A `security-reviewer` item. Tests: `tests/config/test_fleet_agent_settings.py` (the in-cluster section) and `tests/test_fleet_agent_main.py`.
 
 ## Environment variables
 
@@ -63,8 +75,9 @@ All are optional and documented in the root [`.env.example`](../../.env.example)
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FLEET_AGENT_PORT` | `8100` | Port; the server always binds 127.0.0.1 |
-| `FLEET_AGENT_BACKEND_URL` | `http://127.0.0.1:3000` | Backend origin. `localhost` is refused (ADR-0013); plain http only on the loopback |
+| `FLEET_AGENT_IN_CLUSTER` | `false` | `true` or `false` only. In-cluster mode (above): binds 0.0.0.0 and allows the Service-name URLs. Refused outside a Kubernetes pod |
+| `FLEET_AGENT_PORT` | `8100` | Port; the server binds 127.0.0.1 (0.0.0.0 in the in-cluster mode only) |
+| `FLEET_AGENT_BACKEND_URL` | `http://127.0.0.1:3000` | Backend origin. `localhost` is refused (ADR-0013); plain http only on the loopback (or, in-cluster, a Service's absolute name) |
 | `FLEET_AGENT_BEDROCK_MODEL_ID` | `us.amazon.nova-lite-v1:0` | Or `us.amazon.nova-micro-v1:0`. Any other id stops the start |
 | `FLEET_AGENT_AWS_REGION` | `us-east-1` | Bedrock region |
 | `FLEET_AGENT_RATE_LIMIT_PER_MINUTE` | `10` | Chat requests per token, then per user (JWT `sub`) |
@@ -81,7 +94,7 @@ All are optional and documented in the root [`.env.example`](../../.env.example)
 | `FLEET_AGENT_KAFKA_BOOTSTRAP_SERVERS` | `127.0.0.1:9092` | Broker of the telemetry-trend tool |
 | `FLEET_AGENT_MEMORY_ENABLED` | `true` | Server-side memory. `true`: the client's history is ignored. `false`: the client's history is used (set it while running the eval) |
 | `FLEET_AGENT_MEMORY_DIR` | `.fleet-agent-memory` | Directory of the memory files, relative to where the agent starts (gitignored) |
-| `FLEET_AGENT_MONGO_MCP_URL` | unset | `mongodb://` URL of the MongoDB MCP server. **Must log in as `fleet_agent_mcp_reader`**; `+srv` and `localhost` refused; the host must be 127.0.0.1 or ::1 unless the URL sets `tls=true`. Unset: no MongoDB tools |
+| `FLEET_AGENT_MONGO_MCP_URL` | unset | `mongodb://` URL of the MongoDB MCP server. **Must log in as `fleet_agent_mcp_reader`**; `+srv` and `localhost` refused; the host must be 127.0.0.1 or ::1 (or, in-cluster, `<service>.<namespace>.svc.cluster.local.`) unless the URL sets `tls=true`. Unset: no MongoDB tools |
 | `FLEET_AGENT_MONGO_ADMIN_URL` | unset | Read **only** by `robofleet-fleet-agent-mongo-db`: an administrator (the compose root account). The published dev root password is refused unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true` |
 | `FLEET_AGENT_MONGO_READER_PASSWORD` | unset | Read **only** by `robofleet-fleet-agent-mongo-db`: the password of `fleet_agent_mcp_reader` (same rules as the reader's) |
 
@@ -211,7 +224,7 @@ Unit tests drive the real Strands `Agent` with a scripted `Model` subclass (`tes
 
 ```
 src/robofleet_fleet_agent/
-  main.py                  entry point: logging, tracing refusal, settings, uvicorn on 127.0.0.1
+  main.py                  entry point: logging, tracing refusal, settings, uvicorn on 127.0.0.1 (0.0.0.0 in-cluster)
   config/                  settings.py (FLEET_AGENT_*), json_logs.py (JSON lines + correlation_id)
   api/                     __init__.py (the folder map and the request flow), app.py (the
                            FastAPI app, lifespan wiring, one log line per request)
