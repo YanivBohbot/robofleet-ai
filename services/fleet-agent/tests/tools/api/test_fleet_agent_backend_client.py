@@ -53,3 +53,18 @@ def test_deeply_nested_json_becomes_unavailable_not_a_recursion_error() -> None:
         _call(httpx.MockTransport(lambda request: httpx.Response(200, content=body)))
     assert "invalid JSON" in str(raised.value)
     assert raised.value.__cause__ is None
+
+
+def test_the_http_client_ignores_proxy_settings_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from robofleet_fleet_agent.tools.api.backend_client import create_http_client
+
+    # A proxy in the environment must never see the caller's token.
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.net:3128")
+
+    async def scenario() -> None:
+        async with create_http_client("http://127.0.0.1:3000") as http:
+            assert http.trust_env is False
+
+    asyncio.run(scenario())
