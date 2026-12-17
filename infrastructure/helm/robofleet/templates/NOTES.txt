@@ -11,7 +11,7 @@ Watch the stores become Ready:
 {{- end }}
 {{- if .Values.jobs.enabled }}
 
-The setup Jobs (Kafka topics, migrations + seed, fleet agent PostgreSQL and MongoDB) ran as hooks:
+The setup Jobs (Kafka topics, migrations + seed, fleet agent PostgreSQL and MongoDB, telemetry MongoDB) ran as hooks:
   kubectl get jobs -n {{ .Release.Namespace }} -l app.kubernetes.io/component=setup-job
   kubectl logs job/backend-migrate -n {{ .Release.Namespace }}
 A seed user's password (here the admin's), shown only to you:
