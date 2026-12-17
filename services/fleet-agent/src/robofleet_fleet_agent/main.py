@@ -11,7 +11,8 @@ Role in the architecture: starts the process. In order:
    no OTLP exporter package is installed), so those spans are no-ops. `OTEL_SDK_DISABLED=true`
    is also set for this process as a second guard;
 3. settings (`config/settings.py`); an invalid variable is named (never its value), exit 2;
-4. uvicorn on 127.0.0.1 only, `FLEET_AGENT_PORT` (default 8100).
+4. uvicorn on 127.0.0.1, `FLEET_AGENT_PORT` (default 8100); on 0.0.0.0 only in the in-cluster
+   mode (`FLEET_AGENT_IN_CLUSTER=true` inside a Kubernetes pod, ADR-0021, `config/settings.py`).
 
 Exit codes: 0 on a clean stop (Ctrl+C), 2 on a configuration error or enabled tracing.
 """
@@ -29,7 +30,6 @@ from .config.json_logs import configure_logging, get_logger, set_run_id
 from .config.settings import FleetAgentSettings, describe_errors, enabled_tracing_variables
 
 PROG = "robofleet-fleet-agent"
-HOST = "127.0.0.1"  # loopback only; the dashboard reaches it through its dev proxy
 EXIT_CONFIG = 2
 LIMIT_CONCURRENCY = 32  # open connections; past it uvicorn answers a plain-text 503 itself
 
@@ -55,11 +55,19 @@ def main() -> int:
         return EXIT_CONFIG
     _log.info(
         "fleet agent starting",
-        extra={"fields": {"version": __version__, "host": HOST, "port": settings.port}},
+        extra={
+            "fields": {
+                "version": __version__,
+                "host": settings.bind_host,
+                "port": settings.port,
+                "in_cluster": settings.in_cluster,
+            }
+        },
     )
     uvicorn.run(
         create_app(settings),
-        host=HOST,
+        # 127.0.0.1 (the dashboard's dev proxy), or 0.0.0.0 in the in-cluster mode only.
+        host=settings.bind_host,
         port=settings.port,
         log_config=None,  # our JSON handler formats uvicorn's lines too
         access_log=False,  # the app logs one line per chat request, without the message
