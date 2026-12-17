@@ -1,6 +1,6 @@
 # RoboFleet AI diagrams
 
-Ten diagrams that explain RoboFleet AI from end to end: the platform, its data flow, its users, how it runs, and the Strands fleet agent (how a question is answered, how the agent is built and how it is protected).
+Fifteen diagrams that explain RoboFleet AI from end to end: the platform, its data flow, its users, how it runs, and the Strands fleet agent (how a question is answered, how the agent is built and how it is protected).
 
 Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archify), a Mermaid version that GitHub renders, the files it was checked against, and status notes. Every element was checked against the code at commit `d205db3`. **Implemented** parts are drawn as built; parts that are only designed are labelled **Proposed**. The interactive HTML viewer next to each page adds dark/light themes and source links on every box (download it and open it in a browser).
 
@@ -15,6 +15,16 @@ Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archif
 | 3 | [Login, JWT and roles](03-auth-and-roles.md) | How does a user log in, and what does each of the five roles see? |
 | 4 | [Use cases](04-use-cases.md) | Who can do what, and what is refused (an AI never controls a robot)? |
 | 5 | [Local deployment](05-deployment-local.md) | What runs in Docker, what runs on the host, and on which loopback ports? |
+
+### Kubernetes (kind + Helm, commit `d81fa13`)
+
+| # | Diagram | What it answers |
+|---|---|---|
+| 11 | [Kubernetes deployment](11-deployment-kubernetes.md) | How does the same platform run as pods in a local kind cluster, behind one Gateway? |
+| 12 | [Helm install](12-helm-install.md) | What happens, in which order, when the chart is installed or upgraded? |
+| 13 | [Assistant request in the cluster](13-assistant-request.md) | How does one chat question travel through the Gateway, the agent, the backend and Bedrock? |
+| 14 | [NetworkPolicies](14-network-policies.md) | Which pod may talk to which, on which port (written, not enforced on the laptop)? |
+| 15 | [Helm chart structure](15-helm-chart.md) | Which file of the chart creates what? |
 
 ### The Strands fleet agent
 
