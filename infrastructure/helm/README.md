@@ -1,6 +1,6 @@
 # RoboFleet on Kubernetes (kind + Helm)
 
-> **Status: steps K0 to K4 implemented** (2026-12-16): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka) running in the cluster, the setup Jobs that prepare them (topics, migrations and seed, the fleet agent's databases), and the backend, telemetry worker and simulator as Deployments: live robots flow simulator → Kafka → worker → Redis → backend inside the cluster. The frontend, the Gateway and the fleet agent are not deployed yet; steps K5 and K6 add them ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
+> **Status: steps K0 to K6 implemented** (K6 on 2026-12-17): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka), the setup Jobs that prepare them, the backend, telemetry worker, simulator and dashboard, the Gateway on http://127.0.0.1:8080, the fleet agent behind `/assistant`, and NetworkPolicies for every pod of the release. **The NetworkPolicies are written but NOT enforced on this laptop, and their effect is untested** (owner decision "option 3", 2026-12-17): kindnet's policy engine needs an nftables feature the Docker Desktop WSL2 kernel lacks (measured below), so the API server stores them and nothing applies them; every pod can still reach every other pod. A network plugin that enforces NetworkPolicy (Calico, Cilium, a kernel with `nft_queue`) would apply them as written. **A real Bedrock chat answer is not verified**: it still needs the owner's short-lived AWS credentials (until then chat answers 503) ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
 
 ## The two tools in one picture
 
@@ -236,7 +236,7 @@ Three **Deployments**, one template folder each (`robofleet/templates/backend/`,
 
 ### The simulator's in-cluster rule (code change, ADR-0021)
 
-Outside a cluster the simulator refuses plain `http` to anything but the loopback: the service-account password is in the login body. With `SIM_IN_CLUSTER=true` (off by default, only the chart sets it), plain `http` is also accepted for exactly `<service>.<namespace>.svc.cluster.local.`, with **one trailing dot**, and only when `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container, `enableServiceLinks: false` included; checked). The dot makes the name absolute: without it the name has 4 dots, under the pods' default `ndots:5`, so the resolver first tries it with each search-list suffix appended, and a wildcard record in a search domain inherited from the host would receive the login. Relative names (`backend`, or the full name without its dot), IP addresses (a ClusterIP included), other cluster domains, look-alike suffixes, percent-encoded or non-ASCII names and ports outside 1-65535 are still refused; any value of the flag other than `true`/`false` is a configuration error. As defence in depth the simulator pod sets `dnsConfig` `ndots:1`. Tests: `robotics/python-simulator/tests/test_kafka_mode.py`. In the cluster the login crosses the pod network in clear text; the NetworkPolicies of step K6 are the control there. **A `security-reviewer` item.** A cluster domain other than `cluster.local` is refused by the code: the simulator would exit 2 with a clear message.
+Outside a cluster the simulator refuses plain `http` to anything but the loopback: the service-account password is in the login body. With `SIM_IN_CLUSTER=true` (off by default, only the chart sets it), plain `http` is also accepted for exactly `<service>.<namespace>.svc.cluster.local.`, with **one trailing dot**, and only when `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container, `enableServiceLinks: false` included; checked). The dot makes the name absolute: without it the name has 4 dots, under the pods' default `ndots:5`, so the resolver first tries it with each search-list suffix appended, and a wildcard record in a search domain inherited from the host would receive the login. Relative names (`backend`, or the full name without its dot), IP addresses (a ClusterIP included), other cluster domains, look-alike suffixes, percent-encoded or non-ASCII names and ports outside 1-65535 are still refused; any value of the flag other than `true`/`false` is a configuration error. As defence in depth the simulator pod sets `dnsConfig` `ndots:1`. Tests: `robotics/python-simulator/tests/test_kafka_mode.py`. In the cluster the login crosses the pod network in clear text; the NetworkPolicies of step K6 are meant to be the control there (`backend:3000` from the Gateway, the simulator and the fleet agent only), but **they are not enforced on this laptop** (see step K6), so here that control is absent. **A `security-reviewer` item.** A cluster domain other than `cluster.local` is refused by the code: the simulator would exit 2 with a clear message.
 
 ### Probes, and the order with the K3 Jobs
 
@@ -372,22 +372,216 @@ The backend allows 5 logins per minute **per client address**. Behind the Gatewa
 
 What it teaches: a stateless Deployment with no configuration, a read-only root filesystem with an `emptyDir`, CRDs (an API added to the cluster), installing a third-party chart from an OCI registry, GatewayClass / Gateway / HTTPRoute and their status conditions, a controller that creates objects for you (the data plane), NodePort, why the client address is lost behind NAT, and keeping a chart installable when an optional API is missing (a feature flag around CRD-based objects).
 
+## Step K6: the fleet agent and NetworkPolicies (not enforced here)
+
+The dashboard's AI assistant runs in the cluster behind the Gateway's `/assistant` route. Templates: `robofleet/templates/fleet-agent/`; values: `apps.fleetAgent` in `values.yaml`.
+
+| Object | What it is, and why |
+|---|---|
+| **Deployment** `fleet-agent` | The Strands agent (ADR-0017), image `robofleet/fleet-agent:dev`. **1 replica, `strategy: Recreate`**, not a value: its memory volume is ReadWriteOnce and its per-user locks and rate limits live in one process (ADR-0021 decision 8). Recreate stops the old pod before the new one mounts the volume; the assistant is down for that restart (measured: Ready again 20 s after a `kubectl delete pod`) |
+| **PersistentVolumeClaim** `fleet-agent-memory` (256Mi) | The conversation memory (ADR-0019), mounted at `FLEET_AGENT_MEMORY_DIR=/var/lib/fleet-agent/memory`, pending maintenance proposals included (ADR-0020). `fsGroup: 10001`. `helm.sh/resource-policy: keep`: `helm uninstall` leaves it, like the stores' claims. A file written there survived deleting the pod (checked). **Privacy:** it holds every user's conversations and pending proposals, unencrypted in a folder of the node container (local-path), and they stay after `helm uninstall` until you delete the claim (`kubectl delete pvc fleet-agent-memory -n robofleet`) |
+| **Service** `fleet-agent:8100` | The target of the `/assistant` HTTPRoute. Its `/health` is not routed |
+| **ConfigMap** `fleet-agent-config` | `FLEET_AGENT_IN_CLUSTER=true`, the backend URL `http://backend.<namespace>.svc.cluster.local.:3000` (absolute, trailing dot), `kafka:19092`, model and region, the memory path, `AWS_EC2_METADATA_DISABLED=true`, `HOME=/tmp` |
+| **HTTPRoute** `assistant` | `/assistant` → `fleet-agent:8100`, no prefix rewriting. Rendered only while `apps.fleetAgent.enabled` is true |
+| **Secret** `robofleet-aws` (optional) | Short-lived AWS credentials, written by `scripts/k8s-aws-credentials.mjs`, never by the chart |
+
+### Configuration and secrets
+
+- **The in-cluster mode** (code change, ADR-0021 item 1): `FLEET_AGENT_IN_CLUSTER=true` makes the agent bind `0.0.0.0` and accept plain `http` to the backend and a MongoDB URL without TLS for a Service's absolute name only (`<service>.<namespace>.svc.cluster.local.`), and only inside a pod (`KUBERNETES_SERVICE_HOST`). The same rule as the simulator's (step K4); details and tests in `services/fleet-agent/README.md`. The pod also sets `dnsConfig` `ndots:1`. **A `security-reviewer` item.**
+- **Database and MongoDB URLs** are built by Kubernetes from the Secret, as for the Jobs: `FLEET_AGENT_DATABASE_URL` (role `fleet_agent_reader`), `FLEET_AGENT_WORK_ORDER_DATABASE_URL` (INSERT-only `fleet_agent_work_order_writer`) and `FLEET_AGENT_MONGO_MCP_URL` (user `fleet_agent_mcp_reader`, host `mongo.<namespace>.svc.cluster.local.`, `directConnection=true`: this one standalone node, never other hosts a replica set configuration could announce). The pod spec keeps the literal `$(...)`.
+- **Hardening from the security review:** the backend HTTP client ignores proxy and `.netrc` settings from the environment (`trust_env=False`); URLs must be ASCII before any host check (`str.lower()` turns the Kelvin sign U+212A into `k`); MongoDB URLs that turn TLS checks off (`tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`) are refused.
+- **Checked inside the pod, through the agent's own settings and adapters** (counts only, no value printed): the PostgreSQL reader read 2 maintenance rows; the Kafka reader read 91 telemetry samples of one robot; the MongoDB MCP server (the Node.js child) answered `count` on `incident_notes` with 6 documents, so the trailing-dot host works for the Node driver too. The startup log lists 10 tools: the 6 built-in ones, `mongo_find`, `mongo_count`, `mongo_collection-schema` and `propose_maintenance`; `llm_configured: false`.
+
+### AWS credentials: short-lived only (owner's approval needed)
+
+Not run with real credentials, and Bedrock was not called: that needs the owner's approval (cloud credentials, model cost). The script and its checks were tested with a fake `aws` program only (below).
+
+```bash
+aws sso login --profile <profile>                             # if the profile uses SSO
+node scripts/k8s-aws-credentials.mjs --profile <profile> --dry-run   # checks them, writes nothing
+node scripts/k8s-aws-credentials.mjs --profile <profile>
+kubectl rollout restart deployment/fleet-agent -n robofleet   # the agent reads them only at start
+kubectl get secret robofleet-aws -n robofleet -o jsonpath='{.metadata.annotations.robofleet\.dev/expires-at}'
+```
+
+- It runs `aws configure export-credentials --profile <profile> --format process` (AWS CLI v2; the process format of the AWS SDKs: `Version`, `AccessKeyId`, `SecretAccessKey`, `SessionToken`, `Expiration`).
+- **Temporary credentials only:** the access key id must start with `ASIA` (an allow-list: `AKIA`, an IAM user's long-lived key, and anything else are refused), with a `SessionToken` and an `Expiration`. Already expired credentials are refused; under 15 minutes left gives a warning.
+- It prints the identity they belong to (`aws sts get-caller-identity`: an ARN, not a secret; a failure is only a warning) so a too-powerful profile shows.
+- It writes `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (the names boto3 reads) into `robofleet-aws`, on stdin with a server-side apply, never printing them, plus the annotations `robofleet.dev/expires-at` and `robofleet.dev/aws-profile`. Only kind contexts, unless `--allow-any-context`. `--namespace` and `--name` must be RFC 1123 names, and it refuses to overwrite a Secret of that name it did not create (another label or field manager).
+- The region is not in the Secret: it is `apps.fleetAgent.awsRegion` (`FLEET_AGENT_AWS_REGION`, `us-east-1`), the variable the agent reads.
+- The Deployment reads exactly those three keys, each `secretKeyRef` with `optional: true` (not `envFrom` on the whole Secret, so an extra key such as `AWS_ENDPOINT_URL` or `HTTPS_PROXY` never reaches the agent): without the Secret the agent starts and chat answers 503.
+
+**Use a least-privilege profile** made for the agent only (an SSO permission set or an assumable role), never an administrator profile: these credentials sit in the cluster, base64 only, until they expire. Strands' `BedrockModel` calls `Converse` and `ConverseStream` (strands 1.69.0, `models/bedrock.py`), which need `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` (AWS docs, "Inference using Converse API"). For a system-defined inference profile, AWS requires the permission on the profile **and** on the foundation model in each Region the profile routes to (AWS docs, "Prerequisites for inference profiles"). A policy in that shape, for Nova Lite and Nova Micro called from `us-east-1` (replace `<account>`; the Regions behind the `us.` profiles are matched by `us-*` here, narrow them to the profile's list if you prefer; not tested against a real account):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": [
+        "arn:aws:bedrock:us-east-1:<account>:inference-profile/us.amazon.nova-lite-v1:0",
+        "arn:aws:bedrock:us-east-1:<account>:inference-profile/us.amazon.nova-micro-v1:0"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": [
+        "arn:aws:bedrock:us-*::foundation-model/amazon.nova-lite-v1:0",
+        "arn:aws:bedrock:us-*::foundation-model/amazon.nova-micro-v1:0"
+      ],
+      "Condition": {
+        "StringLike": {
+          "bedrock:InferenceProfileArn": [
+            "arn:aws:bedrock:us-east-1:<account>:inference-profile/us.amazon.nova-lite-v1:0",
+            "arn:aws:bedrock:us-east-1:<account>:inference-profile/us.amazon.nova-micro-v1:0"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+- **They expire** (typically within hours; the SSO session or role duration). Then Bedrock calls fail and chat answers 503 until you run the script again and restart the agent. The agent checks for credentials only at startup, and a Secret change never reaches a running pod's environment, hence the restart.
+- On a cloud cluster this is replaced by the provider's workload identity (EKS Pod Identity), never keys.
+
+Tested with a fake `aws` and `kubectl` on `PATH` in a `node:24-alpine` container (no real AWS, no cluster write): temporary credentials → the caller ARN printed, then the Secret manifest with the three keys and the expiry annotation, exit 0 (also over a Secret the script made before); 5 minutes left → warning, exit 0; a failing `sts get-caller-identity` → warning, exit 0; `--dry-run` → nothing written; expired, `AKIA...`, another key prefix, no session token or expiry, unparsable output, a failing CLI, a non-kind context, a missing or odd `--profile`, a non-RFC 1123 `--namespace` or `--name`, an existing Secret made by someone else → refused, exit 1. No fake credential value appeared in any output.
+
+### The request timeout through the Gateway
+
+The agent answers within its own 30 s deadline (`OVERALL_TIMEOUT_S`, then a 504 problem of its own). NGINX Gateway Fabric 2.9.2 does **not** support the HTTPRoute `rules[].timeouts` field: its route validation marks it `Forbidden` (`internal/controller/state/graph/httproute.go` at tag v2.9.2). Its nginx sets no `proxy_read_timeout` (checked with `nginx -T` in the data plane), so nginx's default of 60 s applies, above the agent's 30 s. Nothing is configured. A longer agent deadline would need NGF's own `ProxySettingsPolicy` (an NGF CRD, installed with its chart).
+
+### NetworkPolicies: in the chart, not enforced on this cluster
+
+ADR-0021 makes NetworkPolicies replace the loopback control, starting with a test that the cluster enforces them. **The test failed** (below). The owner chose **option 3 on 2026-12-17**: write the policies anyway, so a cluster that enforces them applies them, and state plainly that this one does not. Their status:
+
+- **Implemented:** 15 NetworkPolicy objects in the chart (`robofleet/templates/networkpolicies/`, on by default, `networkPolicies.enabled`), accepted by the API server (`kubectl get networkpolicy -n robofleet`).
+- **Not enforced on this laptop:** kindnet applies none of them. Measured after the upgrade that added them: from the telemetry worker pod, TCP connections to `backend:3000`, `postgres:5432` and `mongo:27017` (all three denied by the policies) still **connected**.
+- **Untested for effect:** no cluster here enforces them, so no packet has ever been blocked by them. The only check is static: a one-off script (not kept in the repo) evaluated the `helm template` output against the flow table below (19 allowed flows allowed, 18 flows that must be denied denied, 0 failures). That proves the selectors, ports and both sides agree with the table, not that a network plugin does what the table says.
+
+**The policies** (`networkPolicies` in `values.yaml`):
+
+- `robofleet-default-deny`: every pod with the release's `app.kubernetes.io/name` and `app.kubernetes.io/instance` labels (stores, setup Jobs, apps) gets no ingress and no egress, except what the policies below allow (policies add up). The Gateway's data plane `robofleet-nginx` carries other labels (`app.kubernetes.io/name=robofleet-nginx`, created by NGF), so it is **not** selected: it is not ours and must keep talking to its control plane in `nginx-gateway`. It appears only as a peer, through `networkPolicies.gatewayDataPlaneLabels` (`gateway.networking.k8s.io/gateway-name: robofleet`, the label NGF 2.9.2 puts on it; checked with `kubectl get pods --show-labels`).
+- `robofleet-allow-dns`: every pod of the release may reach UDP and TCP 53 on the pods labelled `k8s-app=kube-dns` **in** `kube-system` (one peer with both selectors, so they AND).
+- One policy per app (`robofleet-backend`, `-frontend`, `-fleet-agent`, `-simulator`, `-telemetry-worker`), per store (`-postgres`, `-redis`, `-mongo`, `-kafka`) and per setup Job (`robofleet-job-<name>`). The four Jobs share `component=setup-job`, so each is selected by its own `robofleet.dev/job` label. Each policy has both sides: what the pod may send (egress) and who may reach it (ingress). Ingress rules use the containers' port names; egress rules use the port numbers (the store ports are literals in the StatefulSets, so they are listed once in `_helpers.tpl`, `robofleet.npStorePort`).
+
+**Allowed flows** (everything else is denied, DNS aside):
+
+| From | To | Port | Why |
+|---|---|---|---|
+| Gateway data plane (`robofleet-nginx`) | frontend | 8080 | `/` (only while `gateway.enabled`) |
+| Gateway data plane | backend | 3000 | `/api` |
+| Gateway data plane | fleet-agent | 8100 | `/assistant` |
+| simulator (and its init container) | backend | 3000 | login, robot registration |
+| simulator | kafka | 19092 | telemetry |
+| telemetry-worker | kafka | 19092 | consume telemetry |
+| telemetry-worker | redis | 6379 | write `live:v1` |
+| backend | postgres | 5432 | its store (Prisma) |
+| backend | redis | 6379 | read `live:v1` (no Kafka: its ConfigMap has none) |
+| fleet-agent | backend | 3000 | the fleet tools, with the caller's token |
+| fleet-agent | postgres | 5432 | read-only reader and work-order writer roles |
+| fleet-agent | mongo | 27017 | its MongoDB MCP child |
+| fleet-agent | kafka | 19092 | telemetry reader |
+| fleet-agent | public IPv4 addresses (private, link-local and shared ranges excluded) | 443 | Amazon Bedrock (and the credentials' STS/SSO endpoints) |
+| kafka-topics Job | kafka | 19092 | create topics |
+| backend-migrate Job | postgres | 5432 | migrations and seed |
+| fleet-agent-db Job | postgres | 5432 | schema, rows, reader role |
+| fleet-agent-mongo-db Job | mongo | 27017 | collections, reader user |
+| kafka | kafka (itself) | 19092, 29093 | its KRaft controller in the same process, reached at its own pod name |
+| every pod of the release | `kube-system` `k8s-app=kube-dns` | 53 UDP/TCP | DNS |
+
+Nothing may reach the simulator, the telemetry worker or the Jobs; the frontend and the stores may send nothing but DNS. Kafka clients bootstrap on the `kafka` Service, then follow the advertised `kafka-0.kafka-headless:19092`, the same pod and port, so one rule covers both hops.
+
+**Assumptions and limits, written down because they cannot be tested here:**
+
+- **443 to public addresses only:** core NetworkPolicy has no domain names, so "only Bedrock" cannot be written. The rule is TCP 443 to `0.0.0.0/0` except every private, link-local and shared range: `10.0.0.0/8` (kind's pod and Service ranges included), `172.16.0.0/12` (the kind node and Docker network), `192.168.0.0/16` (the Docker Desktop host, the owner's LAN), `169.254.0.0/16` (cloud metadata) and `100.64.0.0/10` (`networkPolicies.externalHttps`; changed after the security review, which found that excluding only kind's two ranges let the agent reach the LAN and the host on 443). A cluster that reaches Bedrock through a VPC interface endpoint (a private IP) needs one extra, explicit allow. IPv4 only, as the kind cluster. `externalHttps: null` removes the way out (chat then fails at Bedrock).
+- **Probes:** the kubelet's HTTP and TCP probes come from the node, not from a pod. Calico and Cilium allow node-to-local-pod traffic by default, so no rule is written for them. Not verified.
+- **Hook order:** the policies are ordinary release objects, not hooks. On a fresh install the post-install Jobs start after they exist; on an upgrade the pre-upgrade Jobs run **before** that upgrade's policies are applied (they see the previous revision's policies, or none on the upgrade that first adds them). Failure mode on an enforcing plugin: an upgrade that adds a setup Job, or points a Job at another store, fails, because its pod runs under the default deny with no allow rule yet (backoff, then the hook fails). The fix would be to make the Job policies hooks themselves, with a lower weight; not done.
+- **Kafka has no authentication** (PLAINTEXT listeners, no SASL, no ACLs): every pod allowed on 19092 can produce to and consume from every topic, the fleet agent (which only needs to read) included. A NetworkPolicy cannot narrow that; SASL/SCRAM with per-client ACLs would. Follow-up, not done (security review of K6).
+- **DNS:** the rule allows the `kube-dns` pods. A cluster with NodeLocal DNSCache (a link-local address on the node) needs another rule.
+- **Labels:** the peers are label selectors in the release namespace, so a pod from another namespace cannot pose as one, but anyone allowed to create pods in `robofleet` can copy any label. The data-plane peer requires both NGF labels, the Job peers both `component=setup-job` and their `robofleet.dev/job`.
+- **Other Gateway implementations** label their proxy differently: set `networkPolicies.gatewayDataPlaneLabels`. With `gateway.enabled: false`, nothing in the cluster may reach the frontend or the fleet agent, and only the simulator and the agent may reach the backend (`kubectl port-forward` goes through the kubelet and is normally not subject to NetworkPolicy; not verified).
+
+**How to test them on a cluster that enforces NetworkPolicy** (not done; a new CNI on this laptop needs the owner's approval):
+
+1. The same throwaway default-deny test as below must first show `redis-cli ping` **blocked**; otherwise nothing that follows means anything.
+2. Install the chart, then check the allowed flows still work: all pods Ready, `/` 200 and `/api/v1/robots` 401 through the Gateway, `kubectl logs deploy/telemetry-worker` shows commits, `/api/v1/robots/live` shows poses moving, the four Jobs `Complete` on an upgrade.
+3. Check the denied ones: from a throwaway pod without the release's labels (`kubectl run np-test --rm -it --image=busybox:1.37 -n robofleet -- sh`), `nc -zv -w 3 backend 3000` and `nc -zv -w 3 postgres 5432` must time out; from the telemetry worker, the Python `socket.connect` to `backend:3000` used above must time out; from the fleet agent, `redis:6379` must time out and `bedrock-runtime.us-east-1.amazonaws.com:443` must connect.
+4. Then ask the `security-reviewer` to look at the result (ADR-0021 acceptance criterion 4).
+
+**What this means today:** the policies change nothing on this laptop. Any pod in the cluster can reach `backend:3000`, `fleet-agent:8100`, PostgreSQL, MongoDB, Kafka and Redis, and the agent can reach anything, including the internet and the LAN on any port. The tokens, the simulator's login and the agent's MongoDB reader password cross the pod network in clear text. Only our own pods run in the cluster, and the Gateway listens on 127.0.0.1 only, so the exposure is to a compromised pod of the cluster, not to the LAN. The K4 review's open item (anyone can reach `backend:3000`) is **closed in the chart, open on this cluster**.
+
+**The enforcement test** (2026-12-17, before the decision):
+
+1. In a throwaway namespace (deleted after the test), a Redis server pod and a client pod (`redis:8.12.0-alpine`, non-root): `redis-cli ping` answered `PONG`.
+2. After a default-deny **ingress** policy (`podSelector: {}`): still `PONG`, also 20 s later.
+3. After a default-deny **egress** policy too: still `PONG`, and DNS still resolved.
+4. **Cause:** kindnet (`kindest/kindnetd:v20260820-69b56db7`) logs `syncing nftables rules ... netlink receive: operation not supported` every second, about 5,300 times since the cluster was created: its nftables sync has never worked here. The node kernel is Docker Desktop's `5.15.167.4-microsoft-standard-WSL2`, built with `# CONFIG_NFT_QUEUE is not set`. kindnet's policies come from kube-network-policies, which sends the first packet of a connection to user space through an nftables `queue` (NFQUEUE) rule ([architecture](https://kube-network-policies.sigs.k8s.io/docs/concepts/architecture/)); without `nft_queue` that rule cannot be loaded. The link between the missing option and the error is the likely cause, not proven line by line.
+
+**The options the owner had** (option 3 taken on 2026-12-17; the other two stay possible later):
+
+| Option | Cost |
+|---|---|
+| Calico as the cluster's CNI (ADR-0021's stated fallback) | Recreate the cluster with kind's `disableDefaultCNI: true` (the data is lost unless backed up), install Calico from its official manifests or its tigera-operator chart (ADR-0021 excludes operators; which install fits is not checked against Calico's docs), more memory (not measured; to measure before deciding); whether Calico's own dataplane works on this WSL2 kernel is not checked either |
+| A WSL2 kernel with `CONFIG_NFT_QUEUE` (a custom kernel, or a later Docker Desktop / WSL kernel that enables it; not checked) | A system change on the laptop; affects every WSL distribution |
+| **3 (taken).** Accept unenforced policies on the laptop, document it, and still write the policies so a cloud cluster enforces them | Policies that cannot be tested here; the ADR's acceptance criterion 4 stays unmet |
+
+The K4 review note on the stores is done: the four store pods now set `automountServiceAccountToken: false` (checked: no API token mounted). The change rolled the four stores once; the simulator restarted twice in the same minute (`Kafka metadata request failed ... Connection refused`, exit 1) while Kafka came back, then ran without restarts.
+
+### Commands
+
+```bash
+docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .     # the code changed in K6
+kind load docker-image robofleet/fleet-agent:dev --name robofleet
+node scripts/k8s-secrets.mjs                       # nothing new in K6: "Nothing to change."
+helm upgrade --install robofleet infrastructure/helm/robofleet \
+  -f infrastructure/helm/robofleet/values-kind.yaml -n robofleet --timeout 12m
+kubectl rollout status deployment/fleet-agent -n robofleet
+kubectl logs deploy/fleet-agent -n robofleet | grep -E 'mcp server started|fleet agent ready'
+# With TOKEN from the login recipe of step K4 (through http://127.0.0.1:8080):
+curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data '{"message":"How many robots are online?"}' http://127.0.0.1:8080/assistant/v1/chat
+```
+
+### Verified on 2026-12-17
+
+- `helm lint` (kind values and default values): 0 failures. With `apps.fleetAgent.enabled=false` the chart renders 2 HTTPRoutes (no `/assistant`).
+- **Upgrade of the K5 release (revision 18, chart 0.6.0):** `helm upgrade` completed in 66 s; the four hook Jobs `Complete` again. Every app rolled: `checksum/config` hashes the rendered ConfigMap, labels included, so a chart version bump restarts every app (existing K4 behaviour). The fleet agent became Ready, uid 10001, read-only root filesystem, no API token; its log: `host 0.0.0.0`, `in_cluster: true`, `mcp server started` with the 3 `mongo_` tools after 18 s (CPU contention during the rollout), `no AWS credentials found: chat requests will answer 503`.
+- **Through the Gateway (http://127.0.0.1:8080):** HTTPRoute `assistant` `Accepted` and `ResolvedRefs`. Admin login once (password piped from the Secret, never printed); `POST /assistant/v1/chat` with that token: **503 `application/problem+json`** `"The assistant is unavailable."` from the agent itself, in 0.2 to 0.5 s (not a 502 or 504 from nginx); the agent logged `outcome: llm_not_configured`, `stage: guardrail`, which comes after the backend accepted the token, so the agent reaches the backend at its trailing-dot URL. A made-up token: 401 `token_refused` (the backend's answer). Without a token: 401 problem. `/health` answers the dashboard's `index.html` (not routed). `/api/v1/robots/live`: 5 robots `ONLINE`, poses changing between two reads 5 s apart.
+- **Self-healing:** `kubectl delete` of the agent pod: the new pod was Ready 20 s later, with the MongoDB tools, and a marker file on the memory volume was still there.
+- **After the security-review fixes (revision 19):** the four Jobs `Complete`, the new agent pod Ready with the 3 `mongo_` tools; the pod's MongoDB URL has `directConnection=true` and no `AWS_*` credential variable (only `AWS_EC2_METADATA_DISABLED`); in-pod probes: PostgreSQL reader 2 rows, Kafka 120 samples, MongoDB MCP `count` 6 documents; chat through the Gateway with a valid token: 503 `application/problem+json`, logged `outcome: llm_not_configured`.
+- **NetworkPolicies (revision 20, chart 0.7.0):** `helm lint` 0 failures (kind and default values); `helm template` renders 15 NetworkPolicies with the kind values and with the defaults, 0 with `networkPolicies.enabled=false`, no 443 rule with `networkPolicies.externalHttps=null`. The static flow check passed (19 allowed, 18 denied, 0 failures). `helm upgrade` succeeded (revision 20); the four hook Jobs `Complete` again; every Deployment rolled out and every pod was Ready; `kubectl get networkpolicy -n robofleet` lists the 15. Through the Gateway: `/` 200, `/api/v1/robots` 401, `POST /assistant/v1/chat` without a token 401. From the telemetry worker, `backend:3000`, `postgres:5432` and `mongo:27017` still connect: **not enforced**, as expected.
+- **Not verified (needs the owner's approval):** a real chat answer from Bedrock, the `mongo_` and proposal tools used by the model, and the credential refresh with real credentials.
+
+### Measured memory (2026-12-17, compose stopped)
+
+- Node container (`docker stats robofleet-control-plane`): **2.93 GiB before K6** (K5 stack), **3.23 to 3.37 GiB with the fleet agent** (three reads 5 s apart, 30 s after the rollout).
+- Per container (`crictl stats`, working set): fleet agent **198 MB** idle (Python plus its Node.js MCP child; limit 768Mi, request 256Mi; its peak during a real chat is not measured), Kafka 482 MB, MongoDB 388 MB, backend 118 MB, worker 43 MB, simulator 42 MB, PostgreSQL 32 MB, Redis 12 MB, frontend 8 MB, NGF data plane 42 MB and control plane 37 MB; Kubernetes itself (API server 588 MB, etcd 96 MB, controller manager 86 MB, scheduler, CoreDNS, kube-proxy, kindnet, local-path) about 0.9 GB. **2.31 GB in all containers.**
+- `kube-controller-manager` and `kube-scheduler` show 40+ restarts over the cluster's 10 hours (their leader-election lease timing out under CPU contention); not investigated further.
+
+What it teaches: an app with state in a Deployment (one replica, `Recreate`, a volume claim of its own, `fsGroup`), optional Secrets and credentials that expire, why a Secret change needs a restart, a third-party implementation's limits (no HTTPRoute timeouts in NGF 2.9.2), and why a NetworkPolicy is only an API object until the network plugin enforces it (default deny plus allow rules on both sides of each flow, DNS egress, ipBlock limits, selecting a third-party pod as a peer without owning it).
+
 ## How the files fit
 
 | File | Role |
 |---|---|
 | `infrastructure/kind/cluster.yaml` | The cluster: one node, its image pinned by digest, node port 30080 published on **127.0.0.1**:8080 only (for the Gateway, step K5) |
 | `robofleet/Chart.yaml` | The chart's name and versions (`version` = the chart, `appVersion` = the platform) |
-| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3; `apps:` since K4; `gateway:` since K5) |
+| `robofleet/values.yaml` | Default values; one section per component (`stores:` since K2; `images:`, `connections:`, `jobs:` since K3; `apps:` since K4; `gateway:` since K5; `apps.fleetAgent` and `networkPolicies:` since K6) |
 | `robofleet/values-kind.yaml` | Only what differs on the laptop |
 | `robofleet/templates/_helpers.tpl` | The labels every object carries, the selector labels of each component, the shared container security settings |
 | `robofleet/templates/<store>/` | Step K2: one folder per store (`statefulset.yaml`, `services.yaml`) |
 | `robofleet/templates/jobs/` | Step K3: the four setup Jobs (Helm hooks); their shared settings are in `_helpers.tpl` |
 | `robofleet/templates/backend/`, `telemetry-worker/`, `simulator/` | Step K4: one folder per app (`deployment.yaml`, `configmap.yaml`, and the backend's `service.yaml`); their shared pod settings are `robofleet.appPodSpec` in `_helpers.tpl` |
 | `robofleet/templates/frontend/` | Step K5: the dashboard (`deployment.yaml`, `service.yaml`) |
-| `robofleet/templates/gateway/` | Step K5: the Gateway and its HTTPRoutes, rendered only when `gateway.enabled` is true |
+| `robofleet/templates/gateway/` | Step K5: the Gateway and its HTTPRoutes, rendered only when `gateway.enabled` is true (`/assistant` since K6) |
+| `robofleet/templates/fleet-agent/` | Step K6: the fleet agent (`deployment.yaml`, `configmap.yaml`, `service.yaml`, `pvc.yaml`) |
+| `robofleet/templates/networkpolicies/` | Step K6: the NetworkPolicies (`default-deny.yaml`, `apps.yaml`, `stores.yaml`, `jobs.yaml`), on while `networkPolicies.enabled`; **not enforced on the laptop**. Their peer and port helpers are `robofleet.np*` in `_helpers.tpl` |
 | `nginx-gateway-fabric/values-kind.yaml` | Step K5: our values for the third-party NGINX Gateway Fabric chart (node port, limits, telemetry off) |
 | `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, (K3) the seed and fleet agent role passwords, and (K4) the backend's JWT signing key (not part of the chart) |
+| `scripts/k8s-aws-credentials.mjs` | Step K6: writes short-lived AWS credentials (never long-lived keys) into the `robofleet-aws` Secret for the fleet agent (not part of the chart; run only with the owner's approval) |
 | `robofleet/templates/platform-info.yaml` | K0's only object: a ConfigMap saying what was installed |
 | `robofleet/templates/NOTES.txt` | What Helm prints after an install |
 
