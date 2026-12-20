@@ -5,7 +5,7 @@ description = "RoboFleet AI read-only fleet agent on Strands Agents + Amazon Bed
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "aiokafka==0.15.0",
-  "fastapi==0.168.0",
+  "fastapi==0.168.1",
   "httpx==0.29.0",
   "mcp==2.3.0",
   "psycopg[binary]==3.3.10",

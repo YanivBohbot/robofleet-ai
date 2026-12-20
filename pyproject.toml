@@ -9,11 +9,11 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-  "datamodel-code-generator==0.108.0",
+  "datamodel-code-generator==0.112.0",
   "jsonschema==4.26.0",
   "mypy==2.4.1",
   "pytest==9.2.0",
-  "ruff==0.17.6",
+  "ruff==0.17.7",
   "testcontainers[mongodb]==4.15.0",
   "types-jsonschema==4.26.0.20261006",
   "types-pyyaml==6.0.12.20261206",
