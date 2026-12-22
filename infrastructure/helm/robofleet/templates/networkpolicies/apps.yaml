@@ -170,7 +170,8 @@ spec:
 {{- end }}
 {{- if .Values.apps.telemetryWorker.enabled }}
 ---
-# telemetry-worker: no ingress (its health is a file, read by exec probes). Out: Kafka and Redis.
+# telemetry-worker: no ingress (its health is a file, read by exec probes). Out: Kafka, Redis and
+# (Phase 2 step H2) MongoDB, its history store.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -194,5 +195,10 @@ spec:
       ports:
         - protocol: TCP
           port: {{ include "robofleet.npStorePort" "redis" }}
+    - to:
+        {{- include "robofleet.npComponentPeer" (dict "root" $ "component" "mongo") | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "robofleet.npStorePort" "mongo" }}
 {{- end }}
 {{- end }}

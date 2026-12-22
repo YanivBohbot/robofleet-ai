@@ -220,13 +220,26 @@ apps:
     groupId: telemetry-ingest
     commitEveryRecords: 100
     commitIntervalMs: 1000
+    # Phase 2 step H2: the poll batch is the write batch (one MongoDB insert_many per batch).
+    batchMaxRecords: 500
+    batchMaxWaitMs: 200
+    # A record value, or its encoded history document, above this size is invalid (skipped).
+    maxRecordBytes: 65536
     # The worker rewrites its heartbeat file every 5 s between batches, and stops beating while it
-    # waits out a Redis outage: up to the 150 s batch deadline plus one record's 56 s retry budget
-    # (services/telemetry-worker application.WorkerOptions). Liveness must allow more than that,
-    # or it kills the worker in the middle of a recovery; readiness can be strict.
+    # waits out a store outage. Worst case between two beats (re-checked in step H2): the 150 s
+    # batch deadline, which is counted from the start of the batch and so includes the MongoDB
+    # insert and its retries (at most about 56 s), plus one more retry chain of 56 s for the record
+    # in hand when the deadline passes (8 attempts: 16.2 s of backoff and 8 timeouts of 5 s), plus
+    # one poll (0.2 s): about 206 s (services/telemetry-worker application.WorkerOptions). Liveness
+    # must allow more than that, or it kills the worker in the middle of a recovery; readiness can
+    # be strict.
     healthMaxAgeSeconds:
       liveness: 240
       readiness: 30
+    # Not re-measured with the MongoDB client and 500-record batches (step H2: the kind cluster was
+    # not started); unchanged until a measurement says otherwise. Bounded by design: records of at
+    # most maxRecordBytes, and a librdkafka pre-fetch queue of 16 MiB (queued.max.messages.kbytes,
+    # fetch.max.bytes in the worker's consumer config).
     resources:
       requests: { cpu: 50m, memory: 96Mi }
       limits: { cpu: 500m, memory: 256Mi }
