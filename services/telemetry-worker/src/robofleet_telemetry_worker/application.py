@@ -1,15 +1,38 @@
-"""Application: process one record, and the consume loop that commits only after the writes.
+"""Application: prepare and apply records, and the consume loop that commits only after the writes.
 
 Ports (implemented by the adapters, faked in the unit tests):
 - `LiveStateStore.apply(update)`: atomic sequence-guarded write of the live:v1 hash. Raises
   `StoreUnavailableError` (retryable) or `StoreRejectedError` (deterministic, not retryable).
+- `HistoryStore.insert(documents)` (Phase 2 step H2): one unordered bulk insert into
+  `telemetry.samples`. Returns the documents it did NOT store, each retryable or not; raises
+  `StoreUnavailableError` when the whole call failed transiently (nothing is known), or
+  `StoreFatalError` when the store refuses every write (credentials, rights): not retryable.
 - `ConsumerPort`: batches of records, explicit offset commits, rewind, rebalance hooks.
 
+The poll batch is the write batch (H2). Per batch, in this order:
+1. prepare every record of an owned partition: decode, validate, build the live update and the
+   history document (invalid and ignored records end here);
+2. ONE `insert` of all the documents, retried with the bounded backoff below; a partial failure
+   retries only the documents that failed;
+3. the live-state write, record by record, in offset order;
+4. the offset becomes pending, and is committed on the usual cadence.
+Commit invariant: an offset is pending only when every side effect of its record is durable (its
+document stored AND its live-state write done). A record whose document was stored but whose live
+write did not happen (stop, deadline rewind, halt, lost partition) is redelivered and stored again:
+a duplicate document, never a gap. Dedupe by event_id (H3) removes most of those duplicates.
+
 Error classification (ADR-0006):
-- invalid record (undecodable, unsupported MAJOR, schema-invalid, non-finite number): logged with
-  the error, never the payload, and SKIPPED. Its offset advances like any other terminal outcome.
+- invalid record (larger than TELEMETRY_MAX_RECORD_BYTES, undecodable, unsupported MAJOR,
+  schema-invalid, non-finite number, a history document BSON cannot encode or larger than the same
+  cap): logged with the error, never the payload, and SKIPPED. Its offset advances like any other
+  terminal outcome.
   Phase 1 limitation: there is no DLQ yet (Phase 2), so the record is only in the logs.
 - unknown event type: ignored (the topic may carry future event types).
+- history store: connection errors and timeouts are retryable, with the same bounded backoff as
+  the live store, then a halt (exit 1, decision D4: an outage is never the record's fault, so it
+  never goes to a DLQ). A document the history store rejects for good (e.g. a validation error) is
+  a POISON record (below): Phase 2 step H4 routes it to the DLQ; until then the worker halts on it.
+  A whole-call refusal (authentication, rights) is `StoreFatalError`: exit 1, no retry.
 - store unavailable: retryable. The record is retried with a bounded exponential backoff and is
   never skipped. When the budget is spent the worker stops with `WorkerFatalError` and exits
   non-zero; its offset was never committed, so the restarted worker reprocesses it.
@@ -28,23 +51,36 @@ import json
 import re
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol
 
+from bson import encode as bson_encode
+from bson.errors import BSONError
 from pydantic import ValidationError
 
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 
-from .domain import LiveUpdate, from_heartbeat, from_telemetry
+from .domain import (
+    HistoryDocument,
+    LiveUpdate,
+    NonFiniteNumberError,
+    from_heartbeat,
+    from_telemetry,
+    history_document,
+)
 from .logs import correlation_id_var, get_logger
 
 SUPPORTED_MAJOR = 1
+# Default of TELEMETRY_MAX_RECORD_BYTES: a record value (and its encoded history document) above
+# this size is invalid. A simulator telemetry event is about 1-2 KiB.
+DEFAULT_MAX_RECORD_BYTES = 64 * 1024
 _VERSION = re.compile(r"^([0-9]+)[.]([0-9]+)$")
 _MAX_ERROR_CHARS = 1000
+_MAX_NAMED_RECORDS = 5  # records named in the history-store exit message
 
 PartitionKey = tuple[str, int]
 """(topic, partition)."""
@@ -96,6 +132,11 @@ class StoreRejectedError(Exception):
     """The store refused the write for a reason a retry cannot fix (e.g. WRONGTYPE)."""
 
 
+class StoreFatalError(Exception):
+    """A store refuses every write for a reason no retry fixes (authentication, missing rights,
+    configuration). Not the record's fault, so never a poison record: the worker exits 1."""
+
+
 class CommitError(Exception):
     """An offset commit failed. Not fatal: the records are redelivered and dedupe by sequence."""
 
@@ -114,6 +155,24 @@ class ConsumedRecord:
     partition: int
     offset: int
     value: bytes | None
+
+
+@dataclass(frozen=True)
+class DocumentFailure:
+    """A document the history store did not store. `index` is its position in the list given to
+    `insert`; `code` is the store's error code (logged, never the document)."""
+
+    index: int
+    code: int | None
+    retryable: bool
+
+
+class HistoryStore(Protocol):
+    async def insert(self, documents: Sequence[HistoryDocument]) -> tuple[DocumentFailure, ...]:
+        """Unordered bulk insert. Returns the documents NOT stored (empty: all are durable)."""
+        ...
+
+    async def close(self) -> None: ...
 
 
 class LiveStateStore(Protocol):
@@ -172,41 +231,116 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-class RecordProcessor:
-    """Decode -> envelope check -> Pydantic validation -> domain mapping -> store."""
+@dataclass(frozen=True)
+class PreparedRecord:
+    """A record after decoding and validation. `outcome` is set for a terminal record (invalid or
+    ignored: nothing to write); otherwise `update` and `document` are its two side effects."""
 
-    def __init__(self, store: LiveStateStore, clock: Clock = _utc_now) -> None:
+    record: ConsumedRecord
+    outcome: Outcome | None = None
+    update: LiveUpdate | None = None
+    document: HistoryDocument | None = None
+    correlation_id: str | None = None
+    event_type: str = ""
+
+
+def _where(record: ConsumedRecord) -> dict[str, Any]:
+    return {"topic": record.topic, "partition": record.partition, "offset": record.offset}
+
+
+class RecordProcessor:
+    """`prepare`: decode -> envelope check -> Pydantic validation -> domain mapping (live update and
+    history document). `apply`: the live-state write. The worker writes the history documents of a
+    whole batch between the two."""
+
+    def __init__(
+        self,
+        store: LiveStateStore,
+        clock: Clock = _utc_now,
+        *,
+        max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
+    ) -> None:
         self._store = store
         self._clock = clock
+        self._max_record_bytes = max_record_bytes
 
     async def process(self, record: ConsumedRecord) -> Outcome:
-        where = {"topic": record.topic, "partition": record.partition, "offset": record.offset}
+        """The live-state path of one record (prepare, then apply), without the history write."""
+        return await self.apply(self.prepare(record))
+
+    def prepare(self, record: ConsumedRecord) -> PreparedRecord:
+        """Pure CPU work, no I/O. Logs and returns a terminal record when it is invalid or of an
+        event type this worker does not handle."""
+        where = _where(record)
         try:
-            event = self._decode(record.value)
+            event = self._decode(record.value, self._max_record_bytes)
         except _Invalid as error:
             _log.warning(
                 "invalid record skipped", extra={"fields": {**where, "error": _cap(str(error))}}
             )
-            return Outcome.INVALID
+            return PreparedRecord(record, outcome=Outcome.INVALID)
         if event is None:
             _log.debug("record ignored: event type not handled", extra={"fields": where})
-            return Outcome.IGNORED
+            return PreparedRecord(record, outcome=Outcome.IGNORED)
 
-        token = correlation_id_var.set(event.correlation_id.root)
+        correlation_id = event.correlation_id.root
+        token = correlation_id_var.set(correlation_id)
         try:
-            try:
-                update = (
-                    from_telemetry(event, self._clock())
-                    if isinstance(event, RobotTelemetryReceived)
-                    else from_heartbeat(event, self._clock())
-                )
-            except ValueError as error:  # non-finite number, calendar-invalid date
-                _log.warning(
-                    "invalid record skipped",
-                    extra={"fields": {**where, "error": _cap(str(error))}},
-                )
-                return Outcome.INVALID
-            # StoreUnavailableError (retryable) and StoreRejectedError (poison) propagate.
+            now = self._clock()
+            update = (
+                from_telemetry(event, now)
+                if isinstance(event, RobotTelemetryReceived)
+                else from_heartbeat(event, now)
+            )
+            # ingested_at = the worker's clock (the time-series time field, decision D3).
+            document = history_document(event, now)
+            # Encode once here, so a document BSON cannot encode (an integer beyond int64, a string
+            # that is not valid UTF-8) or a too large one is THIS record's fault, caught before the
+            # batch insert: there it would fail the whole call. PyMongo encodes it again on insert.
+            document_bytes = len(bson_encode(document))
+        except (ValueError, OverflowError, BSONError) as error:
+            # ValueError: non-finite number, calendar-invalid date, int64 overflow, and
+            # UnicodeEncodeError (a subclass). OverflowError, BSONError: BSON encoding. The error
+            # class only for the encoding errors: their text can quote the value.
+            reason = (
+                _cap(str(error))
+                if type(error) in (ValueError, NonFiniteNumberError)
+                else f"history document not encodable: {type(error).__name__}"
+            )
+            _log.warning("invalid record skipped", extra={"fields": {**where, "error": reason}})
+            return PreparedRecord(record, outcome=Outcome.INVALID)
+        finally:
+            correlation_id_var.reset(token)
+        if document_bytes > self._max_record_bytes:
+            _log.warning(
+                "invalid record skipped",
+                extra={
+                    "fields": {
+                        **where,
+                        "error": "history document too large",
+                        "size_bytes": document_bytes,
+                        "max_bytes": self._max_record_bytes,
+                    }
+                },
+            )
+            return PreparedRecord(record, outcome=Outcome.INVALID)
+        return PreparedRecord(
+            record,
+            update=update,
+            document=document,
+            correlation_id=correlation_id,
+            event_type=event.event_type,
+        )
+
+    async def apply(self, prepared: PreparedRecord) -> Outcome:
+        """The live-state write of a prepared record (a terminal record returns its outcome).
+        StoreUnavailableError (retryable) and StoreRejectedError (poison) propagate."""
+        if prepared.outcome is not None or prepared.update is None:
+            return prepared.outcome or Outcome.IGNORED
+        update = prepared.update
+        where = _where(prepared.record)
+        token = correlation_id_var.set(prepared.correlation_id)
+        try:
             result = await self._store.apply(update)
             outcome = Outcome.APPLIED if result in _APPLIED else Outcome.STALE
             message = _INFO_LOGS.get(result)
@@ -228,7 +362,7 @@ class RecordProcessor:
                     "fields": {
                         **where,
                         "outcome": outcome.value,
-                        "event_type": event.event_type,
+                        "event_type": prepared.event_type,
                         "robot_id": update.robot_id,
                         "boot_epoch": update.boot_epoch,
                         "sequence": update.sequence,
@@ -240,10 +374,16 @@ class RecordProcessor:
             correlation_id_var.reset(token)
 
     @staticmethod
-    def _decode(value: bytes | None) -> RobotTelemetryReceived | RobotHeartbeatReceived | None:
+    def _decode(
+        value: bytes | None, max_bytes: int
+    ) -> RobotTelemetryReceived | RobotHeartbeatReceived | None:
         """The validated event, None for an event type this worker does not handle, or _Invalid."""
         if not value:
             raise _Invalid("empty record value")
+        if len(value) > max_bytes:
+            # Before any parsing: a huge value must not be turned into Python objects. The size
+            # only, never the content.
+            raise _Invalid(f"record value of {len(value)} bytes exceeds the {max_bytes}-byte limit")
         try:
             data: Any = json.loads(value)
         except ValueError as error:  # includes UnicodeDecodeError
@@ -278,31 +418,41 @@ class WorkerOptions:
     # shutdown and on partition revoke.
     commit_every_records: int = 100
     commit_interval_s: float = 1.0
-    # Store outage, per record: exponential backoff, bounded. The default budget is 7 waits
-    # (0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 = 16.2 s) plus up to 8 socket timeouts of 5 s, so about
-    # 56 s for one record at worst. A batch can hold many slow records, so it is bounded by
-    # `batch_deadline_s` instead (see below).
+    # Store outage: exponential backoff, bounded, the same for the history insert of a batch and
+    # for the live write of one record. The default budget is 7 waits
+    # (0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 = 16.2 s) plus up to 8 timeouts of 5 s (Redis socket
+    # timeout; MongoDB server selection, connect and socket timeouts), so about 56 s at worst. A
+    # batch can hold many slow records, so it is bounded by `batch_deadline_s` instead (below).
     retry_initial_delay_s: float = 0.2
     retry_max_delay_s: float = 5.0
     retry_max_attempts: int = 8
-    # Per-batch deadline, checked between records: past it, the rest of the batch is rewound and
-    # the loop goes back to consume(). Worst case between two consume() calls: deadline + one
-    # record (150 + 56 s), under the consumer's max.poll.interval.ms (300 s, default = half of it),
-    # so the group never evicts a worker that is slowly working through a Redis outage.
+    # Per-batch deadline, counted from the start of the batch (so the history insert is inside it)
+    # and checked between live writes: past it, the rest of the batch is rewound and the loop goes
+    # back to consume(). Worst case between two consume() calls: deadline + one retry chain
+    # (150 + 56 s = 206 s; the insert's own chain, at most 56 s, ends before the deadline), under
+    # the consumer's max.poll.interval.ms (300 s, default = half of it), so the group never evicts
+    # a worker that is slowly working through a store outage.
     batch_deadline_s: float = 150.0
+    # After a stop request, how long the batch in hand may go on with its live writes (its
+    # documents are already written, so finishing avoids duplicates on redelivery). Bounded, so a
+    # slow but answering Redis cannot push the shutdown past Kubernetes' 30 s grace period: this
+    # budget + one call in flight (5 s timeout) + the final commit and the closes.
+    stop_finish_budget_s: float = 10.0
     # Minimum time between two touches of the health file.
     health_interval_s: float = 5.0
 
 
 class TelemetryWorker:
-    """The consume loop. One task: records are processed in order, one at a time, so every
-    offset in `_pending` belongs to a record whose store write already succeeded."""
+    """The consume loop. One task: a batch's documents are inserted first, then the live writes run
+    in offset order, one at a time, so every offset in `_pending` belongs to a record whose
+    document and live write are both done (the commit invariant)."""
 
     def __init__(
         self,
         consumer: ConsumerPort,
         processor: RecordProcessor,
         *,
+        history: HistoryStore,
         stop: asyncio.Event,
         options: WorkerOptions | None = None,
         health: HealthSignal | None = None,
@@ -310,6 +460,7 @@ class TelemetryWorker:
     ) -> None:
         self._consumer = consumer
         self._processor = processor
+        self._history = history
         self._stop = stop
         self._options = options or WorkerOptions()
         self._health = health
@@ -320,6 +471,7 @@ class TelemetryWorker:
         self._last_commit = monotonic()
         self._last_beat: float | None = None
         self.counts: Counter[Outcome] = Counter()
+        self.history_documents = 0  # documents the history store confirmed
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -332,7 +484,7 @@ class TelemetryWorker:
     async def run(self) -> None:
         """Consume until a stop is requested. Raises WorkerFatalError on a lasting store outage,
         PoisonRecordError on a non-retryable record error (both after committing what was
-        written), or the consumer's error."""
+        written), StoreFatalError when a store refuses every write, or the consumer's error."""
         await self._consumer.start(self._on_assign, self._on_revoke)
         _log.info("worker started")
         try:
@@ -348,35 +500,149 @@ class TelemetryWorker:
                 await self._health.clear()
             _log.info(
                 "worker stopped",
-                extra={"fields": {f"records_{o.value}": self.counts[o] for o in Outcome}},
+                extra={
+                    "fields": {
+                        **{f"records_{o.value}": self.counts[o] for o in Outcome},
+                        "history_documents": self.history_documents,
+                    }
+                },
             )
 
     # --- internals -----------------------------------------------------------------------------
 
     async def _handle_batch(self, records: list[ConsumedRecord]) -> None:
+        if not records or self._stop.is_set():
+            return  # a stop that came during consume(): nothing of this batch is written
         started = self._monotonic()
-        for index, record in enumerate(records):
-            if self._stop.is_set():
-                return  # shutting down: the rest is not committed, the next owner reads it
-            if self._monotonic() - started >= self._options.batch_deadline_s:
-                await self._rewind(records[index:])
+        prepared = [self._processor.prepare(record) for record in self._owned_records(records)]
+        poisoned = await self._write_history(prepared)
+        if poisoned is None:
+            return  # stop requested during a history backoff: the batch is not committed
+        # A stop from here on lets the batch finish (no new poll) for at most stop_finish_budget_s:
+        # its documents are written, so finishing its live writes avoids duplicate documents on
+        # redelivery. A live-store backoff still ends at once on a stop. Whatever is left is not
+        # marked pending, so it is redelivered (duplicate documents, never a gap).
+        stop_seen: float | None = None
+        for index, item in enumerate(prepared):
+            now = self._monotonic()
+            if now - started >= self._options.batch_deadline_s:
+                await self._rewind([p.record for p in prepared[index:]])
                 return
-            key = (record.topic, record.partition)
-            if key not in self._owned:
+            if self._stop.is_set():
+                stop_seen = now if stop_seen is None else stop_seen
+                if now - stop_seen >= self._options.stop_finish_budget_s:
+                    _log.info(
+                        "stop: finish budget spent, the rest of the batch is left uncommitted",
+                        extra={"fields": {"records_left": len(prepared) - index}},
+                    )
+                    return
+            failure = poisoned.get(index)
+            if failure is not None:
+                self._halt_on_rejected_document(item.record, failure)
+            outcome = await self._apply_with_retry(item)
+            if outcome is None:
+                return  # stop requested during a store backoff
+            record = item.record
+            self.counts[outcome] += 1
+            self._pending[(record.topic, record.partition)] = record.offset + 1
+            self._since_commit += 1
+            if self._commit_due():
+                await self._commit()
+
+    def _owned_records(self, records: list[ConsumedRecord]) -> list[ConsumedRecord]:
+        owned = []
+        for record in records:
+            if (record.topic, record.partition) in self._owned:
+                owned.append(record)
+            else:
                 # Fetched before a revoke: no longer ours, its new owner reads it.
                 _log.debug(
                     "record of a partition not owned skipped",
                     extra={"fields": {"partition": record.partition, "offset": record.offset}},
                 )
-                continue
-            outcome = await self._process_with_retry(record)
-            if outcome is None:
-                return  # stop requested during a store backoff
-            self.counts[outcome] += 1
-            self._pending[key] = record.offset + 1
-            self._since_commit += 1
-            if self._commit_due():
-                await self._commit()
+        return owned
+
+    async def _write_history(
+        self, prepared: list[PreparedRecord]
+    ) -> dict[int, DocumentFailure] | None:
+        """Insert the batch's documents, retrying only the ones that failed retryably. Returns the
+        documents rejected for good, by index in `prepared` ({} when every one is durable), or None
+        when a stop came during a backoff. Raises WorkerFatalError when the budget is spent."""
+        positions = [i for i, item in enumerate(prepared) if item.document is not None]
+        documents = [item.document for item in prepared if item.document is not None]
+        rejected: dict[int, DocumentFailure] = {}
+        todo = list(range(len(documents)))
+        delay = self._options.retry_initial_delay_s
+        attempts = self._options.retry_max_attempts
+        for attempt in range(1, attempts + 1):
+            if not todo:
+                break
+            error_text = ""
+            try:
+                failures = await self._history.insert([documents[i] for i in todo])
+            except StoreUnavailableError as error:
+                failures = tuple(DocumentFailure(i, None, retryable=True) for i in range(len(todo)))
+                error_text = _cap(str(error))
+            retry: list[int] = []
+            codes: set[int] = set()
+            for failure in failures:
+                index = todo[failure.index]
+                if failure.retryable:
+                    retry.append(index)
+                    if failure.code is not None:
+                        codes.add(failure.code)
+                else:
+                    rejected[positions[index]] = failure
+            self.history_documents += len(todo) - len(failures)
+            todo = retry
+            if not todo:
+                break
+            if attempt == attempts:
+                # Where and why, never the documents: an unknown per-document code that is in fact
+                # permanent fails here on every restart, and this names the records to look at.
+                first = [prepared[positions[i]].record for i in todo[:_MAX_NAMED_RECORDS]]
+                where = ", ".join(f"{r.topic}[{r.partition}]@{r.offset}" for r in first)
+                raise WorkerFatalError(
+                    f"history store unavailable after {attempts} attempts"
+                    f" ({len(todo)} documents not stored"
+                    f"{'; codes ' + ', '.join(map(str, sorted(codes))) if codes else ''};"
+                    f" first: {where})"
+                )
+            _log.warning(
+                "history store unavailable, retrying",
+                extra={
+                    "fields": {
+                        "attempt": attempt,
+                        "max_attempts": attempts,
+                        "retry_in_s": delay,
+                        "documents_left": len(todo),
+                        "error_codes": sorted(codes),
+                        "error": error_text or "some documents failed with a retryable error",
+                    }
+                },
+            )
+            if await self._stopped_within(delay):
+                return None
+            delay = min(delay * 2, self._options.retry_max_delay_s)
+        return rejected
+
+    def _halt_on_rejected_document(self, record: ConsumedRecord, failure: DocumentFailure) -> None:
+        """A document the history store refuses for good: a poison record (no DLQ until H4). The
+        offsets before it are pending and committed by run(); this one and the rest are not."""
+        _log.error(
+            "poison record: halting the worker",
+            extra={
+                "fields": {
+                    **_where(record),
+                    "error_type": "HistoryDocumentRejected",
+                    "error_code": failure.code,
+                }
+            },
+        )
+        raise PoisonRecordError(
+            f"{record.topic}[{record.partition}]@{record.offset}: "
+            f"history document rejected (code {failure.code})"
+        )
 
     async def _rewind(self, rest: list[ConsumedRecord]) -> None:
         """The batch ran past its deadline: seek each partition back to its first unhandled
@@ -398,12 +664,13 @@ class TelemetryWorker:
         if positions:
             await self._consumer.rewind(positions)
 
-    async def _process_with_retry(self, record: ConsumedRecord) -> Outcome | None:
+    async def _apply_with_retry(self, prepared: PreparedRecord) -> Outcome | None:
+        record = prepared.record
         delay = self._options.retry_initial_delay_s
         attempts = self._options.retry_max_attempts
         for attempt in range(1, attempts + 1):
             try:
-                return await self._processor.process(record)
+                return await self._processor.apply(prepared)
             except StoreUnavailableError as error:
                 if attempt == attempts:
                     raise WorkerFatalError(
