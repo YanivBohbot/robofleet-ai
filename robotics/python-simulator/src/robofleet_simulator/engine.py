@@ -1,7 +1,9 @@
 """Simulation engine: steps every robot on the SimClock and emits telemetry and heartbeats.
 
 Determinism (ADR-0009, plan rules):
-- each robot gets its own seeded generators, derived from (scenario seed, robot index);
+- each robot gets its own seeded generators, derived from (scenario seed, robot index); the id
+  generator also takes the injected boot epoch when there is one (ADR-0018), so restarts never
+  reuse an event_id (up to a 74-bit random collision);
 - the run order is fixed: robots in scenario order, telemetry before heartbeat within a step;
 - no wall clock, no OS randomness, no iteration over unordered collections.
 """
@@ -20,6 +22,24 @@ from .sinks import TelemetrySink
 # SeedSequence spawn keys: one stream for physics/noise, one for ids, per robot.
 _PHYSICS, _IDS = 0, 1
 _RUN_STREAM = 0xC0FFEE
+# Domain tag of the boot-epoch id stream. A non-zero word before the epoch matters: SeedSequence
+# zero-pads its entropy, so [seed, index, 0] would equal [seed, index].
+_BOOT_IDS = 0xB007
+
+
+def _id_seed(
+    scenario_seed: int, index: int, spawned: np.random.SeedSequence, boot_epoch: int | None
+) -> np.random.SeedSequence:
+    """The seed of a robot's event_id stream.
+
+    Without a boot epoch: the spawned child of (seed, index), unchanged, so the golden run keeps
+    its bytes. With one (ADR-0018): a stream keyed by (seed, index, boot epoch), so a restarted
+    producer, whose occurred_at times repeat (fixed scenario epoch), does not reuse an event_id
+    while the same boot epoch still replays the same ids. The physics stream never depends on it.
+    """
+    if boot_epoch is None:
+        return spawned
+    return np.random.SeedSequence([scenario_seed, index, _BOOT_IDS, boot_epoch])
 
 
 def run_correlation_id(scenario: Scenario) -> str:
@@ -67,7 +87,8 @@ class Simulation:
         self._id_rngs: list[np.random.Generator] = []
         bounds = (scenario.map.width_m, scenario.map.height_m)
         for index, spec in enumerate(scenario.robots):
-            physics_seed, id_seed = np.random.SeedSequence([scenario.seed, index]).spawn(2)
+            physics_seed, spawned_id_seed = np.random.SeedSequence([scenario.seed, index]).spawn(2)
+            id_seed = _id_seed(scenario.seed, index, spawned_id_seed, boot_epoch)
             self.robots.append(
                 Robot(
                     spec=spec,
