@@ -14,7 +14,7 @@
 | Local directory `FLEET_AGENT_MEMORY_DIR` (default `.fleet-agent-memory/`, gitignored) | fleet agent (Strands `SnapshotSessionManager` on `LocalFileStorage`, ADR-0019) | fleet agent only | one JSON conversation snapshot per user (hash of the JWT `sub`) | never purged automatically; delete the directory to forget |
 | MongoDB db `fleet_agent` | fleet agent's `robofleet-fleet-agent-mongo-db` (seed only) | MongoDB MCP server as `fleet_agent_mcp_reader` (role `read` on this db only, ADR-0019) | FICTIONAL `incident_notes`, `shift_reports` | durable (demo data) |
 | Redis `live:*` | telemetry-worker | backend `live-state` (read-only, **documented exception**) | latest state, last-seen index | ephemeral; rebuildable |
-| Redis `dedupe:*` | telemetry-worker | — | processed `event_id`s | TTL 15 min |
+| Redis `dedupe:*` | telemetry-worker (**implemented**, Phase 2 step H3) | — | processed `event_id`s | TTL 15 min (`TELEMETRY_DEDUPE_TTL_S`, 300–3600 s) |
 | Redis `rt:*`, `rl:*`, `lease:*` | backend | — | socket adapter, rate limits, lease TTL mirror | ephemeral |
 
 **Rules:**
@@ -120,7 +120,7 @@ Verified against the MongoDB manual (time-series automatic removal, `collMod`, s
 - unique indexes are **not** supported on time-series collections, so dedup happens in Redis (H3);
 - secondary indexes on a `metaField` subfield and on a measurement field (`occurred_at`) are supported.
 
-**Writes (step H2, implemented 2026-12-17)** are batched with `insert_many(ordered=False)`. The poll batch is the write batch: `consume(num_messages=500, timeout=0.2)` returns 500 records or what came within 200 ms, whichever comes first (`TELEMETRY_BATCH_MAX_RECORDS`, `TELEMETRY_BATCH_MAX_WAIT_MS`; tunable in the Phase 8 benchmarks). There is no second buffer and no timer. The client is PyMongo's `AsyncMongoClient` with 5 s timeouts, no driver retry, and write concern `j: true` (a document counts only once it is journaled). Per batch: validate, insert, then the Redis live writes, then the offsets become pending. **Commit invariant:** an offset is committed only when its document is stored and its live write is done; a record whose document was stored but whose live write did not happen (stop, deadline rewind, halt, lost partition) is redelivered and stored again: a duplicate, never a gap. Until dedupe (H3), a replayed record (redelivery, sequence-guard `stale`) also gets a duplicate document. Errors: connection errors and timeouts are retried with the worker's bounded backoff, then the worker halts (D4, never the DLQ); a partial bulk failure retries only the failed documents, and any per-document code is retryable except the permanent ones (2 `BadValue`, 121 `DocumentValidationFailure`, 10334 `BSONObjectTooLarge`); a document rejected for good halts the worker as a poison record (exit 3) until the DLQ (H4); a refused login exits 1. Before the insert, a record value or encoded document above `TELEMETRY_MAX_RECORD_BYTES` (64 KiB), or a document BSON cannot encode, makes the record invalid (skipped), so one record can never fail the whole batch's insert.
+**Writes (step H2, implemented 2026-12-17)** are batched with `insert_many(ordered=False)`. The poll batch is the write batch: `consume(num_messages=500, timeout=0.2)` returns 500 records or what came within 200 ms, whichever comes first (`TELEMETRY_BATCH_MAX_RECORDS`, `TELEMETRY_BATCH_MAX_WAIT_MS`; tunable in the Phase 8 benchmarks). There is no second buffer and no timer. The client is PyMongo's `AsyncMongoClient` with 5 s timeouts, no driver retry, and write concern `j: true` (a document counts only once it is journaled). Per batch: validate, insert, then the Redis live writes, then the offsets become pending. **Commit invariant:** an offset is committed only when its document is stored and its live write is done; a record whose document was stored but whose live write did not happen (stop, deadline rewind, halt, lost partition) is redelivered and stored again: a duplicate, never a gap. Since dedupe (H3, below), a replayed record already marked done is dropped before the insert. Errors: connection errors and timeouts are retried with the worker's bounded backoff, then the worker halts (D4, never the DLQ); a partial bulk failure retries only the failed documents, and any per-document code is retryable except the permanent ones (2 `BadValue`, 121 `DocumentValidationFailure`, 10334 `BSONObjectTooLarge`); a document rejected for good halts the worker as a poison record (exit 3) until the DLQ (H4); a refused login exits 1. Before the insert, a record value or encoded document above `TELEMETRY_MAX_RECORD_BYTES` (64 KiB), or a document BSON cannot encode, makes the record invalid (skipped), so one record can never fail the whole batch's insert.
 
 ### Redis key contract `live:v1` (Phase 1)
 
@@ -128,7 +128,7 @@ Verified against the MongoDB manual (time-series automatic removal, `collMod`, s
 |---|---|---|---|
 | `live:v1:robot:{robot_id}` | HASH | `connectivity, operational_status, x_m, y_m, yaw_rad, battery_percentage, charging, temperature_c, mission_id, mission_progress_percent, last_seen_at, last_sequence, last_boot_epoch, updated_at` | worker (**implemented**, P1-10); read-only reader: backend live-state module (**implemented**, P1-11) |
 | `live:v1:last_seen` | ZSET | member = robot_id, score = last heartbeat `occurred_at` (epoch ms), only ever raised (`ZADD GT`) within one producer boot epoch; a newer boot epoch drops the old score (ADR-0018) | worker (**implemented**, P1-10) |
-| `dedupe:v1:{event_id}` | STRING (SET NX EX 900) | `1` | worker (proposed, Phase 2) |
+| `dedupe:v1:{robot_id}:{event_id}` (event_id lower-cased) | STRING (`SET NX EX`, default 900 s) | the event's digest: 32 hex characters of SHA-256 over (robot_id, boot_epoch, sequence, occurred_at) | worker (**implemented**, Phase 2 step H3, 2026-12-22), set by the live-update script itself |
 
 The key prefix carries a version (`v1`). A breaking change writes `v2` keys in parallel until all readers have migrated.
 
@@ -138,7 +138,9 @@ The key prefix carries a version (`v1`). A breaking change writes `v2` keys in p
 - a field the event leaves out keeps its value (a heartbeat never erases the pose);
 - `connectivity` becomes `ONLINE` on a heartbeat.
 
-Still proposed for Phase 2: the dedupe key, TTLs on the live keys, STALE and OFFLINE. The producer sequence-reset fix (backlog P2-09) is done (ADR-0018).
+**Dedupe (Implemented in Phase 2 step H3, 2026-12-22).** Before the history insert, one pipelined `GET dedupe:v1:{robot_id}:{event_id}` per distinct mark of the batch drops the events already done: a record is a duplicate only when its digest equals the stored one (a different digest is an **id collision**: logged with topic, partition and offset only, counted as `records_id_collision`, and the record is processed normally; the mark keeps its first writer). A wrong-type key answers `WRONGTYPE` for that key alone and reads as "not done", so the script below refuses the record (a poison record). `EXISTS` was not used: it is 1 for a key of any type and would silently drop the record. Within one batch, a later copy with the same digest is a duplicate too (the first copy wins); with another digest it is a collision. **Scope (security review S1):** the key carries the robot id and the value the digest, so a producer reusing an event id of another robot gets another key, and one reusing an id of the same robot with other content is processed, not dropped. After the MongoDB flush, the same Lua live-update script also runs `SET dedupe:v1:{robot_id}:{event_id} <digest> NX EX <TTL>` on every verdict, the refused `stale` and `old_epoch` ones included (their document was written), after its key-type checks (the mark must be a string or absent) and atomically with the live write. **Marked last on purpose:** a mark set before the insert, followed by a crash, would make the redelivery a "duplicate" and lose its document; marking last leaves one duplicate document at worst (a crash, stop, halt or lost partition between the insert and the script), which ADR-0006 accepts. Other residual duplicates: a replay later than the TTL, and any replay after a Redis restart (no persistence, ADR-0007). A dropped record is counted as `records_duplicate` (stop log and the 60 s `worker stats` log line). A full Redis (`maxmemory 128mb`, `noeviction`) answers `OOM`, which stays retryable (then a halt): events are never dropped for lack of memory. Sizing: one mark measured at about 185 bytes (growth of `used_memory` over 10,000 marks with their digest and TTL, `redis:8.12.0-alpine`; `MEMORY USAGE` reports 123), so 900 s at 15 events/s (13,500 keys) is about 2.5 MB; at the L2 target (10k events/s) it would be about 9 M keys and would not fit (a Phase 8 note).
+
+Still proposed for Phase 2: TTLs on the live keys, STALE and OFFLINE. The producer sequence-reset fix (backlog P2-09) is done (ADR-0018).
 
 **Reader (Implemented in P1-11, [`apps/backend` live-state module](../../apps/backend/README.md)).** The backend only runs `HGETALL` on these keys (checked with `INFO commandstats` in its Testcontainers test). It validates every hash against `live.v1` and treats a hash that fails, or a key of another type, as unknown for that robot only (`connectivity: UNKNOWN`, a warning in the logs). The fleet registry, not Redis, decides which robots are listed. It does not read `live:v1:last_seen`.
 
@@ -163,18 +165,18 @@ flowchart LR
   T --> C{{"telemetry-worker<br/>consumer group telemetry-ingest"}}
   C --> V{validate<br/>schema + MAJOR}
   V -- invalid --> DLQ[(dlq.telemetry-ingest)]
-  V -- valid --> D{"dedupe<br/>SET NX event_id"}
-  D -- duplicate --> SKIP[skip, count metric]
-  D -- new --> B["poll batch = write batch<br/>500 records / 200 ms"]
-  B -- "1. insert_many(ordered=False)" --> MG[(Mongo samples)]
-  B -- "2. per record, after the insert" --> LS["update live:v1 hash + last_seen ZSET<br/>(only if (boot_epoch, sequence) > stored pair)"]
+  V -- valid --> B["poll batch = write batch<br/>500 records / 200 ms"]
+  B -- "1. pipelined GET dedupe:v1:{robot_id}:{event_id}" --> D{"same digest stored,<br/>or an identical copy in the batch?"}
+  D -- duplicate --> SKIP[skip, records_duplicate]
+  D -- new --> MG[(Mongo samples)]
+  MG -- "2. insert_many(ordered=False)" --> LS["3. per record, after the insert: one Lua script<br/>update live:v1 hash + last_seen ZSET<br/>(only if (boot_epoch, sequence) > stored pair)<br/>+ SET NX EX dedupe:v1:{robot_id}:{event_id} = digest (every verdict)"]
   LS --> RD[(Redis)]
   LM["liveness monitor<br/>event-time watermark"] --> RD
   LM -- "ONLINE↔OFFLINE" --> L[(robot.lifecycle.v1)]
   B -. "after Mongo + Redis succeed" .-> CO[commit offsets]
 ```
 
-**Ordering safeguard:** the live state is updated only when `(payload.boot_epoch, payload.sequence)` is greater than the stored `(last_boot_epoch, last_sequence)`. That way a redelivered or out-of-order sample can never roll the state back, and a restarted producer (newer boot epoch, sequence back at 0) is followed at once. **Implemented** in P1-10 (atomic Lua script; Testcontainers-tested), with the boot epoch since 2026-12-14 (ADR-0018). In the diagram, the validation, the Mongo batch (H2), the live update and the commit after both writes exist so far (invalid records are logged and skipped, not sent to a DLQ yet). The DLQ, dedupe and liveness monitor are still Phase 2, proposed.
+**Ordering safeguard:** the live state is updated only when `(payload.boot_epoch, payload.sequence)` is greater than the stored `(last_boot_epoch, last_sequence)`. That way a redelivered or out-of-order sample can never roll the state back, and a restarted producer (newer boot epoch, sequence back at 0) is followed at once. **Implemented** in P1-10 (atomic Lua script; Testcontainers-tested), with the boot epoch since 2026-12-14 (ADR-0018). In the diagram, the validation, the dedupe pre-check and mark (H3), the Mongo batch (H2), the live update and the commit after both writes exist so far (invalid records are logged and skipped, not sent to a DLQ yet). The DLQ and the liveness monitor are still Phase 2, proposed.
 
 **Backpressure:** when Mongo writes slow down and the buffer passes its high-water mark, the worker **pauses** its assigned partitions and resumes below the low-water mark. Kafka then absorbs the backlog, and lag becomes the visible signal.
 

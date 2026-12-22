@@ -45,7 +45,8 @@ sequenceDiagram
 |---|---|
 | Every step drawn above | Implemented |
 | WebSocket push instead of polling (ADR-0010) | Proposed |
-| MongoDB history, DLQ, dedupe by event id, liveness monitor (Phase 2) | Proposed |
+| MongoDB history (Phase 2 steps H1, H2) and dedupe by event id (step H3): see [data-architecture.md](../architecture/data-architecture.md) | Implemented (not drawn above) |
+| DLQ, liveness monitor (Phase 2) | Proposed |
 | Known limitation: a restarted simulator restarts its sequence at 0, so the guard ignores it until it passes the old value. `pnpm demo` deletes the `live:v1:*` keys before it starts the simulator | Documented limitation (backlog P2-09) |
 
 ## Source of truth
