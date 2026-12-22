@@ -17,12 +17,13 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from robofleet_telemetry_worker.application import (
     CommitError,
+    StoreFatalError,
     StoreRejectedError,
     StoreUnavailableError,
     WriteResult,
 )
 from robofleet_telemetry_worker.config import WorkerSettings, describe_errors
-from robofleet_telemetry_worker.domain import LiveUpdate
+from robofleet_telemetry_worker.domain import LiveUpdate, event_digest
 from robofleet_telemetry_worker.health import HealthFile
 from robofleet_telemetry_worker.kafka_consumer import (
     KafkaConsumerError,
@@ -32,6 +33,7 @@ from robofleet_telemetry_worker.kafka_consumer import (
 from robofleet_telemetry_worker.redis_store import (
     LAST_SEEN_KEY,
     RedisLiveStateStore,
+    dedupe_key,
     robot_key,
     script_arguments,
 )
@@ -53,15 +55,24 @@ def _update(**overrides: Any) -> LiveUpdate:
     return LiveUpdate(**values)
 
 
+EVENT_ID = "0193a7c4-0001-7000-8000-000000000001"
+
+
+def _arguments(update: LiveUpdate, ttl_s: int = 900) -> tuple[list[str], list[str]]:
+    return script_arguments(update, EVENT_ID, ttl_s)
+
+
 def test_script_arguments_layout() -> None:
-    keys, args = script_arguments(_update(boot_epoch=1_796_981_400_000))
-    assert keys == ["live:v1:robot:rbt-a", LAST_SEEN_KEY]
+    keys, args = _arguments(_update(boot_epoch=1_796_981_400_000))
+    assert keys == ["live:v1:robot:rbt-a", LAST_SEEN_KEY, f"dedupe:v1:rbt-a:{EVENT_ID}"]
     assert args == [
         "7",
         "1796981400000",
         "rbt-a",
         "1234",
         "2",
+        "900",  # ARGV[6]: the dedupe mark's TTL, before the variable-length part
+        event_digest(_update(boot_epoch=1_796_981_400_000)),  # ARGV[7]: the mark's value
         "x_m",
         "1.0",
         "updated_at",
@@ -71,21 +82,50 @@ def test_script_arguments_layout() -> None:
 
 
 def test_script_arguments_without_heartbeat_score() -> None:
-    _, args = script_arguments(_update(last_seen_score_ms=None, delete_fields=()))
+    _, args = _arguments(_update(last_seen_score_ms=None, delete_fields=()))
     assert args[1] == "0"  # no boot epoch: epoch 0
     assert args[3] == ""
-    assert len(args) == 5 + 2 * 2
+    assert len(args) == 7 + 2 * 2
+
+
+@pytest.mark.parametrize(
+    "event_id",
+    [
+        "",
+        "not-a-uuid",
+        f"{EVENT_ID}x",
+        f"{EVENT_ID}\n",
+        "*",
+        "0193a7c4-0001-7000-8000-00000000000g",
+    ],
+)
+def test_dedupe_key_refuses_ids_outside_the_uuid_pattern(event_id: str) -> None:
+    with pytest.raises(ValueError, match="Uuid"):
+        dedupe_key("rbt-a", event_id)
+
+
+def test_dedupe_key_is_scoped_to_the_robot_and_lower_cases_the_event_id() -> None:
+    assert dedupe_key("rbt-a", EVENT_ID.upper()) == f"dedupe:v1:rbt-a:{EVENT_ID}"
+    assert dedupe_key("rbt-b", EVENT_ID) != dedupe_key("rbt-a", EVENT_ID)
+    with pytest.raises(ValueError, match="RobotId"):
+        dedupe_key("rbt-a:x", EVENT_ID)
+
+
+@pytest.mark.parametrize("ttl_s", [0, -1])
+def test_script_arguments_refuse_a_ttl_below_one_second(ttl_s: int) -> None:
+    with pytest.raises(ValueError, match="TTL"):
+        _arguments(_update(), ttl_s)
 
 
 @pytest.mark.parametrize("boot_epoch", [-1, 2**53])
 def test_script_arguments_refuse_a_boot_epoch_outside_the_contract(boot_epoch: int) -> None:
     with pytest.raises(ValueError, match="boot_epoch"):
-        script_arguments(_update(boot_epoch=boot_epoch))
+        _arguments(_update(boot_epoch=boot_epoch))
 
 
 def test_script_arguments_refuse_last_boot_epoch_from_the_caller() -> None:
     with pytest.raises(ValueError, match="last_boot_epoch"):
-        script_arguments(_update(set_fields={"last_boot_epoch": "7"}))
+        _arguments(_update(set_fields={"last_boot_epoch": "7"}))
 
 
 @pytest.mark.parametrize("robot_id", ["rbt-A", "robot-1", "rbt-a:x", "rbt-", "rbt-a\n", "*"])
@@ -97,12 +137,29 @@ def test_robot_key_refuses_ids_outside_the_contract_pattern(robot_id: str) -> No
 def test_script_arguments_refuse_last_sequence_from_the_caller() -> None:
     # The script writes last_sequence from ARGV[1] itself: one value, guarded and stored.
     with pytest.raises(ValueError, match="last_sequence"):
-        script_arguments(_update(set_fields={"last_sequence": "7"}))
+        _arguments(_update(set_fields={"last_sequence": "7"}))
 
 
 def test_script_arguments_refuse_a_field_both_set_and_deleted() -> None:
     with pytest.raises(ValueError, match="both set and deleted"):
-        script_arguments(_update(delete_fields=("x_m",)))
+        _arguments(_update(delete_fields=("x_m",)))
+
+
+class _FakePipeline:
+    def __init__(self, owner: "_FakeRedis") -> None:
+        self.owner = owner
+        self.keys: list[str] = []
+
+    def get(self, name: str) -> "_FakePipeline":
+        self.keys.append(name)
+        return self
+
+    async def execute(self, raise_on_error: bool = True) -> list[Any]:
+        self.owner.pipelines.append(list(self.keys))
+        self.owner.raise_on_error.append(raise_on_error)
+        if self.owner.error is not None:
+            raise self.owner.error
+        return [self.owner.values.get(key) for key in self.keys]
 
 
 class _FakeRedis:
@@ -111,6 +168,14 @@ class _FakeRedis:
         self.error = error
         self.calls: list[tuple[list[str], list[str]]] = []
         self.closed = False
+        self.values: dict[str, Any] = {}  # GET reply per key (absent: None); can be an error
+        self.pipelines: list[list[str]] = []
+        self.raise_on_error: list[bool] = []
+        self.transactions: list[bool] = []
+
+    def pipeline(self, transaction: bool = True) -> _FakePipeline:
+        self.transactions.append(transaction)
+        return _FakePipeline(self)
 
     def register_script(self, script: str) -> Any:
         assert "HGET" in script
@@ -149,7 +214,7 @@ class _FakeRedis:
 def test_store_reports_the_script_verdict(result: Any, expected: WriteResult) -> None:
     fake = _FakeRedis(result=result)
     store = RedisLiveStateStore(fake)
-    assert asyncio.run(store.apply(_update())) is expected
+    assert asyncio.run(store.apply(_update(), EVENT_ID)) is expected
     assert len(fake.calls) == 1
 
 
@@ -158,7 +223,7 @@ def test_store_treats_an_unexpected_script_reply_as_rejected(result: Any) -> Non
     # A reply outside the script's protocol is a bug, never silently "stale".
     store = RedisLiveStateStore(_FakeRedis(result=result))
     with pytest.raises(StoreRejectedError, match="unexpected"):
-        asyncio.run(store.apply(_update()))
+        asyncio.run(store.apply(_update(), EVENT_ID))
 
 
 @pytest.mark.parametrize(
@@ -173,7 +238,7 @@ def test_store_treats_an_unexpected_script_reply_as_rejected(result: Any) -> Non
 def test_store_maps_transient_redis_errors_to_retryable(error: Exception) -> None:
     store = RedisLiveStateStore(_FakeRedis(error=error))
     with pytest.raises(StoreUnavailableError):
-        asyncio.run(store.apply(_update()))
+        asyncio.run(store.apply(_update(), EVENT_ID))
     with pytest.raises(StoreUnavailableError, match="ping"):
         asyncio.run(store.check())
 
@@ -185,7 +250,80 @@ def test_store_maps_transient_redis_errors_to_retryable(error: Exception) -> Non
 def test_store_maps_deterministic_redis_errors_to_rejected(error: Exception) -> None:
     store = RedisLiveStateStore(_FakeRedis(error=error))
     with pytest.raises(StoreRejectedError):
-        asyncio.run(store.apply(_update()))
+        asyncio.run(store.apply(_update(), EVENT_ID))
+
+
+DIGEST = "0123456789abcdef0123456789abcdef"
+
+
+def test_the_dedupe_check_is_one_pipelined_get_per_mark() -> None:
+    other = "0193a7c4-0001-7000-8000-000000000002"
+    third = "0193a7c4-0001-7000-8000-000000000003"
+    fourth = "0193a7c4-0001-7000-8000-000000000004"
+    fake = _FakeRedis()
+    fake.values = {
+        f"dedupe:v1:rbt-a:{EVENT_ID}": DIGEST,
+        f"dedupe:v1:rbt-a:{third}": ResponseError("WRONGTYPE Operation against a key"),
+        f"dedupe:v1:rbt-a:{fourth}": "1",  # not a digest this worker writes
+    }
+    store = RedisLiveStateStore(fake)
+
+    stored = asyncio.run(
+        store.stored_digests([("rbt-a", i) for i in (EVENT_ID, other, third, fourth)])
+    )
+
+    # A wrong-type mark reads as "not done": the record goes on, and the script refuses it.
+    assert stored == [DIGEST, None, None, None]
+    assert fake.pipelines == [[f"dedupe:v1:rbt-a:{i}" for i in (EVENT_ID, other, third, fourth)]]
+    assert fake.transactions == [False]  # a plain pipeline: reads only, no MULTI
+    assert fake.raise_on_error == [False]  # one key's WRONGTYPE must not fail the others
+
+
+def test_the_dedupe_check_of_no_event_makes_no_call() -> None:
+    fake = _FakeRedis()
+    assert asyncio.run(RedisLiveStateStore(fake).stored_digests([])) == []
+    assert fake.pipelines == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RedisConnectionError("down"),
+        RedisTimeoutError("slow"),
+        ReadOnlyError("READONLY replica"),
+        OutOfMemoryError("OOM command not allowed"),
+    ],
+)
+def test_the_dedupe_check_maps_transient_errors_to_retryable(error: Exception) -> None:
+    whole = RedisLiveStateStore(_FakeRedis(error=error))
+    with pytest.raises(StoreUnavailableError):
+        asyncio.run(whole.stored_digests([("rbt-a", EVENT_ID)]))
+    one_reply = _FakeRedis()
+    one_reply.values = {f"dedupe:v1:rbt-a:{EVENT_ID}": error}
+    with pytest.raises(StoreUnavailableError):
+        asyncio.run(RedisLiveStateStore(one_reply).stored_digests([("rbt-a", EVENT_ID)]))
+
+
+def test_a_refused_dedupe_check_is_fatal_not_a_poison_record() -> None:
+    # e.g. NOPERM: not the fault of one record, so never a poison record.
+    fake = _FakeRedis()
+    fake.values = {f"dedupe:v1:rbt-a:{EVENT_ID}": ResponseError("NOPERM no rights for GET")}
+    with pytest.raises(StoreFatalError):
+        asyncio.run(RedisLiveStateStore(fake).stored_digests([("rbt-a", EVENT_ID)]))
+
+
+def test_the_dedupe_check_refuses_an_id_outside_the_uuid_pattern() -> None:
+    with pytest.raises(ValueError, match="Uuid"):
+        asyncio.run(RedisLiveStateStore(_FakeRedis()).stored_digests([("rbt-a", "dedupe:*")]))
+
+
+def test_the_store_passes_its_dedupe_ttl_and_the_digest_to_the_script() -> None:
+    fake = _FakeRedis()
+    update = _update()
+    asyncio.run(RedisLiveStateStore(fake, dedupe_ttl_s=300).apply(update, EVENT_ID.upper()))
+    keys, args = fake.calls[0]
+    assert keys[2] == f"dedupe:v1:rbt-a:{EVENT_ID}"
+    assert (args[5], args[6]) == ("300", event_digest(update))
 
 
 # --- Kafka consumer ----------------------------------------------------------------------------
@@ -423,6 +561,7 @@ def test_settings_defaults(clean_env: pytest.MonkeyPatch) -> None:
     assert settings.redis_url == "redis://127.0.0.1:6379"
     assert settings.redis_password_value() is None
     assert settings.telemetry_commit_every_records == 100
+    assert settings.telemetry_dedupe_ttl_s == 900
 
 
 def test_settings_from_env_and_empty_means_unset(
@@ -444,6 +583,8 @@ def test_settings_from_env_and_empty_means_unset(
         ("REDIS_URL", "redis://:test-only-secret@127.0.0.1:6379"),
         ("REDIS_URL", "http://127.0.0.1:6379"),
         ("TELEMETRY_COMMIT_EVERY_RECORDS", "0"),
+        ("TELEMETRY_DEDUPE_TTL_S", "299"),  # below max.poll.interval.ms (300 s)
+        ("TELEMETRY_DEDUPE_TTL_S", "3601"),
     ],
 )
 def test_invalid_settings_name_the_variable_without_echoing_it(

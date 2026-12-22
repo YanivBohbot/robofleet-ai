@@ -13,6 +13,7 @@ from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotH
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 from robofleet_telemetry_worker.domain import (
     NonFiniteNumberError,
+    event_digest,
     format_number,
     format_timestamp,
     from_heartbeat,
@@ -223,7 +224,11 @@ OCCURRED = datetime(2026, 12, 6, 11, 30, 0, 250000, tzinfo=UTC)
 
 
 def test_telemetry_history_document_has_the_envelope_meta_and_flattened_measurements() -> None:
-    document = history_document(_telemetry(boot_epoch=1_796_981_400_000), INGESTED)
+    fixture_id = {"event_id": "0193a7c4-0001-7000-8000-000000000001"}
+    event = RobotTelemetryReceived.model_validate_json(
+        telemetry_event(envelope=fixture_id, boot_epoch=1_796_981_400_000)
+    )
+    document = history_document(event, INGESTED)
 
     assert document["ingested_at"] == INGESTED
     assert document["occurred_at"] == OCCURRED  # a BSON date, so the index on it works
@@ -300,3 +305,21 @@ def test_history_document_refuses_a_non_finite_number_outside_the_live_fields() 
     event.payload.system.cpu_percent = math.nan
     with pytest.raises(NonFiniteNumberError, match="cpu_percent"):
         history_document(event, INGESTED)
+
+
+def test_the_event_digest_is_fixed_length_and_changes_with_the_identity_fields() -> None:
+    base = from_telemetry(_telemetry(boot_epoch=5, sequence=10), INGESTED)
+    digest = event_digest(base)
+    assert len(digest) == 32
+    assert all(c in "0123456789abcdef" for c in digest)
+    assert event_digest(from_telemetry(_telemetry(boot_epoch=5, sequence=10), INGESTED)) == digest
+    for other in (
+        _telemetry(boot_epoch=5, sequence=11),
+        _telemetry(boot_epoch=6, sequence=10),
+        _telemetry(boot_epoch=5, sequence=10, robot_id="rbt-wh1-004"),
+    ):
+        assert event_digest(from_telemetry(other, INGESTED)) != digest
+    later = RobotTelemetryReceived.model_validate_json(
+        telemetry_event(boot_epoch=5, sequence=10, envelope={"occurred_at": "2026-12-06T12:00:00Z"})
+    )
+    assert event_digest(from_telemetry(later, INGESTED)) != digest

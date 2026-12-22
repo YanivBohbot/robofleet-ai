@@ -7,6 +7,7 @@ pytest's prepend mode (no `__init__.py`), so two helpers with the same name woul
 import asyncio
 import copy
 import json
+import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,13 +18,14 @@ from robofleet_telemetry_worker.application import (
     CommitError,
     ConsumedRecord,
     DocumentFailure,
+    MarkKey,
     PartitionKey,
     RevokeHandler,
     StoreRejectedError,
     StoreUnavailableError,
     WriteResult,
 )
-from robofleet_telemetry_worker.domain import HistoryDocument, LiveUpdate, epoch_ms
+from robofleet_telemetry_worker.domain import HistoryDocument, LiveUpdate, epoch_ms, event_digest
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "packages" / "event-contracts" / "examples"
 TOPIC = "robot.telemetry.v1"
@@ -48,6 +50,9 @@ def _build(
     event["payload"].update(payload)
     for name in drop:
         event["payload"].pop(name, None)
+    # A fresh event_id per call (each call is a new event, H3 dedupes on it); a byte-identical
+    # replay (the same bytes sent twice) keeps its id. An envelope override wins.
+    event["event_id"] = str(uuid.uuid4())
     if envelope:
         event.update(envelope)
     if "robot_id" in payload and not (envelope and "aggregate_id" in envelope):
@@ -88,8 +93,24 @@ class FakeStore:
         self.calls = 0
         self.called = asyncio.Event()  # set on the first apply() call
         self.closed = False
+        # Dedupe (H3): (robot_id, lower-case event_id) -> digest, set by apply (first writer
+        # wins, like the Lua script's SET NX), the marks each stored_digests() call was asked
+        # about, and upcoming calls that fail.
+        self.marks: dict[MarkKey, str] = {}
+        self.dedupe_calls: list[list[MarkKey]] = []
+        self.fail_dedupe_next = 0
 
-    async def apply(self, update: LiveUpdate) -> WriteResult:
+    def marked_ids(self) -> set[str]:
+        return {event_id for _robot, event_id in self.marks}
+
+    async def stored_digests(self, marks: Sequence[MarkKey]) -> list[str | None]:
+        self.dedupe_calls.append(list(marks))
+        if self.fail_dedupe_next:
+            self.fail_dedupe_next -= 1
+            raise StoreUnavailableError("fake dedupe check down")
+        return [self.marks.get(mark) for mark in marks]
+
+    async def apply(self, update: LiveUpdate, event_id: str) -> WriteResult:
         self.calls += 1
         self.called.set()
         if self.on_apply is not None:
@@ -100,6 +121,8 @@ class FakeStore:
             self.fail_next = max(0, self.fail_next - 1)
             raise StoreUnavailableError("fake store down")
         self.seen.append((update.robot_id, update.sequence))  # written or refused by the guard
+        # Like the script: marked on every verdict, stale ones included; NX keeps the first value.
+        self.marks.setdefault((update.robot_id, event_id.lower()), event_digest(update))
         current = self.hashes.setdefault(update.robot_id, {})
         stored = current.get("last_sequence")
         result = WriteResult.APPLIED
@@ -151,6 +174,9 @@ class FakeHistory:
     @property
     def calls(self) -> int:
         return len(self.batches)
+
+    def stored_event_ids(self) -> list[str]:
+        return [doc["event_id"] for doc in self.documents]
 
     def stored_keys(self) -> list[tuple[str, int]]:
         return [(doc["meta"]["robot_id"], doc["sequence"]) for doc in self.documents]
