@@ -2,9 +2,10 @@
 
     uv run --env-file .env robofleet-telemetry-worker
 
-Consumes robot.telemetry.v1, writes each batch's history documents to MongoDB
-(`telemetry.samples`, Phase 2 step H2), then maintains the Redis live:v1 read model. Logs are JSON
-lines on stderr. Exit codes:
+Consumes robot.telemetry.v1, drops the events already done (Redis
+`dedupe:v1:{robot_id}:{event_id}`, Phase 2 step H3), writes each batch's history documents to
+MongoDB (`telemetry.samples`, step H2), then maintains the Redis live:v1 read model and marks the
+events done. Logs are JSON lines on stderr. Exit codes:
 - 0: clean shutdown (SIGTERM/SIGINT, or Ctrl+C/Ctrl+Break on Windows);
 - 1: Redis or MongoDB unreachable at startup or for longer than the retry budget, MongoDB refusing
   the writer (credentials, rights), an unexpected error (logged by its class only), or a fatal
@@ -55,7 +56,8 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
     remove_handlers = install_stop_handlers(asyncio.get_running_loop(), stop)
     client_id = f"telemetry-worker-{socket.gethostname()}-{os.getpid()}"
     store = RedisLiveStateStore(
-        create_redis_client(settings.redis_url, settings.redis_password_value())
+        create_redis_client(settings.redis_url, settings.redis_password_value()),
+        dedupe_ttl_s=settings.telemetry_dedupe_ttl_s,
     )
     history = MongoHistoryStore(
         create_mongo_client(settings.telemetry_mongo_url, mongo_writer_password)
@@ -78,6 +80,7 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
                 "batch_max_records": settings.telemetry_batch_max_records,
                 "batch_max_wait_ms": settings.telemetry_batch_max_wait_ms,
                 "max_record_bytes": settings.telemetry_max_record_bytes,
+                "dedupe_ttl_s": settings.telemetry_dedupe_ttl_s,
                 "health_file": str(settings.worker_health_file),
             }
         },

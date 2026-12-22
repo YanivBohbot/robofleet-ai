@@ -1,9 +1,10 @@
 """Redis adapter of LiveStateStore: one Lua script per update (ADR-0007: the worker is the single
-writer of `live:v1:*`).
+writer of `live:v1:*` and `dedupe:v1:*`).
 
 The script makes the (boot_epoch, sequence) guard atomic (ADR-0018). In order:
-1. It checks the key types (hash or none; for a heartbeat, sorted set or none) and errors out
-   BEFORE any write, so a wrong-type key can never leave a half-applied update.
+1. It checks the key types (hash or none; the dedupe mark, string or none; for a heartbeat,
+   sorted set or none) and errors out BEFORE any write, so a wrong-type key can never leave a
+   half-applied update.
 2. It reads `last_boot_epoch` (absent: "0", a hash written before ADR-0018) and `last_sequence`,
    and compares the pairs lexicographically:
    - newer boot epoch: applied, verdict `new_epoch` (the producer restarted; its sequence may be
@@ -21,6 +22,14 @@ The script makes the (boot_epoch, sequence) guard atomic (ADR-0018). In order:
    the ZREM, still before any write.
 4. HSET `last_sequence` and `last_boot_epoch` (from ARGV, the very values just compared) plus the
    set fields, then HDEL the deleted ones.
+5. Dedupe (Phase 2 step H3): `SET dedupe:v1:{robot_id}:{event_id} <digest> NX EX <ttl>` on EVERY
+   verdict, the
+   refused ones (`stale`, `old_epoch`) included. The worker calls the script only once the event's
+   history document is stored, so the mark means "document stored and live write done", and it is
+   set in the same atomic step as the live write. NX: a lost reply retried keeps the first TTL.
+   Marking before the history insert could lose a document (a crash after the mark makes the
+   redelivery a "duplicate"); marking here, last, risks one duplicate document instead (a crash
+   between the insert and this script), which ADR-0006 accepts.
 
 The reply is a two-item array: {verdict, stored last_seen_at or ""}.
 
@@ -29,6 +38,17 @@ longer is greater, then byte by byte with `string.byte` (locale-proof, unlike Lu
 strings, which uses strcoll). That stays exact for any integer, where Lua numbers (doubles) lose
 precision past 2^53.
 
+The mark is scoped to the robot (`dedupe:v1:{robot_id}:{event_id}`, the event_id lower-cased) and
+holds the event's digest (`domain.event_digest`), not `1`: a producer that reuses another robot's
+event_id gets another key, and one that reuses an id of the same robot with other content is a
+collision (processed), not a duplicate (security review S1 of H3). First writer wins (NX).
+
+The dedupe pre-check (`stored_digests`) is one pipelined `GET` per mark, not `EXISTS`: EXISTS is 1
+for a key of any type, so a wrong-type `dedupe:v1:*` key would silently drop the record as a
+"duplicate". GET returns the stored digest, or None when there is none; a wrong-type key answers
+WRONGTYPE for that key alone, read as None ("not done"): the record goes on, and the script above
+refuses it (WRONGTYPE, a poison record, like the other wrong-type keys).
+
 Retries and errors: redis-py's own retry is switched off (`Retry(NoBackoff(), 0)`), so the worker's
 bounded backoff is the only retry layer.
 - Connection errors, timeouts, `READONLY` (replica failover) and `OOM` are transient:
@@ -36,13 +56,15 @@ bounded backoff is the only retry layer.
 - Any other server error (`WRONGTYPE`, a script error) or a reply outside the protocol is
   deterministic: `StoreRejectedError`, which the worker treats as a poison record.
 A lost reply after a successful write is harmless: the retry finds the pair stored, "stale".
+A server error on the dedupe pre-check (e.g. NOPERM) is `StoreFatalError`: it refuses the whole
+check, which is not the fault of one record.
 
-Single Redis node only: the two keys do not share a hash slot, so this script would need hash tags
+Single Redis node only: the three keys do not share a hash slot, so this script would need hash tags
 before any move to Redis Cluster.
 """
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol
 
 from redis.asyncio import Redis
@@ -50,11 +72,22 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from redis.exceptions import OutOfMemoryError, ReadOnlyError, RedisError, ResponseError
 
-from .application import StoreRejectedError, StoreUnavailableError, WriteResult
-from .domain import LiveUpdate, epoch_ms
+from .application import (
+    MarkKey,
+    StoreFatalError,
+    StoreRejectedError,
+    StoreUnavailableError,
+    WriteResult,
+)
+from .domain import LiveUpdate, epoch_ms, event_digest
 
 ROBOT_KEY_PREFIX = "live:v1:robot:"
 LAST_SEEN_KEY = "live:v1:last_seen"
+DEDUPE_KEY_PREFIX = "dedupe:v1:"
+_DIGEST = re.compile(r"^[0-9a-f]{32}$")
+DEFAULT_DEDUPE_TTL_S = 900
+# Same pattern as common.v1 Uuid (event_id): checked again before a key is built from it.
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # Same pattern as common.v1 RobotId: checked again here, before a key is built from it.
 _ROBOT_ID = re.compile(r"^rbt-[a-z0-9-]{1,40}$")
 _CANONICAL_SEQUENCE = re.compile(r"^(0|[1-9][0-9]*)$")
@@ -62,13 +95,23 @@ MAX_BOOT_EPOCH = 2**53 - 1  # the contract's maximum (exact in every language)
 _SCRIPT_FIELDS = ("last_sequence", "last_boot_epoch")  # written by the script, from ARGV
 
 # KEYS[1] live:v1:robot:{robot_id}   KEYS[2] live:v1:last_seen
+# KEYS[3] dedupe:v1:{robot_id}:{event_id} (the event_id lower-cased)
 # ARGV[1] sequence   ARGV[2] boot_epoch ("0" when the event has none)   ARGV[3] robot_id
 # ARGV[4] last_seen score in epoch ms ("" = not a heartbeat)   ARGV[5] n = number of fields to set
-# ARGV[6 .. 5+2n] field, value pairs   then: fields to delete
+# ARGV[6] dedupe mark TTL in seconds   ARGV[7] the event's digest (the mark's value)
+# ARGV[8 .. 7+2n] field, value pairs   then: fields to delete
 APPLY_UPDATE_LUA = """
 local robot_type = redis.call('TYPE', KEYS[1])['ok']
 if robot_type ~= 'hash' and robot_type ~= 'none' then
   return redis.error_reply('WRONGTYPE ' .. KEYS[1] .. ' holds a ' .. robot_type .. ', not a hash')
+end
+local mark_type = redis.call('TYPE', KEYS[3])['ok']
+if mark_type ~= 'string' and mark_type ~= 'none' then
+  return redis.error_reply('WRONGTYPE ' .. KEYS[3] .. ' holds a ' .. mark_type .. ', not a string')
+end
+-- Mark the event done (H3). Called only after every type check, on every verdict.
+local function mark_done()
+  redis.call('SET', KEYS[3], ARGV[7], 'NX', 'EX', ARGV[6])
 end
 local function zset_type_error()
   local seen_type = redis.call('TYPE', KEYS[2])['ok']
@@ -106,8 +149,10 @@ if stored then
   if greater(ARGV[2], stored_epoch) then
     verdict = 'new_epoch'
   elseif greater(stored_epoch, ARGV[2]) then
+    mark_done()
     return {'old_epoch', redis.call('HGET', KEYS[1], 'last_seen_at') or ''}
   elseif not greater(ARGV[1], stored) then
+    mark_done()
     return {'stale', redis.call('HGET', KEYS[1], 'last_seen_at') or ''}
   end
 end
@@ -118,6 +163,7 @@ if new_epoch and not heartbeat then
     return err
   end
 end
+mark_done()
 if heartbeat then
   if new_epoch then
     redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
@@ -129,11 +175,11 @@ elseif new_epoch then
 end
 local n = tonumber(ARGV[5])
 local fields = {'last_sequence', ARGV[1], 'last_boot_epoch', ARGV[2]}
-for i = 6, 5 + 2 * n do
+for i = 8, 7 + 2 * n do
   fields[#fields + 1] = ARGV[i]
 end
 redis.call('HSET', KEYS[1], unpack(fields))
-local first_delete = 6 + 2 * n
+local first_delete = 8 + 2 * n
 if #ARGV >= first_delete then
   redis.call('HDEL', KEYS[1], unpack(ARGV, first_delete))
 end
@@ -143,10 +189,20 @@ return {verdict, ''}
 ScriptCall = Callable[..., Awaitable[Any]]
 
 
+class PipelinePort(Protocol):
+    """The part of `redis.asyncio.client.Pipeline` the dedupe check uses."""
+
+    def get(self, name: str) -> Any: ...
+
+    def execute(self, raise_on_error: bool = True) -> Awaitable[list[Any]]: ...
+
+
 class RedisClientPort(Protocol):
     """The part of `redis.asyncio.Redis` the store uses (injectable for unit tests)."""
 
     def register_script(self, script: str) -> ScriptCall: ...
+
+    def pipeline(self, transaction: bool = True) -> PipelinePort: ...
 
     def ping(self) -> Awaitable[Any]: ...
 
@@ -159,8 +215,21 @@ def robot_key(robot_id: str) -> str:
     return f"{ROBOT_KEY_PREFIX}{robot_id}"
 
 
-def script_arguments(update: LiveUpdate) -> tuple[list[str], list[str]]:
-    """KEYS and ARGV of the Lua script for one update."""
+def dedupe_key(robot_id: str, event_id: str) -> str:
+    """`dedupe:v1:{robot_id}:{event_id}`, the event_id lower-cased (one key per UUID value)."""
+    if not _ROBOT_ID.fullmatch(robot_id):
+        raise ValueError("robot_id does not match the RobotId pattern")
+    if not _UUID.fullmatch(event_id):
+        raise ValueError("event_id does not match the Uuid pattern")
+    return f"{DEDUPE_KEY_PREFIX}{robot_id}:{event_id.lower()}"
+
+
+def script_arguments(
+    update: LiveUpdate, event_id: str, dedupe_ttl_s: int
+) -> tuple[list[str], list[str]]:
+    """KEYS and ARGV of the Lua script for one update and the event it comes from."""
+    if dedupe_ttl_s < 1:
+        raise ValueError("the dedupe TTL must be at least 1 second")
     sequence = str(update.sequence)
     if not _CANONICAL_SEQUENCE.fullmatch(sequence):
         raise ValueError("sequence must be a non-negative integer")
@@ -172,7 +241,7 @@ def script_arguments(update: LiveUpdate) -> tuple[list[str], list[str]]:
     overlap = set(update.set_fields) & set(update.delete_fields)
     if overlap:
         raise ValueError(f"fields both set and deleted: {sorted(overlap)}")
-    keys = [robot_key(update.robot_id), LAST_SEEN_KEY]
+    keys = [robot_key(update.robot_id), LAST_SEEN_KEY, dedupe_key(update.robot_id, event_id)]
     score = "" if update.last_seen_score_ms is None else str(update.last_seen_score_ms)
     pairs: list[str] = []
     for name, value in update.set_fields.items():
@@ -183,6 +252,8 @@ def script_arguments(update: LiveUpdate) -> tuple[list[str], list[str]]:
         update.robot_id,
         score,
         str(len(update.set_fields)),
+        str(dedupe_ttl_s),
+        event_digest(update),
         *pairs,
     ]
     args.extend(update.delete_fields)
@@ -208,9 +279,14 @@ def create_redis_client(
 
 
 class RedisLiveStateStore:
-    def __init__(self, client: RedisClientPort) -> None:
+    def __init__(
+        self, client: RedisClientPort, *, dedupe_ttl_s: int = DEFAULT_DEDUPE_TTL_S
+    ) -> None:
+        if dedupe_ttl_s < 1:
+            raise ValueError("the dedupe TTL must be at least 1 second")
         self._client = client
         self._script = client.register_script(APPLY_UPDATE_LUA)
+        self._dedupe_ttl_s = dedupe_ttl_s
 
     async def check(self) -> None:
         """Fail fast at startup if Redis is unreachable or refuses the credentials."""
@@ -219,8 +295,25 @@ class RedisLiveStateStore:
         except RedisError as error:
             raise StoreUnavailableError(f"Redis ping failed: {type(error).__name__}") from error
 
-    async def apply(self, update: LiveUpdate) -> WriteResult:
-        keys, args = script_arguments(update)
+    async def stored_digests(self, marks: Sequence[MarkKey]) -> list[str | None]:
+        """One pipelined GET per (robot_id, event_id) (reads only, one round trip): the stored
+        digest, or None. A WRONGTYPE reply concerns its key alone and reads as None ("not done"),
+        so the script refuses that record later (poison). A transient error is retryable; any
+        other refusal (NOPERM) is fatal for the whole check."""
+        if not marks:
+            return []
+        keys = [dedupe_key(robot_id, event_id) for robot_id, event_id in marks]
+        pipe = self._client.pipeline(transaction=False)
+        for key in keys:
+            pipe.get(key)
+        try:
+            replies = await pipe.execute(raise_on_error=False)
+        except RedisError as error:  # connection, timeout, busy loading
+            raise StoreUnavailableError(f"{type(error).__name__}: {error}") from error
+        return [_stored_digest(reply) for reply in replies]
+
+    async def apply(self, update: LiveUpdate, event_id: str) -> WriteResult:
+        keys, args = script_arguments(update, event_id, self._dedupe_ttl_s)
         try:
             result = await self._script(keys=keys, args=args)
         except (ReadOnlyError, OutOfMemoryError) as error:  # ResponseError subclasses, transient
@@ -233,6 +326,24 @@ class RedisLiveStateStore:
 
     async def close(self) -> None:
         await self._client.aclose()
+
+
+def _stored_digest(reply: Any) -> str | None:
+    if isinstance(reply, ReadOnlyError | OutOfMemoryError):  # ResponseError subclasses, transient
+        raise StoreUnavailableError(f"{type(reply).__name__}: {reply}")
+    if isinstance(reply, ResponseError):
+        if str(reply).startswith("WRONGTYPE"):
+            return None  # not done: the script refuses this record (a poison record)
+        raise StoreFatalError(f"dedupe check refused: {type(reply).__name__}")
+    if isinstance(reply, Exception):
+        raise StoreUnavailableError(f"{type(reply).__name__}: {reply}")
+    if reply is None:
+        return None
+    if not isinstance(reply, str) or not _DIGEST.fullmatch(reply):
+        # A mark this worker did not write (garbage): no match, so the record is processed (at
+        # worst a duplicate document), never skipped.
+        return None
+    return reply
 
 
 def _verdict(result: Any, occurred_at_ms: int) -> WriteResult:

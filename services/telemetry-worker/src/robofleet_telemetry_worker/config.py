@@ -42,6 +42,17 @@ class WorkerSettings(BaseSettings):
     # A record value, or its encoded history document, above this size is invalid (skipped, logged
     # with its offset and size only): it bounds the memory one record can take.
     telemetry_max_record_bytes: int = Field(default=65_536, ge=1_024, le=1_048_576)
+    # Phase 2 step H3: how long a `dedupe:v1:{robot_id}:{event_id}` mark lives. Lower bound 300 s:
+    # a redelivery after a rebalance comes within max.poll.interval.ms (300 s) of the first
+    # delivery, so a shorter TTL would miss the common case. A halt followed by a restart (or a
+    # CrashLoopBackOff) can redeliver later than 300 s: that only costs duplicate documents, never
+    # a lost one (the mark is set after the insert). Upper bound 3600 s: at the simulator's 15
+    # events/s that is 54,000 keys; one mark measured about 185 bytes (used_memory growth over
+    # 10,000 marks with their digest and TTL, redis 8.12; MEMORY USAGE says 123), so about 10 MB:
+    # well inside
+    # Redis' 128 MB noeviction limit, with room for a tenfold rate. A full Redis answers OOM,
+    # which is retried and then halts the worker: it never drops events.
+    telemetry_dedupe_ttl_s: int = Field(default=900, ge=300, le=3_600)
 
     @field_validator("redis_url")
     @classmethod
