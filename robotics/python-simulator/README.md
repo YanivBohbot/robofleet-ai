@@ -22,7 +22,7 @@ uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehou
 
 1. The simulator logs in **once** with its service account (ADMIN role, ADR-0011).
 2. It registers each scenario robot with `POST /api/v1/robots`. A restart creates no duplicates: the backend answers 200 for an identical robot. A 409 (same serial, different attributes) stops the run.
-3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode run with the same `--boot-epoch`. Every Kafka-mode event carries `payload.boot_epoch`: the Unix time in ms at which the run started (or `--boot-epoch N`), so a restarted simulator updates the live state at once while its sequences start again at 0 (ADR-0018). Stdout mode leaves the field out unless `--boot-epoch` is given, so its output stays reproducible.
+3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode run with the same `--boot-epoch`. Every Kafka-mode event carries `payload.boot_epoch`: the Unix time in ms at which the run started (or `--boot-epoch N`), so a restarted simulator updates the live state at once while its sequences start again at 0 (ADR-0018). The boot epoch also seeds the `event_id`s, so a new run never reuses an id of an earlier run (see Determinism). Stdout mode leaves the field out unless `--boot-epoch` is given, so its output stays reproducible.
 4. At the end it flushes. If any event failed or stayed undelivered, it exits 1.
 
 | Variable | Default | Notes |
@@ -81,7 +81,7 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 
 The same scenario and seed always produce the same bytes. `tests/test_engine.py` keeps the SHA-256 of a 180 s golden run. CI checks it on Linux, and it was recorded on Windows. These rules make that hold:
 - Time comes only from `SimClock`.
-- All randomness comes from NumPy PCG64 generators seeded by `(seed, robot_index)`.
+- All randomness comes from NumPy PCG64 generators seeded by `(seed, robot_index)`. When a boot epoch is set (Kafka mode, or `--boot-epoch`), the `event_id` generator is seeded by `(seed, robot_index, boot_epoch)` instead. The scenario epoch is fixed, so `occurred_at`, and with it the UUIDv7 time field, repeats on every run: only the random bits keep a restarted run's ids apart from the previous run's, which the `event_id` dedupe needs. The same boot epoch still gives the same ids. Physics and noise never depend on the boot epoch.
 - The iteration order is fixed.
 - Floats are rounded to fixed precision.
 - JSON keys are sorted.
