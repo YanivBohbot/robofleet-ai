@@ -1,6 +1,6 @@
 # Phase 2 Plan: Event hardening
 
-> **Status: Proposed (2026-12-17); owner decisions the same day: cut B (H1 to H5), in this plan's order (D10).** **Step H1 is implemented (2026-12-17, see its section); everything else is still Proposed.** No new dependency was installed (H1 added the already-locked `pymongo==4.20.3` to the worker), and no ADR listed here has been written yet. The owner approved *starting* Phase 2; each step below still starts only after the owner approves it, and each step is its own pull request (ADR-0015).
+> **Status: Proposed (2026-12-17); owner decisions the same day: cut B (H1 to H5), in this plan's order (D10).** **Steps H1 and H2 are implemented (2026-12-17, see their sections); everything else is still Proposed.** No new dependency was installed (H1 added the already-locked `pymongo==4.20.3` to the worker), and no ADR listed here has been written yet. The owner approved *starting* Phase 2; each step below still starts only after the owner approves it, and each step is its own pull request (ADR-0015).
 > Scope source: [backlog](backlog.md) P2-01 to P2-08 (P2-09 is already done, [ADR-0018](../architecture/adr/0018-producer-boot-epoch.md)) and the [implementation roadmap](implementation-roadmap.md) Phase 2. Decisions it builds on: [ADR-0004](../architecture/adr/0004-kafka-topics-and-event-envelope.md), [ADR-0006](../architecture/adr/0006-at-least-once-idempotent-consumers.md), [ADR-0007](../architecture/adr/0007-data-ownership-and-stores.md), [ADR-0012](../architecture/adr/0012-reliability-baseline.md), [ADR-0013](../architecture/adr/0013-kafka-clients-and-broker.md), [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md). Design references: [event-architecture.md](../architecture/event-architecture.md), [data-architecture.md](../architecture/data-architecture.md). Every step also plugs into the Kubernetes chart, following [kubernetes-plan.md Part 2](kubernetes-plan.md#phase-2-event-hardening).
 
 ## 1. Objective
@@ -103,6 +103,29 @@ flowchart LR
 - **What it teaches:** time-series collections (buckets, `metaField`, `granularity`), TTL, least-privilege database users, idempotent setup as a Helm hook.
 
 ### H2: Batched history writes (P2-02), size M
+
+> **Status: Implemented (2026-12-17); not run in the kind cluster.** Verified by unit tests with fakes and by Testcontainers (`apache/kafka:4.4.0`, `redis:8.12.0-alpine`, `mongo:8.0.40 --noscripting`, the store prepared by `apply_all`, the worker logged in as `telemetry_writer`):
+> - **N events in → N documents** (E1), with the shape below and `ingested_at` from the worker's clock;
+> - **MongoDB stopped mid-run, then started** (E4 for MongoDB): during the outage the worker retries the insert, writes nothing to Redis and commits nothing past the last stored batch; after the restart every record is committed and every `event_id` is in `telemetry.samples` (duplicates allowed, no gap);
+> - **SIGTERM (CTRL_BREAK_EVENT on Windows) in the middle of a 3,000-record backlog:** exit 0, and every record below each committed offset has its document;
+> - a wrong writer password: exit 1, the password never printed;
+> - **a real partial bulk failure** on the time-series collection (§6 "to verify"): `insert_many(ordered=False)` with a document missing its time field fails that document alone, by its index, with code 2 `BadValue` (measured; in the permanent list, so non-retryable), and stores the others;
+> - **after the security review (same day):** a record value or encoded document above `TELEMETRY_MAX_RECORD_BYTES` (64 KiB) is invalid, checked before JSON parsing; each document is BSON-encoded in `prepare`, so an unencodable one is an invalid record, not a batch-wide `StoreFatalError` (measured: a huge JSON integer in a float field arrives as a float, 1e30, and encodes); the per-document classification is inverted (only codes 2, 121 and 10334 are permanent, every other code is retryable, then exit 1); "not primary" errors and unexpected errors are logged by class and code only; only the MongoDB hosts are logged, and `auth*`/`*Password` URL options are refused; the librdkafka pre-fetch queue is capped at 16 MiB;
+> - **the commit invariant with fakes, checked at the moment of every commit**, on every path of the list below (outage retried, lasting outage, partial failure, rejected document, stop during a backoff, stop after the insert, stop before it, the 10 s finish budget after a stop, deadline rewind, revoke, lost).
+>
+> `helm lint` and `helm template` pass (kind and default values; 16 NetworkPolicies; the rendered worker egress and MongoDB ingress were checked by a short script, not by the K6 flow script, which is not in the repository).
+>
+> **Decisions and deviations from the text below:**
+> - **Document shape:** no `meta.site_id` (neither the telemetry envelope nor its payload carries one; adding it is a contract change); `sequence` and `boot_epoch` added (they tell a duplicate from a gap). Only fixed key names, never one taken from the payload. A sequence beyond a BSON int64, or a NaN/infinite number anywhere in the document, makes the record invalid (skipped) before the insert. **Behaviour change:** a schema-valid event with `sequence` ≥ 2^63 was applied to the live state in Phase 1; it is now invalid, so its live write is skipped too.
+> - **SIGTERM:** a stop that arrives while `consume()` waits leaves the batch untouched; one that arrives after the insert lets the batch go on with its Redis writes (avoids duplicates on redelivery) for at most 10 s (`stop_finish_budget_s`, so a slow but answering Redis cannot push the shutdown past the 30 s grace period: 10 s + one 5 s call + commit and close); a stop during any store backoff abandons the rest of the batch uncommitted (redelivered: duplicate documents, never a gap).
+> - **A document rejected for good** halts the worker as a poison record (exit 3) after the records before it are written and committed (the existing poison handling); the batch's retryable failures are retried first. H4 replaces the halt with the DLQ.
+> - **A refusal of the whole call** (login or right refused, codes 18/13; any other non-transient server error; a document the client cannot encode) is `StoreFatalError`: exit 1, no retry, not poison (not the fault of one record).
+> - **Durability:** write concern `j: true` (with `w: 1` alone a mongod crash could lose up to the journal interval after the commit: a gap). Driver retries off (`retryWrites=false`), 5 s timeouts, so the worker's backoff is the only retry layer. A write concern error retries every other document of the batch (duplicates, never a gap); code 11000 counts as stored.
+> - **No time-series check at worker start:** it needs `listCollections`, which the insert-only `telemetry_writer` does not have; the role was not widened. The start-up check is a `ping` that logs in. The setup command stays the shape check.
+> - **Liveness unchanged (240 s):** the 150 s batch deadline counts from the start of the batch, so it includes the insert's retries; the worst gap between beats stays about 206 s.
+> - **`pnpm demo`** runs `robofleet-telemetry-worker-db` after the seed, as a required step (a failure stops the demo and names the variables), not behind `--no-assistant`.
+>
+> **Not verified:** a `helm upgrade` in kind (cluster not started); the worker's memory with the MongoDB client (requests and limits unchanged); a retryable per-document error and a write concern error from a **real** server (only faked: the classification is unit-tested against PyMongo's own error classes); an unclean mongod crash (the outage test stops the container cleanly); throughput.
 
 - **What:** the worker writes every valid event to `telemetry.samples` in batches, and commits an offset only after its document is in MongoDB.
 - **How (the main refactor of the phase):**
@@ -298,7 +321,7 @@ flowchart LR
 | Order | Step | Size | Cumulative (rough) | Ends a cut? |
 |---|---|---|---|---|
 | 1 | H1 Mongo store setup (**Implemented** 2026-12-17) | S | ½ day | |
-| 2 | H2 batched history writes | M | 1½ days | |
+| 2 | H2 batched history writes (**Implemented** 2026-12-17) | M | 1½ days | |
 | 3 | H3 dedupe | S | 2 days | |
 | 4 | H4 DLQ + classification | M | 3 days | **Cut A: history, dedupe, DLQ** |
 | 5 | H5 STALE/OFFLINE in Redis | M | 4 days | **Cut B: + visible OFFLINE** |
