@@ -269,6 +269,18 @@ def test_consumer_config_commits_manually_from_earliest() -> None:
     assert config["bootstrap.servers"] == "127.0.0.1:9092"
 
 
+def test_consumer_config_bounds_the_prefetch_memory() -> None:
+    config = consumer_config("127.0.0.1:9092", "telemetry-ingest", "w-1")
+    assert config["queued.max.messages.kbytes"] == 16_384
+    assert config["fetch.max.bytes"] == 16 * 1024 * 1024
+    # The installed librdkafka accepts both names (it refuses an unknown property at creation).
+    from confluent_kafka import Consumer
+
+    # An unreachable address and a throwaway group: no broker is ever contacted.
+    probe = consumer_config("127.0.0.1:1", "unit-config-probe", "probe")
+    Consumer({k: v for k, v in probe.items() if k != "logger"}).close()
+
+
 def test_consumer_subscribes_with_coroutine_callbacks() -> None:
     consumer, made = _consumer()
     asyncio.run(consumer.start(_no_assign, _no_revoke))
