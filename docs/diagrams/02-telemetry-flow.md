@@ -47,7 +47,8 @@ sequenceDiagram
 | WebSocket push instead of polling (ADR-0010) | Proposed |
 | MongoDB history (Phase 2 steps H1, H2) and dedupe by event id (step H3): see [data-architecture.md](../architecture/data-architecture.md) | Implemented (not drawn above) |
 | DLQ, error classification and jittered backoff (Phase 2 step H4): see [event-architecture.md §5](../architecture/event-architecture.md#5-failures-retries-and-the-dlq) | Implemented (not drawn above) |
-| Liveness monitor (Phase 2) | Proposed |
+| Liveness monitor, STALE and OFFLINE in the live hash (Phase 2 step H5, [ADR-0022](../architecture/adr/0022-liveness-monitor-and-lifecycle-events.md)): after each batch, the worker reads `live:v1:last_seen` and moves silent robots forward with a compare-and-set script, judged on event time | Implemented (not drawn above) |
+| Lifecycle events on `robot.lifecycle.v1` (Phase 2 step H6) | Proposed |
 | Known limitation: a restarted simulator restarts its sequence at 0, so the guard ignores it until it passes the old value. `pnpm demo` deletes the `live:v1:*` keys before it starts the simulator | Documented limitation (backlog P2-09) |
 
 ## Source of truth
