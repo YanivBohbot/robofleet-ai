@@ -4,7 +4,7 @@ needs Docker).
     uv run pytest -m integration -k telemetry
 
 Images match infrastructure/compose: `apache/kafka:4.4.0` (generic DockerContainer, see the
-simulator's test_kafka_integration.py and ADR-0013 finding 8), `redis:8.12.0-alpine` with
+simulator's test_kafka_integration.py and ADR-0013 finding 8), `redis:8.12.2-alpine` with
 `--requirepass`, so password auth is exercised, and `mongo:8.0.40 --noscripting`, prepared by the
 setup command (`apply_all`), so the worker logs in as the insert-only `telemetry_writer`. All are
 published on 127.0.0.1 only.
@@ -88,7 +88,7 @@ from robofleet_telemetry_worker.redis_store import (
 pytestmark = pytest.mark.integration
 
 KAFKA_IMAGE = "apache/kafka:4.4.0"  # keep in step with infrastructure/compose/compose.yaml
-REDIS_IMAGE = "redis:8.12.0-alpine"  # keep in step with infrastructure/compose/compose.yaml
+REDIS_IMAGE = "redis:8.12.2-alpine"  # keep in step with infrastructure/compose/compose.yaml
 REDIS_PASSWORD = "test-only-redis-password"
 MONGO_IMAGE = "mongo:8.0.40"  # keep in step with infrastructure/compose/compose.yaml
 MONGO_ROOT_PASSWORD = "test-only-mongo-root-password"

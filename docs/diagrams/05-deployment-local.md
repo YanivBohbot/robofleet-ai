@@ -19,7 +19,7 @@ flowchart TB
     K[("kafka, apache/kafka:4.4.0, 127.0.0.1:9092")]
     KI["kafka-init, one-shot topic creation"]
     PG[("postgres:18.7-alpine, 127.0.0.1:5432")]
-    R[("redis:8.12.0-alpine, 127.0.0.1:6379")]
+    R[("redis:8.12.2-alpine, 127.0.0.1:6379")]
   end
   B["Browser"] -->|"127.0.0.1:5173"| V
   V -->|"/api"| BE
