@@ -83,3 +83,7 @@ Two details of this repository matter:
 - An old-epoch replay is still refused, and the hash is unchanged (same test, plus the Lua script tests).
 - Events and hashes without an epoch still work. A missing epoch counts as 0: `test_lua_script_reads_a_missing_boot_epoch_as_epoch_zero`.
 - Contract fixtures (valid and invalid) and `gen/` are updated. The simulator golden hash is updated, and the only byte change is `schema_version` `"1.1"`.
+
+## Note (2026-12-22): the boot epoch also seeds the event ids
+
+The simulator's `event_id` was seeded from `(seed, robot_index)` only, and its UUIDv7 time field is `occurred_at`, which repeats on every run (see Context). So every run, whatever its boot epoch, produced the same `event_id`s, against the envelope's uniqueness rule and the coming `event_id` dedupe. When a boot epoch is set, the id stream is now seeded from `(seed, robot_index, boot_epoch)`; the time field still carries `occurred_at`. Runs without a boot epoch, including the golden run, keep their bytes. Branch `fix/simulator-unique-event-ids`; tests in `robotics/python-simulator/tests/test_engine.py`.

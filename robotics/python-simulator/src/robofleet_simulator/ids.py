@@ -2,7 +2,8 @@
 
 `event_id` is a real UUIDv7 (RFC 9562): its 48-bit time field is the event's occurred_at in Unix
 milliseconds, so ids still sort by time. Its 74 random bits come from a seeded NumPy generator
-instead of the OS, so the same seed gives the same ids. No UUID library is needed.
+instead of the OS, so the same seed gives the same ids. The engine adds the boot epoch to that
+seed when there is one (ADR-0018), so a restarted run gets new ids. No UUID library is needed.
 """
 
 import uuid
