@@ -45,6 +45,12 @@ overrides:
   # (ADR-0014). Scoped to this exact @prisma/config version, so a Prisma upgrade drops it.
   # Remove when a stable Prisma release pins effect >=3.22.1.
   '@prisma/config@7.10.1>effect': 3.22.6
+  # GHSA-f763-mv98-7rv9 (high, SQL injection under NO_BACKSLASH_ESCAPES, fixed in mysql2 >=3.25.0).
+  # prisma 7.10.1 pins mysql2 to exactly 3.24.4. Only the Prisma CLI's MySQL support loads it; we
+  # use PostgreSQL, so it never runs here, but the high advisory fails the CI audit. Same major
+  # version. Scoped to this exact prisma version, so a Prisma upgrade drops it. Remove when the
+  # project moves to a Prisma release that pins mysql2 >=3.25.0 (prisma 8.0.1 pins 3.26.1).
+  'prisma@7.10.1>mysql2': 3.27.0
   # GHSA-qmhq-mh7j-xr7c (critical, SRV redirect), GHSA-77w5-j825-v4qm (high, reply mix-up on timeout)
   # and GHSA-c5cf-gf4q-92vj (moderate, OIDC): all fixed in the MongoDB driver >=7.9.0.
   # mongodb-mcp-server 3.5.0 (the newest release, ADR-0019) pulls @mongodb-js/mcp-tools-mongodb,
