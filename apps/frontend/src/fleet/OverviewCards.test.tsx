@@ -127,7 +127,8 @@ describe('important alerts', () => {
     const tab = screen.getByRole('tab', { name: 'Maintenance' });
     expect(tab.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(tab);
-    screen.getByRole('heading', { name: /Health watchlist/ });
+    // The watchlist needs the first live snapshot, which may not have arrived yet.
+    await screen.findByRole('heading', { name: /Health watchlist/ });
   });
 });
 

@@ -98,7 +98,8 @@ describe('view tabs', () => {
     expect(document.activeElement).toBe(operations);
     expect(operations.tabIndex).toBe(0);
     expect(overview.tabIndex).toBe(-1);
-    screen.getByRole('table', { name: 'Robots by activity' });
+    // The table needs the first live snapshot, which may not have arrived yet.
+    await screen.findByRole('table', { name: 'Robots by activity' });
 
     fireEvent.keyDown(operations, { key: 'ArrowLeft' });
     expect(document.activeElement).toBe(overview);
