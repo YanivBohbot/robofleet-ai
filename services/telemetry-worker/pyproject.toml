@@ -10,7 +10,7 @@ dependencies = [
   # Phase 2: the history store setup command (H1) and the async batched writes (H2,
   # AsyncMongoClient). Same pin as the fleet agent, already in uv.lock.
   "pymongo==4.20.3",
-  "redis==8.2.0",
+  "redis==8.2.1",
   "robofleet-event-contracts",
 ]
 
