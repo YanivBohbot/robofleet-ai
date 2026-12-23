@@ -18,6 +18,7 @@ import pytest
 from worker_fakes import (
     TOPIC,
     FakeConsumer,
+    FakeDeadLetters,
     FakeHistory,
     FakeStore,
     fixed_now,
@@ -29,7 +30,6 @@ from robofleet_telemetry_worker.application import (
     ConsumedRecord,
     Outcome,
     PartitionKey,
-    PoisonRecordError,
     RecordProcessor,
     TelemetryWorker,
     WorkerFatalError,
@@ -98,6 +98,7 @@ def _worker(
     *,
     options: WorkerOptions = FAST,
     stop: asyncio.Event | None = None,
+    dead_letters: FakeDeadLetters | None = None,
 ) -> tuple[TelemetryWorker, FakeConsumer, _Invariant]:
     consumer = FakeConsumer(batches)
     invariant = _Invariant(batches, store, history)
@@ -106,6 +107,7 @@ def _worker(
         consumer,
         RecordProcessor(store, clock=fixed_now),
         history=history,
+        dead_letters=dead_letters or FakeDeadLetters(),
         stop=stop or asyncio.Event(),
         options=options,
     )
@@ -251,18 +253,22 @@ def test_a_stop_during_a_dedupe_backoff_leaves_the_batch_unwritten_and_uncommitt
     assert (history.calls, store.calls, consumer.commits) == (0, 0, [])
 
 
-def test_a_duplicate_after_a_poison_record_is_not_committed() -> None:
-    store, history = FakeStore(), FakeHistory()
+def test_a_duplicate_after_an_undelivered_dead_letter_is_not_committed() -> None:
+    store, history, dlq = FakeStore(), FakeHistory(), FakeDeadLetters()
     done_before = _telemetry(1, 7)
     store.marks.update(_mark(done_before))  # done by an earlier delivery
     history.documents.append({"event_id": _event_id(done_before), "meta": {}, "sequence": 7})
-    store.reject_sequences = {1}  # offset 0: the live write is refused (WRONGTYPE)
-    worker, consumer, _ = _worker([[_telemetry(0, 1), done_before]], store, history)
+    store.reject_sequences = {1}  # offset 0: the live write is refused (WRONGTYPE): DLQ
+    dlq.fail_next = 100  # ... and the DLQ is down for good
+    worker, consumer, _ = _worker(
+        [[_telemetry(0, 1), done_before]], store, history, dead_letters=dlq
+    )
 
-    with pytest.raises(PoisonRecordError, match=r"@0"):
+    with pytest.raises(WorkerFatalError, match=r"DLQ unavailable.*@0"):
         asyncio.run(_run_until_drained(worker, consumer))
 
-    # Offset 1 is a duplicate, but offset 0 before it is not done: nothing may be committed.
+    # Offset 1 is a duplicate, but offset 0 before it is not done (its dead letter is not
+    # confirmed): nothing may be committed.
     assert consumer.commits == []
 
 

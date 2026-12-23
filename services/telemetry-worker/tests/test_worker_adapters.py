@@ -11,12 +11,21 @@ from typing import Any
 import pytest
 from confluent_kafka import KafkaError, KafkaException, TopicPartition
 from pydantic import ValidationError
+from redis.exceptions import (
+    ClusterDownError,
+    MasterDownError,
+    NoPermissionError,
+    OutOfMemoryError,
+    ReadOnlyError,
+    ResponseError,
+    TryAgainError,
+)
 from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import OutOfMemoryError, ReadOnlyError, ResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from robofleet_telemetry_worker.application import (
     CommitError,
+    ConsumedRecord,
     StoreFatalError,
     StoreRejectedError,
     StoreUnavailableError,
@@ -243,14 +252,58 @@ def test_store_maps_transient_redis_errors_to_retryable(error: Exception) -> Non
         asyncio.run(store.check())
 
 
+def test_store_maps_a_wrongtype_reply_to_rejected_with_its_code_only() -> None:
+    # The script's own type checks: the one record-caused refusal (DLQ). The reason is what goes
+    # into the DLQ header: the error code only, never the reply (it names keys).
+    error = ResponseError("WRONGTYPE live:v1:robot:rbt-a holds a string, not a hash")
+    store = RedisLiveStateStore(_FakeRedis(error=error))
+    with pytest.raises(StoreRejectedError) as caught:
+        asyncio.run(store.apply(_update(), EVENT_ID))
+    assert caught.value.reason == "WRONGTYPE"
+
+
 @pytest.mark.parametrize(
     "error",
-    [ResponseError("WRONGTYPE Operation against a key"), ResponseError("ERR user_script:1")],
+    [
+        ResponseError("BUSY Redis is busy running a script"),
+        ResponseError("MASTERDOWN Link with MASTER is down"),
+        MasterDownError("MASTERDOWN Link with MASTER is down"),
+        ClusterDownError("CLUSTERDOWN The cluster is down"),
+        TryAgainError("TRYAGAIN Multiple keys request during rehashing"),
+        ResponseError("LOADING Redis is loading the dataset in memory"),
+    ],
 )
-def test_store_maps_deterministic_redis_errors_to_rejected(error: Exception) -> None:
+def test_store_maps_server_side_transient_replies_to_retryable(error: Exception) -> None:
+    # The server, not the record: retried, then a halt (exit 1). Never the DLQ (D4).
     store = RedisLiveStateStore(_FakeRedis(error=error))
-    with pytest.raises(StoreRejectedError):
+    with pytest.raises(StoreUnavailableError):
         asyncio.run(store.apply(_update(), EVENT_ID))
+    one_reply = _FakeRedis()
+    one_reply.values = {f"dedupe:v1:rbt-a:{EVENT_ID}": error}
+    with pytest.raises(StoreUnavailableError):
+        asyncio.run(RedisLiveStateStore(one_reply).stored_digests([("rbt-a", EVENT_ID)]))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        NoPermissionError("NOPERM this user has no permissions to run the 'evalsha' command"),
+        ResponseError("NOPERM no rights"),  # the code alone, whatever the class
+        ResponseError("ERR Error running script (call to f_0123): user_script:12: boom"),
+        ResponseError("ERR user_script:1"),
+        ResponseError("NOSCRIPT No matching script"),
+        ResponseError("live:v1:robot:rbt-a is odd"),  # no leading code
+        ResponseError(""),
+    ],
+)
+def test_store_maps_other_redis_error_replies_to_fatal_not_the_dlq(error: Exception) -> None:
+    # Missing rights or a script bug refuse EVERY record: dead-lettering them would drain the
+    # stream into the DLQ (D4). Halt with exit 1 instead, and never quote the reply.
+    store = RedisLiveStateStore(_FakeRedis(error=error))
+    with pytest.raises(StoreFatalError) as caught:
+        asyncio.run(store.apply(_update(), EVENT_ID))
+    assert "rbt-a" not in str(caught.value)
+    assert "user_script" not in str(caught.value)
 
 
 DIGEST = "0123456789abcdef0123456789abcdef"
@@ -330,8 +383,23 @@ def test_the_store_passes_its_dedupe_ttl_and_the_digest_to_the_script() -> None:
 
 
 class _Message:
-    def __init__(self, offset: int, value: bytes | None, error: KafkaError | None = None) -> None:
+    def __init__(
+        self,
+        offset: int,
+        value: bytes | None,
+        error: KafkaError | None = None,
+        *,
+        key: bytes | None = None,
+        headers: list[tuple[str, bytes | None]] | None = None,
+    ) -> None:
         self._offset, self._value, self._error = offset, value, error
+        self._key, self._headers = key, headers
+
+    def key(self) -> bytes | None:
+        return self._key
+
+    def headers(self) -> list[tuple[str, bytes | None]] | None:
+        return self._headers
 
     def error(self) -> KafkaError | None:
         return self._error
@@ -397,6 +465,56 @@ async def _no_assign(_partitions: list[tuple[str, int]]) -> None:
 
 async def _no_revoke(_partitions: list[tuple[str, int]], _lost: bool) -> None:
     return None
+
+
+def test_poll_batch_keeps_the_key_and_headers_for_the_dlq() -> None:
+    consumer, made = _consumer()
+
+    async def scenario() -> list[ConsumedRecord]:
+        await consumer.start(_no_assign, _no_revoke)
+        made[0].messages = [
+            _Message(3, b"v", key=b"rbt-a", headers=[("trace", b"t-1"), ("empty", None)]),
+            _Message(4, b"w"),
+        ]
+        return await consumer.poll_batch()
+
+    first, second = asyncio.run(scenario())
+    assert (first.key, first.headers) == (b"rbt-a", (("trace", b"t-1"), ("empty", None)))
+    assert (second.key, second.headers) == (None, ())
+
+
+class _UnreadableHeadersMessage(_Message):
+    """A record whose header name is not UTF-8: the client raises while converting the headers."""
+
+    def headers(self) -> list[tuple[str, bytes | None]] | None:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+class _MalformedHeadersMessage(_Message):
+    def headers(self) -> Any:
+        return [("ok", b"1"), ("bad", 42)]
+
+
+@pytest.mark.parametrize("message_class", [_UnreadableHeadersMessage, _MalformedHeadersMessage])
+def test_unreadable_headers_are_dropped_and_flagged_not_a_crash(
+    message_class: type[_Message],
+) -> None:
+    # Security review N1 of H4: a crash here would halt the worker on every restart.
+    consumer, made = _consumer()
+
+    async def scenario() -> list[ConsumedRecord]:
+        await consumer.start(_no_assign, _no_revoke)
+        made[0].messages = [message_class(3, b"v", key=b"rbt-a"), _Message(4, b"w")]
+        return await consumer.poll_batch()
+
+    first, second = asyncio.run(scenario())
+    assert (first.value, first.key, first.headers, first.headers_dropped) == (
+        b"v",
+        b"rbt-a",
+        (),
+        True,
+    )
+    assert (second.headers, second.headers_dropped) == ((), False)
 
 
 def test_consumer_config_commits_manually_from_earliest() -> None:
@@ -544,6 +662,7 @@ _ENV_NAMES = (
     "WORKER_HEALTH_FILE",
     "TELEMETRY_COMMIT_EVERY_RECORDS",
     "TELEMETRY_COMMIT_INTERVAL_MS",
+    "TELEMETRY_DLQ_TOPIC",
 )
 
 
@@ -562,6 +681,12 @@ def test_settings_defaults(clean_env: pytest.MonkeyPatch) -> None:
     assert settings.redis_password_value() is None
     assert settings.telemetry_commit_every_records == 100
     assert settings.telemetry_dedupe_ttl_s == 900
+    assert settings.telemetry_dlq_topic == "dlq.telemetry-ingest"
+
+
+def test_the_dlq_topic_can_be_set(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("TELEMETRY_DLQ_TOPIC", "dlq.other-group")
+    assert WorkerSettings().telemetry_dlq_topic == "dlq.other-group"
 
 
 def test_settings_from_env_and_empty_means_unset(
@@ -585,6 +710,10 @@ def test_settings_from_env_and_empty_means_unset(
         ("TELEMETRY_COMMIT_EVERY_RECORDS", "0"),
         ("TELEMETRY_DEDUPE_TTL_S", "299"),  # below max.poll.interval.ms (300 s)
         ("TELEMETRY_DEDUPE_TTL_S", "3601"),
+        ("TELEMETRY_DLQ_TOPIC", "dlq telemetry"),  # not a Kafka topic name
+        ("TELEMETRY_DLQ_TOPIC", "robot.telemetry.v1"),  # the input topic itself: a loop
+        ("TELEMETRY_DLQ_TOPIC", "fleet.events.v1"),  # any other business topic
+        ("TELEMETRY_DLQ_TOPIC", "dlq."),  # the prefix alone
     ],
 )
 def test_invalid_settings_name_the_variable_without_echoing_it(

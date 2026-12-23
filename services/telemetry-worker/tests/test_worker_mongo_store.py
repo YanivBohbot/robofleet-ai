@@ -146,7 +146,7 @@ def test_the_permanent_document_codes_are_the_verified_allowlist() -> None:
 @pytest.mark.parametrize("code", [64, 402, 999_999, None])
 def test_any_other_document_code_or_none_is_retryable(code: int | None) -> None:
     # Inverted classification: an unknown or transient code costs the bounded retry budget (then
-    # exit 1), never a record wrongly halted as poison.
+    # exit 1), never a record wrongly dead-lettered.
     item: dict[str, Any] = {"index": 0, "errmsg": "failed", "op": {"robot": SECRET_PAYLOAD}}
     if code is not None:
         item["code"] = code

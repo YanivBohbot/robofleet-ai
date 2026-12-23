@@ -8,15 +8,14 @@ commit, from the fakes' state, for every test below.
 """
 
 import asyncio
-import io
 import json
-import logging
 from collections.abc import Sequence
 
 import pytest
 from worker_fakes import (
     TOPIC,
     FakeConsumer,
+    FakeDeadLetters,
     FakeHistory,
     FakeStore,
     fixed_now,
@@ -29,7 +28,6 @@ from robofleet_telemetry_worker.application import (
     ConsumedRecord,
     Outcome,
     PartitionKey,
-    PoisonRecordError,
     RecordProcessor,
     StoreFatalError,
     TelemetryWorker,
@@ -37,7 +35,6 @@ from robofleet_telemetry_worker.application import (
     WorkerOptions,
 )
 from robofleet_telemetry_worker.domain import HistoryDocument, LiveUpdate
-from robofleet_telemetry_worker.logs import configure_logging
 
 FAST = WorkerOptions(
     commit_every_records=1000,
@@ -63,29 +60,33 @@ def _key(value: bytes | None) -> tuple[str, int] | None:
 
 class _Invariant:
     """Checks, on each commit, that every valid record below each committed offset has its
-    document AND its live-state write. Counts the checks so a test can prove it ran."""
+    document AND its live-state write, or its dead letter confirmed (H4). Counts the checks so a
+    test can prove it ran."""
 
     def __init__(
         self,
         batches: Sequence[Sequence[ConsumedRecord]],
         store: FakeStore,
         history: FakeHistory,
+        dlq: FakeDeadLetters,
     ) -> None:
         self.records = [r for batch in batches for r in batch]
         self.store = store
         self.history = history
+        self.dlq = dlq
         self.checked = 0
 
     def __call__(self, offsets: dict[PartitionKey, int]) -> None:
         documents = set(self.history.stored_keys())
         live = set(self.store.seen)
+        dead = set(self.dlq.offsets())
         for (topic, partition), next_offset in offsets.items():
             for item in self.records:
                 if (item.topic, item.partition) != (topic, partition) or item.offset >= next_offset:
                     continue
                 key = _key(item.value)
-                if key is None:
-                    continue  # invalid or ignored: no side effect to wait for
+                if key is None or item.offset in dead:
+                    continue  # ignored, or dead-lettered (delivery confirmed): nothing to wait for
                 assert key in documents, f"offset {item.offset} committed without its document"
                 assert key in live, f"offset {item.offset} committed without its live write"
                 self.checked += 1
@@ -97,15 +98,18 @@ def _setup(
     options: WorkerOptions = FAST,
     stop: asyncio.Event | None = None,
     assigned: list[PartitionKey] | None = None,
+    dead_letters: FakeDeadLetters | None = None,
 ) -> tuple[TelemetryWorker, FakeConsumer, FakeStore, FakeHistory, _Invariant]:
     store, history = FakeStore(), FakeHistory()
+    dlq = dead_letters or FakeDeadLetters()
     consumer = FakeConsumer(batches, assigned=assigned)
-    invariant = _Invariant(batches, store, history)
+    invariant = _Invariant(batches, store, history, dlq)
     consumer.on_commit = invariant
     worker = TelemetryWorker(
         consumer,
         RecordProcessor(store, clock=fixed_now),
         history=history,
+        dead_letters=dlq,
         stop=stop or asyncio.Event(),
         options=options,
     )
@@ -274,26 +278,47 @@ def test_a_store_fatal_error_stops_the_worker_without_retrying_or_committing() -
     assert store.seen == []
 
 
-def test_a_rejected_document_halts_on_a_poison_record_after_committing_what_came_before() -> None:
-    stream = io.StringIO()
-    configure_logging(stream, level=logging.INFO)
+def test_a_rejected_document_is_dead_lettered_and_the_rest_of_the_batch_is_written() -> None:
     batch = [_telemetry(n + 10, n + 1) for n in range(4)]  # offsets 10..13, sequences 1..4
-    worker, consumer, store, history, invariant = _setup([batch])
+    dlq = FakeDeadLetters()
+    worker, consumer, store, history, _invariant = _setup([batch], dead_letters=dlq)
     history.reject_sequences = {3}  # offset 12
     history.flaky = {2: 1}  # a retryable failure before it is still retried first
 
-    with pytest.raises(PoisonRecordError, match=r"\[0\]@12"):
+    asyncio.run(_run_until_drained(worker, consumer))
+
+    assert dlq.offsets() == [12]
+    assert dlq.letters[0].error_message == "history document rejected (code 121)"
+    assert "rbt-a" not in dlq.letters[0].error_message  # never the payload
+    assert store.seen == [("rbt-a", 1), ("rbt-a", 2), ("rbt-a", 4)]  # no live write for it
+    assert consumer.commits == [{(TOPIC, 0): 14}]
+    assert _invariant.checked == 3
+
+
+def test_a_rejected_document_whose_dead_letter_fails_commits_only_what_came_before() -> None:
+    batch = [_telemetry(n + 10, n + 1) for n in range(4)]  # offsets 10..13, sequences 1..4
+    dlq = FakeDeadLetters()
+    dlq.fail_next = 100
+    first = [_telemetry(9, 0)]
+    options = WorkerOptions(
+        commit_every_records=1,
+        commit_interval_s=3600.0,
+        retry_initial_delay_s=0.001,
+        retry_max_delay_s=0.002,
+        retry_max_attempts=3,
+    )
+    worker, consumer, store, history, invariant = _setup(
+        [first, batch], dead_letters=dlq, options=options
+    )
+    history.reject_sequences = {3}  # offset 12
+
+    with pytest.raises(WorkerFatalError, match=r"DLQ unavailable.*\[0\]@12"):
         asyncio.run(worker.run())
 
-    assert consumer.commits == [{(TOPIC, 0): 12}]
-    assert store.seen == [("rbt-a", 1), ("rbt-a", 2)]  # nothing at or after the poison record
-    assert invariant.checked == 2
-    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-    poison = [line for line in lines if line["msg"] == "poison record: halting the worker"]
-    assert len(poison) == 1
-    assert (poison[0]["partition"], poison[0]["offset"]) == (0, 12)
-    assert poison[0]["error_type"] == "HistoryDocumentRejected"
-    assert "rbt-a" not in json.dumps(poison[0])  # never the payload
+    # The earlier batch is committed; nothing of the batch holding the undelivered dead letter.
+    assert consumer.commits == [{(TOPIC, 0): 10}]
+    assert store.seen == [("rbt-a", 0)]
+    assert invariant.checked == 1
 
 
 # --- stop, deadline, rebalance -----------------------------------------------------------------

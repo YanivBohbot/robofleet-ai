@@ -10,7 +10,9 @@ setup command (`apply_all`), so the worker logs in as the insert-only `telemetry
 published on 127.0.0.1 only.
 
 Each test uses its own topic and consumer group, so tests do not see each other's records. The
-`telemetry.samples` collection is emptied before each test that reads it.
+`telemetry.samples` collection is emptied before each test that reads it. Each in-process worker
+dead-letters to its own topic (`<topic>.dlq`, Phase 2 step H4); the worker processes use the real
+`dlq.telemetry-ingest`, created like compose's kafka-init does.
 """
 
 import asyncio
@@ -42,13 +44,19 @@ from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
 from robofleet_telemetry_worker.application import (
     DocumentFailure,
     Outcome,
-    PoisonRecordError,
     RecordProcessor,
     StoreRejectedError,
     StoreUnavailableError,
     TelemetryWorker,
+    WorkerFatalError,
     WorkerOptions,
     WriteResult,
+)
+from robofleet_telemetry_worker.dlq_producer import (
+    DEFAULT_DLQ_TOPIC,
+    DLQ_HEADERS,
+    KafkaDeadLetterProducer,
+    producer_config,
 )
 from robofleet_telemetry_worker.domain import LiveUpdate, event_digest
 from robofleet_telemetry_worker.kafka_consumer import (
@@ -226,9 +234,14 @@ def _create_topic(bootstrap: str, name: str, partitions: int = PARTITIONS) -> No
     futures[name].result(timeout=30)
 
 
-def _ensure_topic(bootstrap: str, name: str) -> None:
+def _ensure_topic(bootstrap: str, name: str, partitions: int = PARTITIONS) -> None:
     if name not in AdminClient({"bootstrap.servers": bootstrap}).list_topics(timeout=10).topics:
-        _create_topic(bootstrap, name)
+        _create_topic(bootstrap, name, partitions)
+
+
+def _ensure_dlq_topic(bootstrap: str, name: str = DEFAULT_DLQ_TOPIC) -> None:
+    """As compose's kafka-init: one partition (the retention does not matter in a test)."""
+    _ensure_topic(bootstrap, name, partitions=1)
 
 
 def _produce(bootstrap: str, topic: str, events: list[bytes]) -> None:
@@ -273,7 +286,23 @@ class _RunningWorker:
         group: str,
         commit_fails: bool = False,
         options: WorkerOptions | None = None,
+        dlq_topic: str | None = None,
+        create_dlq_topic: bool = True,
+        dlq_delivery_timeout_ms: int = 5_000,
     ) -> None:
+        self.dlq_topic = dlq_topic or f"{topic}.dlq"
+        if create_dlq_topic:
+            _ensure_dlq_topic(bootstrap, self.dlq_topic)
+        self.dead_letters = KafkaDeadLetterProducer(
+            producer_config(
+                bootstrap,
+                f"it-dlq-{uuid.uuid4().hex[:8]}",
+                delivery_timeout_ms=dlq_delivery_timeout_ms,
+            ),
+            topic=self.dlq_topic,
+            group_id=group,
+            delivery_timeout_s=dlq_delivery_timeout_ms / 1000,
+        )
         self.store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
         self.history = MongoHistoryStore(create_mongo_client(_MONGO_URL[0], WRITER_PASSWORD))
         consumer_class = _NeverCommits if commit_fails else KafkaTelemetryConsumer
@@ -289,6 +318,7 @@ class _RunningWorker:
             self.consumer,
             RecordProcessor(self.store),
             history=self.history,
+            dead_letters=self.dead_letters,
             stop=self.stop_event,
             options=options,
         )
@@ -314,9 +344,22 @@ class _RunningWorker:
             self.stop_event.set()
             await asyncio.wait_for(self.task, timeout=30)
         finally:
-            await self.consumer.close()
-            await self.store.close()
-            await self.history.close()
+            await self._close()
+
+    async def stop_after_failure(self) -> None:
+        """Like stop(), for a worker whose task ended with an error the test already checked."""
+        assert self.task is not None
+        try:
+            self.stop_event.set()
+            await asyncio.wait_for(asyncio.gather(self.task, return_exceptions=True), timeout=30)
+        finally:
+            await self._close()
+
+    async def _close(self) -> None:
+        await self.consumer.close()
+        await self.dead_letters.close()
+        await self.store.close()
+        await self.history.close()
 
 
 async def _run_worker(
@@ -645,7 +688,7 @@ def test_a_full_redis_is_retryable_and_writes_nothing(
     redis_url: str, sync_redis: "redis.Redis"
 ) -> None:
     """maxmemory with noeviction (the compose and Helm setting): writes answer OOM, which must stay
-    StoreUnavailableError (retried, then a halt), never a poison record."""
+    StoreUnavailableError (retried, then a halt), never a record for the DLQ (decision D4)."""
     event_id = _event_id()
 
     async def scenario() -> list[str | None]:
@@ -996,28 +1039,36 @@ def test_a_reused_event_id_never_suppresses_another_robot_or_other_content(
     assert sync_redis.hget("live:v1:robot:rbt-it-y", "last_sequence") == "1"
 
 
-def test_a_wrong_type_dedupe_key_halts_the_worker_as_a_poison_record(
+def test_a_wrong_type_dedupe_key_sends_the_record_to_the_dlq(
     bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
 ) -> None:
     topic, group = "it.dedupe-wrongtype.v1", "it-dedupe-wrongtype"
     _create_topic(bootstrap, topic)
     event_id = _event_id()
     sync_redis.hset(f"dedupe:v1:rbt-it-wt:{event_id}", mapping={"not": "a string"})
-    _produce(
-        bootstrap,
-        topic,
-        [telemetry_event(robot_id="rbt-it-wt", sequence=1, envelope={"event_id": event_id})],
+    value = telemetry_event(robot_id="rbt-it-wt", sequence=1, envelope={"event_id": event_id})
+    _produce(bootstrap, topic, [value])
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap,
+            redis_url,
+            topic=topic,
+            group=group,
+            until=lambda w: w.counts[Outcome.REJECTED] == 1,
+        )
     )
 
-    with pytest.raises(PoisonRecordError, match="WRONGTYPE"):
-        asyncio.run(
-            _run_worker(bootstrap, redis_url, topic=topic, group=group, until=lambda w: False)
-        )
-
-    # Not skipped as a "duplicate" (EXISTS would have): refused by the script before any write.
+    # Not skipped as a "duplicate" (EXISTS would have): refused by the script before any write,
+    # dead-lettered, and committed (the worker carries on).
+    assert worker.dead_letters == 1
     assert sync_redis.exists("live:v1:robot:rbt-it-wt") == 0
     assert sync_redis.type(f"dedupe:v1:rbt-it-wt:{event_id}") == "hash"
-    assert _committed(bootstrap, group, topic) == 0
+    [dead] = _read_dlq(bootstrap, f"{topic}.dlq", 1)
+    assert dead.value == value
+    assert dead.headers["error.class"] == b"live_write_rejected"
+    assert dead.headers["error.message"] == b"live-state store rejected the write: WRONGTYPE"
+    assert _committed(bootstrap, group, topic) == 1
 
 
 def _produce_to_partitions(bootstrap: str, topic: str, records: list[tuple[int, bytes]]) -> None:
@@ -1091,12 +1142,14 @@ def test_the_worker_process_stops_cleanly_on_a_stop_signal(
     _ensure_topic(bootstrap, TELEMETRY_TOPIC)
     group = "it-signal"
     health = tmp_path / "worker.health"
+    _ensure_dlq_topic(bootstrap)
     env = {
         **os.environ,
         "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
         "REDIS_URL": redis_url,
         "REDIS_PASSWORD": REDIS_PASSWORD,
         "TELEMETRY_GROUP_ID": group,
+        "TELEMETRY_DLQ_TOPIC": DEFAULT_DLQ_TOPIC,
         "WORKER_HEALTH_FILE": str(health),
         "TELEMETRY_COMMIT_EVERY_RECORDS": "10000",
         "TELEMETRY_COMMIT_INTERVAL_MS": "60000",
@@ -1266,6 +1319,7 @@ def test_a_mongo_outage_is_retried_nothing_is_committed_past_it_and_no_document_
     # After the restart: every record committed, every event in the history (duplicates allowed,
     # never a gap), and the live state at the last sequence.
     assert worker.counts == {Outcome.APPLIED: 30}
+    assert worker.dead_letters == 0  # exit criterion E4: an outage never reaches the DLQ (D4)
     assert _committed(bootstrap, group, topic) == 30
     stored = [d["event_id"] for d in mongo.samples() if d["meta"]["robot_id"] == robot]
     expected = {json.loads(value)["event_id"] for value in first + second}
@@ -1310,12 +1364,14 @@ def test_a_stop_signal_mid_stream_commits_no_offset_without_its_document(
     _produce(bootstrap, topic, events)
     health = tmp_path / "worker.health"
     log_path = tmp_path / "worker.log"
+    _ensure_dlq_topic(bootstrap)
     env = {
         **os.environ,
         "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
         "REDIS_URL": redis_url,
         "REDIS_PASSWORD": REDIS_PASSWORD,
         "TELEMETRY_GROUP_ID": group,
+        "TELEMETRY_DLQ_TOPIC": DEFAULT_DLQ_TOPIC,
         "WORKER_HEALTH_FILE": str(health),
         "TELEMETRY_COMMIT_EVERY_RECORDS": "100",
         "TELEMETRY_COMMIT_INTERVAL_MS": "1000",
@@ -1409,7 +1465,7 @@ def test_a_real_partial_bulk_failure_reports_only_the_bad_document(mongo: Mongo)
     assert len(failures) == 1
     assert failures[0].index == 1
     # The server's code for it must be in the permanent allowlist (2 BadValue), or the inverted
-    # classification would retry it, then exit 1, instead of halting on it as a poison record.
+    # classification would retry it, then exit 1, instead of sending its record to the DLQ.
     assert failures[0].code == 2, failures[0].code  # measured on mongo:8.0.40: BadValue
     assert failures[0].code in PERMANENT_DOCUMENT_CODES
     assert failures[0].retryable is False
@@ -1417,3 +1473,292 @@ def test_a_real_partial_bulk_failure_reports_only_the_bad_document(mongo: Mongo)
         d["sequence"] for d in mongo.samples() if d["meta"]["robot_id"] == "rbt-it-partial"
     )
     assert stored == [1, 3]
+
+
+# --- Phase 2 step H4: the DLQ against the real broker ------------------------------------------
+
+
+@dataclass
+class DeadRecord:
+    key: bytes | None
+    value: bytes | None
+    headers: dict[str, bytes | None]
+    header_list: list[tuple[str, bytes | None]]
+
+
+def _read_dlq(bootstrap: str, topic: str, expected: int, timeout_s: float = 60) -> list[DeadRecord]:
+    """The first `expected` records of a one-partition DLQ topic, in order."""
+    consumer = Consumer(
+        {"bootstrap.servers": bootstrap, "group.id": f"it-dlq-reader-{uuid.uuid4().hex[:8]}"}
+    )
+    found: list[DeadRecord] = []
+    try:
+        consumer.assign([TopicPartition(topic, 0, 0)])
+        deadline = time.monotonic() + timeout_s
+        while len(found) < expected:
+            if time.monotonic() > deadline:
+                pytest.fail(f"only {len(found)} of {expected} DLQ records found in {topic}")
+            message = consumer.poll(1.0)
+            if message is None or message.error() is not None:
+                continue
+            raw = message.headers() or []
+            items = list(raw.items()) if isinstance(raw, dict) else raw
+            pairs = [
+                (str(name), value if not isinstance(value, str) else value.encode())
+                for name, value in items
+            ]
+            found.append(DeadRecord(message.key(), message.value(), dict(pairs), pairs))
+    finally:
+        consumer.close()
+    return found
+
+
+RawHeaders = list[tuple[str, str | bytes | None]]
+RawRecord = tuple[bytes, bytes, RawHeaders]
+
+
+def _produce_raw(bootstrap: str, topic: str, records: list[RawRecord]) -> None:
+    """(key, value, headers) to partition 0, in order."""
+    producer = Producer({"bootstrap.servers": bootstrap, "acks": "all", "enable.idempotence": True})
+    for key, value, headers in records:
+        producer.produce(topic, value, key, partition=0, headers=headers)
+    assert producer.flush(30) == 0
+
+
+_HANDLED_TYPES = ("robot.telemetry.received", "robot.heartbeat.received")
+# The invalid contract fixtures of the two event types the worker handles. The others
+# (robot.disconnected--unknown-reason) have an event type the worker does not handle: IGNORED, not
+# dead-lettered, as before (the topic may carry future event types).
+_DLQ_FIXTURES = sorted(
+    path
+    for path in (EXAMPLES / "invalid").glob("robot.*.json")
+    if path.name.startswith(_HANDLED_TYPES)
+)
+
+
+def test_each_invalid_fixture_lands_in_the_dlq_byte_for_byte_and_the_next_record_is_applied(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
+) -> None:
+    """Acceptance of H4: each invalid fixture, sent between two valid records on one partition,
+    lands in the DLQ with every header and its exact original bytes, and the valid record after it
+    is applied and committed."""
+    assert len(_DLQ_FIXTURES) == 15
+    topic, group = "it.dlq-fixtures.v1", "it-dlq-fixtures"
+    _create_topic(bootstrap, topic, partitions=1)
+    robot = "rbt-it-dlq"
+    records: list[RawRecord] = []
+    fixture_offsets: list[int] = []
+    sequence = 0
+
+    def valid() -> RawRecord:
+        nonlocal sequence
+        sequence += 1
+        return (robot.encode(), telemetry_event(robot_id=robot, sequence=sequence), [])
+
+    records.append(valid())
+    for path in _DLQ_FIXTURES:
+        fixture_offsets.append(len(records))
+        records.append((b"rbt-wh1-003", path.read_bytes(), [("source", path.name.encode())]))
+        records.append(valid())
+    _produce_raw(bootstrap, topic, records)
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap,
+            redis_url,
+            topic=topic,
+            group=group,
+            until=lambda w: _processed(w) >= len(records),
+        )
+    )
+
+    assert worker.counts == {Outcome.APPLIED: sequence, Outcome.INVALID: len(_DLQ_FIXTURES)}
+    assert worker.dead_letters == len(_DLQ_FIXTURES)
+    dead = _read_dlq(bootstrap, f"{topic}.dlq", len(_DLQ_FIXTURES))
+    for item, path, offset in zip(dead, _DLQ_FIXTURES, fixture_offsets, strict=True):
+        assert item.value == path.read_bytes(), path.name  # the original bytes, unchanged
+        assert item.key == b"rbt-wh1-003"
+        assert item.header_list[0] == ("source", path.name.encode())  # original headers kept
+        assert [name for name, _ in item.header_list[1:]] == list(DLQ_HEADERS)
+        assert item.headers["error.class"] == b"invalid_record"
+        message = item.headers["error.message"]
+        assert message
+        assert b"rbt-wh1-003" not in message
+        assert item.headers["original.topic"] == topic.encode()
+        assert item.headers["original.partition"] == b"0"
+        assert item.headers["original.offset"] == str(offset).encode()
+        failed_at = item.headers["failed_at"] or b""
+        assert datetime.now(UTC) - datetime.fromisoformat(failed_at.decode()) < timedelta(minutes=5)
+        assert item.headers["consumer.group"] == group.encode()
+    # Every valid record after a dead letter was applied, stored and committed.
+    assert sync_redis.hget(f"live:v1:robot:{robot}", "last_sequence") == str(sequence)
+    assert len([d for d in mongo.samples() if d["meta"]["robot_id"] == robot]) == sequence
+    assert _committed(bootstrap, group, topic, partitions=1) == len(records)
+
+
+def test_a_wrong_type_robot_key_gives_a_dlq_record_not_a_halt(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.dlq-wrongtype.v1", "it-dlq-wrongtype"
+    _create_topic(bootstrap, topic, partitions=1)
+    sync_redis.set("live:v1:robot:rbt-it-broken", "not a hash")
+    broken = telemetry_event(robot_id="rbt-it-broken", sequence=1)
+    _produce_raw(
+        bootstrap,
+        topic,
+        [
+            (b"rbt-it-fine", telemetry_event(robot_id="rbt-it-fine", sequence=1), []),
+            (b"rbt-it-broken", broken, [("trace", b"t-9")]),
+            (b"rbt-it-fine", telemetry_event(robot_id="rbt-it-fine", sequence=2), []),
+        ],
+    )
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) >= 3
+        )
+    )
+
+    assert worker.counts == {Outcome.APPLIED: 2, Outcome.REJECTED: 1}
+    [dead] = _read_dlq(bootstrap, f"{topic}.dlq", 1)
+    assert (dead.key, dead.value) == (b"rbt-it-broken", broken)
+    assert dead.headers["trace"] == b"t-9"
+    assert dead.headers["error.class"] == b"live_write_rejected"
+    # The error code only: the server's reply names the key and is only logged.
+    assert dead.headers["error.message"] == b"live-state store rejected the write: WRONGTYPE"
+    assert dead.headers["original.offset"] == b"1"
+    assert sync_redis.get("live:v1:robot:rbt-it-broken") == "not a hash"  # untouched
+    assert sync_redis.hget("live:v1:robot:rbt-it-fine", "last_sequence") == "2"
+    assert _committed(bootstrap, group, topic, partitions=1) == 3
+
+
+def test_a_compressed_record_too_large_for_the_dlq_goes_as_a_stub_not_a_halt(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """Security review S2 of H4: a gzip record of a few KB on the wire decompresses to 3 MB, over
+    what the DLQ takes. It must go as a stub (no value, its size in a header) and the worker must
+    go on, not retry it until it halts on every restart."""
+    topic, group = "it.dlq-oversize.v1", "it-dlq-oversize"
+    _create_topic(bootstrap, topic, partitions=1)
+    huge = b"{" + b" " * 3_000_000 + b"}"
+    producer = Producer(
+        {
+            "bootstrap.servers": bootstrap,
+            "acks": "all",
+            "compression.type": "gzip",
+            "message.max.bytes": 4_000_000,  # the client's check is on the uncompressed size
+        }
+    )
+    producer.produce(topic, huge, b"rbt-it-big", partition=0, headers=[("trace", b"t-1")])
+    after = telemetry_event(robot_id="rbt-it-big", sequence=1)
+    producer.produce(topic, after, b"rbt-it-big", partition=0)
+    assert producer.flush(30) == 0
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) >= 2
+        )
+    )
+
+    assert worker.counts == {Outcome.INVALID: 1, Outcome.APPLIED: 1}
+    [dead] = _read_dlq(bootstrap, f"{topic}.dlq", 1)
+    assert dead.value is None
+    assert dead.key == b"rbt-it-big"
+    assert "trace" not in dead.headers
+    assert dead.headers["original.truncated"] == b"true"
+    assert dead.headers["original.value.bytes"] == str(len(huge)).encode()
+    assert dead.headers["error.class"] == b"invalid_record"
+    message = dead.headers["error.message"] or b""
+    assert message.endswith(b"[original too large for the DLQ: stub]")
+    assert sync_redis.hget("live:v1:robot:rbt-it-big", "last_sequence") == "1"
+    assert _committed(bootstrap, group, topic, partitions=1) == 2
+
+
+def test_a_dlq_produce_failure_halts_without_committing_the_poisoned_offset(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """Deterministic DLQ failure: the DLQ topic does not exist and auto-creation is off, so every
+    delivery report is an error after the (short) delivery timeout. The worker retries, then halts
+    (WorkerFatalError, exit 1) without committing the poisoned offset or anything after it."""
+    topic, group = "it.dlq-down.v1", "it-dlq-down"
+    _create_topic(bootstrap, topic, partitions=1)
+    options = WorkerOptions(
+        commit_every_records=1,
+        commit_interval_s=0.1,
+        retry_initial_delay_s=0.1,
+        retry_max_delay_s=0.2,
+        retry_max_attempts=2,
+    )
+    _produce_raw(
+        bootstrap,
+        topic,
+        [(b"rbt-it-down", telemetry_event(robot_id="rbt-it-down", sequence=1), [])],
+    )
+
+    async def scenario() -> int:
+        running = _RunningWorker(
+            bootstrap,
+            redis_url,
+            topic=topic,
+            group=group,
+            options=options,
+            dlq_topic="it.dlq-missing.v1",
+            create_dlq_topic=False,
+            dlq_delivery_timeout_ms=1_000,
+        )
+        running.start()
+        try:
+            await running.wait_until(lambda: _processed(running.worker) == 1)
+            await asyncio.sleep(0.5)  # the commit cadence (0.1 s) has run
+            committed_before = await asyncio.to_thread(_committed, bootstrap, group, topic, 1)
+            await asyncio.to_thread(
+                _produce_raw,
+                bootstrap,
+                topic,
+                [
+                    (b"rbt-it-down", b"not json at all", []),
+                    (b"rbt-it-down", telemetry_event(robot_id="rbt-it-down", sequence=2), []),
+                ],
+            )
+            assert running.task is not None
+            with pytest.raises(WorkerFatalError, match="DLQ unavailable after 2 attempts"):
+                await asyncio.wait_for(asyncio.shield(running.task), timeout=60)
+        finally:
+            await running.stop_after_failure()
+        return committed_before
+
+    committed_before = asyncio.run(asyncio.wait_for(scenario(), timeout=120))
+
+    assert committed_before == 1
+    # Nothing at or past the poisoned offset (1) was committed, and the record after it was not
+    # applied: the restarted worker resumes at the poisoned record.
+    assert _committed(bootstrap, group, topic, partitions=1) == 1
+    assert sync_redis.hget("live:v1:robot:rbt-it-down", "last_sequence") == "1"
+
+
+def test_the_worker_keeps_going_after_1000_poison_records(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.dlq-many.v1", "it-dlq-many"
+    _create_topic(bootstrap, topic, partitions=1)
+    poison: list[RawRecord] = [(b"rbt-it-many", f"garbage {n}".encode(), []) for n in range(1000)]
+    tail: list[RawRecord] = [
+        (b"rbt-it-many", telemetry_event(robot_id="rbt-it-many", sequence=1), [])
+    ]
+    _produce_raw(bootstrap, topic, poison + tail)
+
+    started = time.monotonic()
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) >= 1001
+        )
+    )
+    elapsed = time.monotonic() - started
+
+    assert worker.counts == {Outcome.INVALID: 1000, Outcome.APPLIED: 1}
+    assert worker.dead_letters == 1000
+    assert sync_redis.hget("live:v1:robot:rbt-it-many", "last_sequence") == "1"
+    assert _committed(bootstrap, group, topic, partitions=1) == 1001
+    dead = _read_dlq(bootstrap, f"{topic}.dlq", 1000)
+    assert [d.value for d in dead] == [value for _key, value, _headers in poison]
+    print(f"1,000 poison records dead-lettered and 1 applied in {elapsed:.1f} s (measured)")
