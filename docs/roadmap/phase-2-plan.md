@@ -1,0 +1,388 @@
+# Phase 2 Plan: Event hardening
+
+> **Status: Proposed (2026-12-17); owner decisions the same day: cut B (H1 to H5), in this plan's order (D10).** Nothing in this plan is implemented. No dependency has been installed, and no ADR listed here has been written yet. The owner approved *starting* Phase 2; each step below still starts only after the owner approves it, and each step is its own pull request (ADR-0015).
+> Scope source: [backlog](backlog.md) P2-01 to P2-08 (P2-09 is already done, [ADR-0018](../architecture/adr/0018-producer-boot-epoch.md)) and the [implementation roadmap](implementation-roadmap.md) Phase 2. Decisions it builds on: [ADR-0004](../architecture/adr/0004-kafka-topics-and-event-envelope.md), [ADR-0006](../architecture/adr/0006-at-least-once-idempotent-consumers.md), [ADR-0007](../architecture/adr/0007-data-ownership-and-stores.md), [ADR-0012](../architecture/adr/0012-reliability-baseline.md), [ADR-0013](../architecture/adr/0013-kafka-clients-and-broker.md), [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md). Design references: [event-architecture.md](../architecture/event-architecture.md), [data-architecture.md](../architecture/data-architecture.md). Every step also plugs into the Kubernetes chart, following [kubernetes-plan.md Part 2](kubernetes-plan.md#phase-2-event-hardening).
+
+## 1. Objective
+
+Make the telemetry path survive bad messages, duplicates, slow stores and restarts, and make a silent robot visible.
+- Telemetry history is kept in MongoDB, written in batches.
+- A replayed event changes nothing.
+- A poison record goes to a dead-letter topic (DLQ), and the next record is still processed.
+- A robot that stops sending becomes **STALE**, then **OFFLINE**, measured on event time, and the change is published on `robot.lifecycle.v1`.
+- The backend stores those lifecycle events once each and serves their history.
+
+Kafka stays out of the motion-control loop. Every event in this phase is an observation (telemetry, liveness), never a command (ADR-0008).
+
+**Exit criteria** (the roadmap's, made measurable). All are *targets* until a test that was actually run proves them.
+
+| # | Criterion | How it is verified |
+|---|---|---|
+| E1 | N valid telemetry events in → N documents in `telemetry.samples` | Testcontainers (Kafka 4.4.0, Redis 8.12, MongoDB 8.0.40) |
+| E2 | Replaying the same batch twice adds no live update and no history document (within the 15 min dedupe window); the dedupe counter goes up | Testcontainers |
+| E3 | A poison record lands in `dlq.telemetry-ingest` with its error headers, and the next record on the same partition is processed | Testcontainers |
+| E4 | A Redis or MongoDB outage is retried with bounded backoff, nothing is committed past the failure, and nothing reaches the DLQ because of it | Testcontainers (stop and restart the store container) |
+| E5 | The `network_drop` scenario (robot 3, 30 s at t = 60 s) gives exactly **one** `robot.disconnected` and **one** `robot.connected` for robot 3, and nothing for the other robots | Integration test with the real simulator (`--duration-s 150 --real-time-factor 0`). The wall-clock fallback (H5) is set long in this test (for example 600 s), so it cannot fire when the fast run ends; the assertion covers the events produced while the stream flows. A separate unit test covers the fallback |
+| E6 | Restarting the worker mid-run gives **zero** OFFLINE flaps and no duplicated lifecycle rows | Integration test (kill and restart the worker process), then a manual check in the kind cluster |
+| E6b | Restarting the **simulator** mid-run (a new boot epoch, its clock back at 2026-01-01) gives no robot leaving ONLINE and **zero** lifecycle events | Integration test, then a manual check in kind (delete the simulator pod) |
+| E7 | Duplicate lifecycle events give one row; `GET /api/v1/robots/{id}/lifecycle-events` matches [openapi.yaml](../contracts/openapi.yaml) | Backend Testcontainers + e2e |
+| E8 | A DLQ record, replayed after a fix, keeps its `event_id` and is processed once | Testcontainers |
+
+## 2. What exists today (checked in the code, 2026-12-17)
+
+The telemetry worker (`services/telemetry-worker`) already does more than its Phase 1 label says. Phase 2 builds on it rather than rewriting it.
+
+| Already there | Where | What Phase 2 changes |
+|---|---|---|
+| `AIOConsumer`, manual commit **after** the Redis write, commit on revoke, drop on lost | `kafka_consumer.py`, `application.py` | The commit point must also wait for the Mongo flush and the DLQ delivery |
+| Atomic Lua write with the `(boot_epoch, sequence)` guard: a replay can never roll the live state back | `redis_store.py` (ADR-0018) | Adds the dedupe key in the same script; liveness compare-and-set scripts |
+| Error classes: invalid → logged and **skipped**; store unavailable → bounded backoff (8 attempts, cap 5 s), then **halt** (exit 1); anything else → **poison, halt** (exit 3) | `application.py`, `__main__.py` | Invalid and poison records go to the DLQ instead |
+| Batch deadline (150 s) with rewind, under `max.poll.interval.ms` = 300 s | `application.py` | Kept. It already bounds memory (see step H9) |
+| Heartbeat file + age-checking probes (readiness 30 s, liveness 240 s) | `health.py`, Helm `telemetry-worker/deployment.yaml` | The liveness budget must cover the Mongo backoff too |
+| Graceful stop on SIGTERM: commit, close, exit 0 | `shutdown.py` | Must flush the Mongo batch first, inside the 30 s grace period |
+| `live:v1:last_seen` ZSET (heartbeat event time in ms, per robot) | `redis_store.py` | The liveness monitor reads it |
+| Lifecycle schemas `robot.connected`, `robot.disconnected`, `robot.status.changed` + fixtures | `packages/event-contracts` | Used as is; no schema change is planned for them |
+| `ConnectivityState` enum `UNKNOWN, ONLINE, STALE, OFFLINE`; the dashboard already shows OFFLINE as critical and STALE as warning | `common.v1.schema.json`, `apps/frontend/src/fleet/health.ts` | Nothing: the monitor only has to write the value |
+| MongoDB 8.0.40 in compose (profile `infra`) and as a StatefulSet in the chart, used only by the fleet agent (db `fleet_agent`) | `compose.yaml`, `templates/mongo/` | Adds a second database, `telemetry`, with its own writer user |
+| `pymongo==4.20.3` is already in `uv.lock` (the fleet agent uses it) | `services/fleet-agent/pyproject.toml` | The worker would depend on it too |
+
+**What does not exist:** no `robot.lifecycle.v1` or DLQ topic, no Kafka producer in the worker, no Kafka client at all in the backend, no `robot_lifecycle_events` table.
+
+**One trap found while reading:** the simulator's clock starts at `2026-01-01T08:00:00Z` (`warehouse-1.yaml`, `epoch`). A MongoDB time-series TTL counts from the document's *time field*. If that field is `occurred_at`, every simulated document is already about 11 months old and a 30-day TTL deletes it within a minute. Decision D3 handles this.
+
+## 3. Decisions for the owner
+
+| # | Decision | Recommendation | Why it matters | Needs an ADR? |
+|---|---|---|---|---|
+| D1 | **Who writes the telemetry history in MongoDB?** | The **telemetry worker**, alone, in its own database `telemetry`, as its own user `telemetry_writer` (role `readWrite` on `telemetry` only). The fleet agent's `fleet_agent` database and users are untouched. Analytics (Phase 4+) would get a read-only user later | ADR-0007 already names the worker as the owner. One MongoDB server, two databases, two owners, no shared user: single writer per store holds. The worker never logs in as root | No. An update to [data-architecture.md](../architecture/data-architecture.md) §1 |
+| D2 | **Who creates the `telemetry` database, the collection, the index and the user?** | A setup command in the worker package, `robofleet-telemetry-worker-db`, idempotent, run as root once: by hand in compose, as a Helm hook Job in the cluster. The same pattern as `robofleet-fleet-agent-mongo-db` | The running worker then needs no admin rights. Creating the collection at worker start would need `createCollection` and `createIndex` rights at run time | No |
+| D3 | **The time-series time field** (the TTL trap of §2) | `timeField: "ingested_at"` (the worker's wall clock at insert), `metaField: "meta"`, TTL 30 days on it; keep `occurred_at` as a normal field with a secondary index `{ "meta.robot_id": 1, "occurred_at": -1 }` | TTL works with the simulated clock. Cost: range queries on event time cannot use the time-series bucket pruning. That is fine at 15 events/s. Alternative: a wall-clock `occurred_at` in the simulator's Kafka mode, which changes what the field means and touches the determinism story | No. Recorded in data-architecture.md §2, which today shows `timeField: "occurred_at"` |
+| D4 | **Retryable errors after the retry budget: DLQ or halt?** | **Halt (as today), never DLQ.** The DLQ is only for errors *caused by the record* (invalid, unknown MAJOR, a write the store rejects). A Redis or Mongo outage is not the record's fault: sending every record to the DLQ during an outage empties the stream into it and breaks per-robot order. Halting keeps the offsets uncommitted, and the restarted pod resumes | ADR-0006 and the event-architecture diagram currently say "attempt ≥ 5 → DLQ". The code already halts after 8 attempts, on purpose | **Yes: amend ADR-0006** (and the diagram in event-architecture.md §5) |
+| D5 | **Where does the liveness monitor run, and how are lifecycle events emitted safely?** | Inside the telemetry worker (same process, same consumer). It sees the stream, owns the watermark, and is already the only writer of `live:v1`. Event ids are **deterministic** (UUIDv5 from the robot, the transition and the episode), and the order is **produce, wait for delivery, then compare-and-set in Redis**. Details in step H6 | A separate service would be a second writer of `live:v1` (forbidden by ADR-0007) and would have to consume the topic twice. Random event ids re-emitted after a crash would give duplicate lifecycle rows that the backend's primary key cannot catch (ADR-0012 forbids them) | **Yes: new ADR-0022, "Liveness monitor and lifecycle event emission"** |
+| D6 | **Worker rollout with the monitor** | `strategy: Recreate` for the worker Deployment (1 replica), **and** the monitor judges only robots whose partition this instance owns, with the lag gate re-armed on every assignment | The default rolling update briefly runs two workers in the group. The MVP watermark is global per instance (ADR-0012), so two instances could judge the same robot. Recreate leaves a gap of a few seconds with no worker, which only shows as lag | Inside ADR-0022 |
+| D7 | **`robot.registered` and the outbox** (Phase 1 plan D2, handed to this plan) | **Not published in Phase 2.** It is a Postgres-backed business event, so publishing it means the transactional outbox, which stays in Phase 4. The lifecycle-events endpoint returns only the events it received; the `robot.registered` value of the openapi enum stays unused and is documented as such | Publishing it now without an outbox is a silent dual write. Bringing a minimal outbox forward is about 2 more days | No, if deferred. **Yes** if the owner wants the outbox now |
+| D8 | **Backend readiness and Kafka** | `/health/ready` does **not** depend on Kafka. A Kafka outage delays lifecycle history; the REST API keeps serving. The consumer logs and reconnects | ADR-0012 lists Kafka among the readiness checks. Readiness on Kafka would take the whole API out of the Gateway when only one background consumer is affected | **Yes: a short amendment to ADR-0012** |
+| D9 | **The Node Kafka client in Linux** | Close the ADR-0013 gap in step H7: the backend image (K1) runs the lifecycle consumer in the kind cluster and in a Linux CI job | ADR-0013 says the Node client was never run in a Linux container | No; the result is appended to ADR-0013 |
+| D10 | **The minimum useful cut and its order** | See §5. Default: history + dedupe + DLQ first, then STALE/OFFLINE. Alternative: STALE/OFFLINE first | The two sources disagree: this brief puts Mongo/dedupe/DLQ first, while [kubernetes-plan.md](kubernetes-plan.md#suggested-order-after-kubernetes) suggests the OFFLINE monitor first. The owner picks one, and the other document is updated to match | No |
+
+## 4. Steps
+
+Each step is one pull request on a branch named after its feature (for example `feat/telemetry-history-store`). Each one changes the code, the compose setup **and** the Helm chart together, so the cluster never falls behind. NetworkPolicies are not enforced on the laptop's kind cluster (ADR-0021, K6), so a missing flow fails no test there: every step re-runs the K6 static check of the rendered policies against the flow table.
+
+Sizes: S ≤ ½ day, M ≈ 1 day, L ≈ 2–3 days (rough estimates).
+
+```mermaid
+flowchart LR
+  H1[H1 Mongo store setup<br/>S] --> H2[H2 batched history<br/>M] --> H3[H3 dedupe<br/>S] --> H4[H4 DLQ<br/>M]
+  H4 --> C1{{minimum cut A}}
+  C1 --> H5[H5 STALE/OFFLINE in Redis<br/>M] --> C2{{minimum cut B}}
+  C2 --> H6[H6 lifecycle events<br/>M] --> H7[H7 backend consumer + endpoint<br/>M/L] --> H8[H8 DLQ replay CLI<br/>S]
+  H8 -.optional.-> H9[H9 pause/resume<br/>M]
+```
+
+### H1: Telemetry history store (P2-01), size S
+
+- **What:** the `telemetry` database in MongoDB, a time-series collection `samples` with a 30-day TTL, a secondary index, and the `telemetry_writer` user. Nothing writes to it yet.
+- **How:** the new command `robofleet-telemetry-worker-db` (worker package, `pymongo` sync client, as root):
+  - creates the collection only if it is missing (`timeseries: { timeField: "ingested_at", metaField: "meta", granularity: "seconds" }`, `expireAfterSeconds: 2592000`), per D3;
+  - creates the index `{ "meta.robot_id": 1, "occurred_at": -1 }`;
+  - creates or updates `telemetry_writer` with `readWrite` on `telemetry` only, and resets its password from the environment on every run;
+  - refuses a published example password unless a dev flag is set (the same rule as the fleet agent's setup commands).
+- **Document shape (proposed):** `{ ingested_at, occurred_at, event_id, event_type, meta: { robot_id, site_id, schema_version }, ...measurements flattened from the payload }`. Heartbeats are stored as well, with no measurements, so the history shows gaps.
+- **Contracts:** none. The document is a private storage shape, not a Kafka message.
+- **Compose:** no new service; the existing `mongo` hosts both databases. Update its comment (two databases, two owners). New `.env.example` variables: `TELEMETRY_MONGO_ADMIN_URL` (setup only), `TELEMETRY_MONGO_WRITER_PASSWORD`, `TELEMETRY_MONGO_URL` (no credentials in it, the same rule as `REDIS_URL`), `TELEMETRY_HISTORY_TTL_S`.
+- **Helm:**
+  - a new hook Job `telemetry-mongo-db` with the worker image and a `wait-for-mongo` init container, copied from `fleet-agent-mongo-db.yaml`, with a weight that runs after `kafka-topics` (check it against the existing weights);
+  - a new Secret key `telemetry-mongo-writer-password` in `scripts/k8s-secrets.mjs`;
+  - NetworkPolicy: MongoDB ingress from that Job (`jobs.yaml`, `stores.yaml`).
+- **Acceptance:** a Testcontainers test (`mongo:8.0.40`, the image the fleet agent tests already use) runs the command twice. The second run changes nothing. The collection options show the time-series, the TTL and the index. `telemetry_writer` can insert into `telemetry.samples` and **cannot** read `fleet_agent`. `helm upgrade` runs the Job and it completes.
+- **Files:** `services/telemetry-worker/src/robofleet_telemetry_worker/mongo_setup.py` (new), `pyproject.toml` (script + `pymongo`), tests, `.env.example`, `infrastructure/compose/compose.yaml` (comment), `infrastructure/helm/robofleet/templates/jobs/telemetry-mongo-db.yaml` (new), `values.yaml`, `templates/networkpolicies/{jobs,stores}.yaml`, `scripts/k8s-secrets.mjs`, `docs/architecture/data-architecture.md`, the worker README, `infrastructure/helm/README.md`.
+- **Trade-off:** one MongoDB server shared by two owners saves about 768 MB of RAM against a second StatefulSet. Isolation is by database and user, not by process. A noisy telemetry writer can slow the fleet agent's reads. That is acceptable on a laptop and noted for Phase 8.
+- **What it teaches:** time-series collections (buckets, `metaField`, `granularity`), TTL, least-privilege database users, idempotent setup as a Helm hook.
+
+### H2: Batched history writes (P2-02), size M
+
+- **What:** the worker writes every valid event to `telemetry.samples` in batches, and commits an offset only after its document is in MongoDB.
+- **How (the main refactor of the phase):**
+  - **The poll batch becomes the write batch.** `consume(num_messages=500, timeout=0.2)` already means "500 records or 200 ms, whichever comes first", the batch rule of data-architecture.md. No second buffer and no timer are needed.
+  - Per batch, in this order:
+    1. validate every record;
+    2. `insert_many(ordered=False)` of the valid ones;
+    3. the Lua live update, per record;
+    4. mark the offsets as pending;
+    5. commit (still every 100 records or 1 s).
+  - **The new commit invariant:** an offset is pending only when **every** side effect of its record is durable (Mongo flushed, Redis applied, and from H4, DLQ delivery confirmed). That is the rule to test.
+  - Mongo errors are classified like Redis ones:
+    - connection errors and timeouts are retryable, with the same bounded backoff, then a halt (D4);
+    - a partial `BulkWriteError` retries only the failed documents (to verify, see §6), so the retry does not duplicate the ones that succeeded;
+    - a document error that a retry cannot fix makes the record poison (H4 routes it to the DLQ).
+  - **Rebalance and shutdown:**
+    - on revoke, the batch in hand is finished, then committed (the loop is already between batches when the hook runs);
+    - on lost, pending offsets are dropped, and the new owner rewrites those records (accepted duplicates, see H3);
+    - on SIGTERM, the current batch is finished or abandoned uncommitted, then the worker commits and closes; this must fit in `terminationGracePeriodSeconds: 30`;
+    - records rewound by the batch deadline were never written, so they are never marked pending.
+  - The worker uses PyMongo's async client (`AsyncMongoClient`, to verify), never a blocking call on the event loop.
+- **Ordering:** order holds per `robot_id` key within `robot.telemetry.v1`. Batching does not change it: one partition is handled by one task, in offset order.
+- **Compose:** worker variables `TELEMETRY_MONGO_URL`, `TELEMETRY_MONGO_WRITER_PASSWORD`, `TELEMETRY_BATCH_MAX_RECORDS`, `TELEMETRY_BATCH_MAX_WAIT_MS`.
+- **Helm:**
+  - the worker ConfigMap gets the new variables, and the Deployment gets the password from the Secret;
+  - NetworkPolicy: worker egress to `mongo:27017` and MongoDB ingress from the worker;
+  - re-check `healthMaxAgeSeconds.liveness` (240 s) against the new worst case (batch deadline + Mongo backoff);
+  - re-measure the worker's memory and update its requests and limits.
+- **Acceptance (Testcontainers):**
+  - N events in → N documents;
+  - stopping MongoDB mid-run → retries, no commit past the failure, and after the restart N documents, possibly with documented duplicates and never with gaps;
+  - SIGTERM mid-batch → exit 0 and no committed offset without its document;
+  - unit tests of the commit invariant with fakes.
+- **Files:** `application.py`, `kafka_consumer.py` (batch size and wait), new `mongo_store.py`, `config.py`, `__main__.py`, tests, `.env.example`, Helm `telemetry-worker/{configmap,deployment}.yaml`, `values.yaml`, `networkpolicies/{apps,stores}.yaml`, README.
+- **Trade-off:** blocking per batch is simple and keeps memory bounded. It costs throughput, because Mongo and Redis are written one after the other. A pipelined design (decouple polling from writing) is faster but needs a buffer, its watermarks and pause/resume (H9). Measure first.
+- **What it teaches:** at-least-once with two stores; why "commit after side effects" gets harder with batching; partial bulk failures.
+
+### H3: Dedupe by `event_id` (P2-03), size S
+
+- **What:** a replayed event (redelivery after a crash, a rebalance, a DLQ replay) is skipped before it reaches MongoDB, and a counter shows it.
+- **How:**
+  - Before the insert, one pipelined `EXISTS dedupe:v1:{event_id}` per batch drops the events already done.
+  - **After** the Mongo flush, the Lua live-update script also runs `SET dedupe:v1:{event_id} 1 NX EX 900`, in the same atomic script.
+  - **Why the mark comes last:** if the worker marked first and then crashed before the insert, the redelivered record would be skipped and its history lost. Marking last leaves the opposite window: a crash between the insert and the mark gives one duplicate document. ADR-0006 already accepts that.
+- **Be honest about the gain:** the live state is already idempotent through the `(boot_epoch, sequence)` guard. Dedupe protects the **history** and gives the metric. Residual duplicates:
+  - a replay later than 15 minutes;
+  - any replay after a Redis restart, since Redis has no persistence by design (ADR-0007).
+- **Sizing:** 5 robots × 3 events/s × 900 s ≈ 13,500 keys, a few MB, well inside Redis' `maxmemory 128mb noeviction`. At the L2 target (10k events/s) it would be about 9 M keys: it would not fit, and the TTL or the design would have to change (a Phase 8 note). With `noeviction`, a full Redis returns OOM, which the worker treats as retryable, so it stalls visibly instead of dropping events.
+- **Metric:** a `records_duplicate` counter in the worker's stop log and in a periodic stats log line. A Prometheus metric waits for Phase 8.
+- **Compose / Helm:** `TELEMETRY_DEDUPE_TTL_S` in `.env.example` and the worker ConfigMap. No new flow.
+- **Acceptance:** replaying the same batch twice (by seeking the consumer back) → no new document and no live change, and the duplicate counter = batch size. The Lua script still checks key types before any write.
+- **Files:** `redis_store.py` (script and pipeline), `application.py`, tests, data-architecture.md (`dedupe:*` becomes Implemented).
+- **Alternative considered:** a regular (not time-series) collection with `_id = event_id` would make the insert itself idempotent, with no Redis key and no window. It costs time-series compression and bucketing, and it changes ADR-0007's choice. It is worth considering if the residual duplicates become a problem.
+- **What it teaches:** where idempotency lives (which key, which store, which moment), and why the order of "mark" and "write" decides between loss and duplication.
+
+### H4: DLQ, error classification and backoff (P2-04), size M
+
+- **What:** invalid and poison records go to `dlq.telemetry-ingest`, and the worker carries on instead of skipping silently or halting.
+- **How:**
+  - **Classification:**
+
+    | Error | Class | Action |
+    |---|---|---|
+    | Undecodable, not an object, unsupported MAJOR, schema-invalid, non-finite number, `aggregate_id` ≠ `robot_id` | non-retryable, record-caused | DLQ |
+    | The store rejects the write (`WRONGTYPE`, a script error, a Mongo document error) | non-retryable, record-caused or a bug | DLQ (today: halt, exit 3). Note: a `WRONGTYPE` key sends **every** later record of that robot to the DLQ until the key is fixed; they are then replayed with H8 |
+    | Unknown event type | not an error | ignored, as today (the topic may carry future types) |
+    | Redis or Mongo unavailable, timeout, `READONLY`, `OOM` | retryable, environment-caused | backoff 200 ms × 2^n with jitter, cap 5 s, bounded; then **halt, no DLQ** (D4) |
+    | DLQ produce fails | retryable | the same backoff; then halt **without committing** the poisoned offset |
+
+  - **Producer:** the classic `confluent_kafka.Producer` (ADR-0013, finding 1), `acks=all`, idempotence on, served by a periodic `poll(0)`. The worker waits for the delivery report before marking the poisoned offset as pending. It flushes the producer on shutdown.
+  - **DLQ record:**
+    - the original key and the **original value bytes, unchanged**, so a replay keeps its `event_id`;
+    - the original headers;
+    - the error headers of event-architecture.md §5: `error.class`, `error.message` (capped, never the payload), `original.topic`, `original.partition`, `original.offset`, `failed_at`, plus `consumer.group`.
+  - **Jitter:** the current backoff has none; this step adds it (ADR-0006).
+  - **Exit code 3 (poison)** goes away; the README's exit-code list is updated.
+- **Contracts:** the DLQ is the one topic whose values are **not** schema-validated, on purpose (they are the bad records). Its header contract is documented in `docs/contracts/asyncapi.yaml` and event-architecture.md §5, and checked by a unit test. No JSON Schema change.
+- **Compose:** `kafka-init` creates `dlq.telemetry-ingest` (1 partition, 14 d, `cleanup.policy=delete`). `smoke.sh` checks it. New variable `TELEMETRY_DLQ_TOPIC`.
+- **Helm:** the same topic in `values.jobs.kafkaTopics.topics`; the variable in the worker ConfigMap. No new flow (the worker already reaches Kafka).
+- **Acceptance (Testcontainers):** each invalid fixture of `packages/event-contracts/examples/invalid`, sent between two valid records, lands in the DLQ with all headers and the exact original bytes, and the valid record after it is applied and committed. A `WRONGTYPE` key gives a DLQ record, not a halt. Stopping Kafka while a DLQ produce is pending → no commit of that offset. The worker keeps going after 1,000 poison records.
+- **Files:** new `dlq_producer.py`, `application.py`, `__main__.py`, `config.py`, tests, `compose.yaml`, `smoke.sh`, `values.yaml`, worker ConfigMap, asyncapi.yaml, event-architecture.md, ADR-0006 amendment (D4), README.
+- **Trade-off:** blocking retries stall one partition while they run. That is fine because an environment error hits all partitions anyway. Non-blocking retry topics stay out until a measurement asks for them (ADR-0006).
+- **What it teaches:** retryable vs non-retryable errors, why a DLQ must not swallow outages, why a DLQ record must be replayable byte for byte.
+
+**→ Minimum useful cut A ends here** (H1–H4): history, dedupe and DLQ, about 3 days.
+
+### H5: Liveness monitor, STALE and OFFLINE in Redis (first half of P2-06), size M
+
+- **What:** a robot whose heartbeats stop becomes `STALE` after 3 s and `OFFLINE` after 10 s of **event time**, in the `live:v1` hash. The dashboard already colours both. No Kafka event yet.
+- **How (ADR-0012, event time, never the wall clock against `occurred_at`):**
+  - **Watermark:** the newest `occurred_at` processed by this instance. It is global per instance in the MVP, and only robots seen on **owned** partitions are judged (D6). The robot → partition map is held in memory and built from the consumed records, because the `last_seen` ZSET has no partition.
+  - **The watermark follows the boot epoch.** A restarted simulator replays its scenario clock from 2026-01-01 (ADR-0018), so its event times go *backwards*. A watermark that never moves back would mark the whole fleet OFFLINE until the new run's clock passes the old one. Rule: when a heartbeat carries a boot epoch newer than any seen so far, the watermark is **reset** to that event's `occurred_at` and the lag gate is re-armed. Robots not yet seen in the new epoch keep their old, higher `last_seen` score and look fresh until their first new heartbeat (the Lua script already drops the old score on a newer epoch). This rule fits the simulator, where every robot shares one epoch and one clock. Real robots with their own epochs and clocks (Phase 6) need a per-robot rule, noted in ADR-0022.
+  - After each batch, the monitor reads `live:v1:last_seen` (`ZRANGEBYSCORE` below watermark − 3 s and watermark − 10 s) and moves the robot's `connectivity` with a **compare-and-set** Lua script: it changes the state only if the stored `last_seen` score is still the one it judged, so a heartbeat that just arrived always wins.
+  - **Lag gate:** no transition until the consumer has caught up (lag about 0) after a start or an assignment, so a restart replays its backlog without flapping. Lag = high watermark − position per owned partition (the `AIOConsumer` API is to verify, see §6). Fallback if it is missing: "caught up" = two polls in a row that return fewer records than the batch size.
+  - **Wall-clock fallback** for "every robot on a partition went silent": the watermark stopped moving. Once lag is about 0, the monitor measures **monotonic time since the watermark last advanced** and adds it to the watermark. It never compares `now()` with `occurred_at`, because the simulated clock starts on 2026-01-01.
+  - A heartbeat keeps setting `ONLINE` in the existing Lua script (no change in H5).
+  - **Kubernetes:** worker Deployment `strategy: Recreate` (D6).
+- **Contracts:** none. `STALE` and `OFFLINE` are already in `ConnectivityState`, so `live.v1` accepts them as is.
+- **Compose / Helm:** `LIVENESS_STALE_AFTER_S`, `LIVENESS_OFFLINE_AFTER_S` in `.env.example` and the worker ConfigMap; `strategy: Recreate` in the worker Deployment.
+- **Acceptance:**
+  - unit tests of the watermark, the lag gate, the fallback and the compare-and-set race with a fake clock;
+  - Testcontainers with the simulator's `network_drop` (the E5 setup, fallback set long): robot 3 goes STALE, then OFFLINE, then ONLINE when it returns, while the other four stay ONLINE;
+  - a worker restart in the middle → no robot leaves ONLINE;
+  - a simulator restart in the middle (newer boot epoch, older event times) → no robot leaves ONLINE (E6b);
+  - in kind, the dashboard shows robot 3 in red during its drop.
+- **Files:** new `liveness.py` (pure domain logic), `redis_store.py` (compare-and-set script), `application.py`, `kafka_consumer.py` (lag), `config.py`, tests, Helm worker templates (including the K4 comment in `telemetry-worker/deployment.yaml` that calls the rolling update safe, which `Recreate` replaces), `values.yaml`, data-architecture.md, event-architecture.md §6, ADR-0022 (D5, D6; written in this step, completed in H6).
+- **Trade-off:** in-process is the simplest correct place, but the monitor cannot scale apart from ingestion, and a global watermark is only right with one instance. Per-partition watermarks come before any scale-out.
+- **What it teaches:** event time vs processing time, watermarks, why a naive wall-clock monitor marks the whole fleet OFFLINE after every restart.
+
+**→ Minimum useful cut B ends here:** a visible OFFLINE robot, about 4 days in total.
+
+### H6: Lifecycle events on `robot.lifecycle.v1` (second half of P2-06), size M
+
+- **What:** the monitor publishes `robot.disconnected` when a robot goes OFFLINE and `robot.connected` when it comes back, exactly once per episode as seen by an idempotent consumer.
+- **How (ADR-0022):**
+  - **Topic:** `robot.lifecycle.v1`, key `robot_id`, 3 partitions, 7 days. Per-robot order holds within this topic, so a robot's disconnected and connected events are read in order.
+  - **Deterministic event ids (UUIDv5, in a fixed project namespace):**
+    - `disconnected` = f(robot_id, "disconnected", boot_epoch, last_seen score);
+    - `connected` = f(robot_id, "connected", the disconnected event's id).
+    - The current episode is kept in a worker-private key `liveness:v1:robot:{robot_id}`, not in the `live:v1` read-model contract. The backend never reads it.
+    - The envelope recommends UUIDv7 (time-ordered). These ids deliberately use UUIDv5: determinism matters more than time order here. ADR-0022 records the deviation.
+  - **`occurred_at` of an emitted event is event time, never the wall clock:** the watermark for `disconnected`, the returning heartbeat's time for `connected`. A re-emitted event is then byte-identical to the first one, and the lifecycle history stays on the same clock as `live:v1`.
+  - **`robot.connected` is emitted only for OFFLINE → ONLINE.** The schema also allows STALE → ONLINE, but a short STALE blip is not an episode worth recording; "exactly one pair" in E5 depends on this rule.
+  - **Order: produce, wait for the delivery report, then compare-and-set in Redis.**
+    - A crash after the produce and before the Redis write re-detects the same transition on restart and re-emits the **same** `event_id`. The backend's primary key turns it into a no-op.
+    - The reverse order (Redis first) would lose the event on a crash.
+  - **For `connected`:** the heartbeat Lua script no longer flips OFFLINE → ONLINE by itself. It reports that the robot was OFFLINE; the worker produces `robot.connected` (with `previous_state` and `offline_duration_s` from event times), then sets ONLINE. A crash in between leaves OFFLINE, and the next heartbeat re-emits the same id.
+  - **No outbox, and why:** the worker has no database. Its Redis state is derived and rebuildable, and the deterministic ids make re-emission safe. The outbox is for business events in Postgres (Phase 4).
+  - **`robot.status.changed`:** cut by default. Doing it safely needs a read before every telemetry write (produce before apply) on the hot path. It can be added later with the same pattern.
+- **Contracts:** none changed. Every emitted event is validated against its schema before it is produced (a unit test with the generated Pydantic models), and the existing fixtures are reused. Headers `event_type`, `schema_version` and `correlation_id`, as in the simulator.
+- **Compose:** `kafka-init` creates `robot.lifecycle.v1` (3 partitions, `retention.ms=604800000`). `smoke.sh` checks it. Variable `LIFECYCLE_TOPIC`.
+- **Helm:** the same topic in `values.yaml`; the variable in the worker ConfigMap.
+- **Acceptance:**
+  - `network_drop` → exactly 1 `robot.disconnected` and 1 `robot.connected` for robot 3 and nothing for the others;
+  - killing the worker between the produce and the Redis write (fault injection in a test double) → the same `event_id` twice, never two different ids;
+  - a worker restart in the middle → 0 events.
+- **Files:** `liveness.py`, new `lifecycle_producer.py` (or the H4 producer, shared), `redis_store.py`, `application.py`, tests, `compose.yaml`, `smoke.sh`, `values.yaml`, asyncapi.yaml, event-architecture.md §2/§4/§6 (status), ADR-0022.
+- **Trade-off:** deterministic ids make duplicates *recognisable*, not impossible. Kafka may still carry two copies, so every consumer must stay idempotent. This is at-least-once with idempotent consumers, **not** exactly-once.
+- **What it teaches:** dual writes without an outbox when the state is derived; deterministic ids; produce-then-commit-state ordering.
+
+### H7: Backend lifecycle consumer and history endpoint (P2-07), size M/L
+
+- **What:** the backend's `fleet` module consumes `robot.lifecycle.v1` (group `fleet-lifecycle`), stores each event once, and serves `GET /api/v1/robots/{robot_id}/lifecycle-events`.
+- **How:**
+  - **Client:** `@confluentinc/kafka-javascript` 1.11.1, chosen and spiked in ADR-0013 but **not yet a backend dependency** (new dependency, see §6). Manual commit, `auto.offset.reset=earliest`.
+  - **Store:** Prisma migration for `fleet.robot_lifecycle_events` (`event_id uuid` PK, `robot_id` FK to `fleet.robots`, `event_type`, `occurred_at`, `payload jsonb`, `received_at`), index `(robot_id, occurred_at desc)`.
+  - **Idempotency:** the insert ignores a conflict on `event_id` (Prisma `createMany` with `skipDuplicates`, or a raw `ON CONFLICT DO NOTHING`, to verify). The offset is committed **after** the transaction. A redelivery is a no-op.
+  - **Errors (ADR-0013, finding 6: a throwing handler re-reads the message forever):** the handler never throws for a bad record.
+    - Schema-invalid, unknown MAJOR, or an unknown `robot_id` (FK violation) → `dlq.fleet-lifecycle` with the same header contract as H4.
+    - Postgres unavailable → bounded backoff, then the consumer stops and the readiness of the API is **not** affected (D8). The error is logged with `correlation_id`.
+  - **Shutdown and rebalance:** Nest `enableShutdownHooks`; `onModuleDestroy` stops consuming, commits and disconnects. Commit on revoke.
+  - **Endpoint:** JWT + RBAC (every role can read, like `GET /robots`), `since` and `limit` validated, newest first, 404 for an unknown robot, matching openapi.yaml. `robot.registered` never appears (D7).
+- **Single writer:** the backend `fleet` module is the only writer of `fleet.*` (ADR-0007). The worker never touches Postgres.
+- **Contracts:** the backend validates each record against the lifecycle schemas (Ajv, already used by the contract tests; check that it is a runtime dependency) and uses the generated TS types.
+- **Compose:** backend variables `KAFKA_BOOTSTRAP_SERVERS` (`127.0.0.1:9092`, ADR-0013), `LIFECYCLE_GROUP_ID`; `kafka-init` creates `dlq.fleet-lifecycle`.
+- **Helm:**
+  - the backend ConfigMap gets the variables;
+  - NetworkPolicy: backend egress to `kafka:19092` and Kafka ingress from the backend;
+  - the new DLQ topic in `values.yaml`;
+  - the backend image now ships a native module: re-check the K1 image scan and its size.
+- **Acceptance:**
+  - Testcontainers (Postgres 18.7 + Kafka 4.4.0): the same event twice → one row; an unknown robot → DLQ and the next event is stored; a kill before the commit → after restart, still one row;
+  - e2e: 401, 403 never (all roles), 400 on a bad `limit`, 404, the newest-first order;
+  - **the consumer runs in the backend container in kind and in a Linux CI job** (closes the ADR-0013 gap, D9);
+  - `security-reviewer` pass (a new endpoint plus a new network flow).
+- **Files:** `apps/backend/package.json`, new `src/infrastructure/kafka/*`, `src/modules/fleet/*` (consumer, repository, controller, DTOs), `prisma/schema.prisma` + migration, tests, `.env.example`, `compose.yaml`, Helm `backend/configmap.yaml`, `values.yaml`, `networkpolicies/{apps,stores}.yaml`, `apps/backend/README.md`, ADR-0012 amendment (D8), ADR-0013 result.
+- **Trade-off:** the consumer runs inside the API process (modular monolith, ADR-0002). A lifecycle backlog then shares CPU with the API. Extracting it would pay off only with real load (Phase 5 criteria).
+- **What it teaches:** a TS consumer with manual commits, idempotency through a primary key in the same transaction, why a throwing handler is a poison loop.
+
+### H8: DLQ replay CLI (P2-08), size S
+
+- **What:** `robofleet-dlq-replay` (worker package) re-publishes chosen DLQ records to their original topic after a fix.
+- **How:**
+  - It reads `dlq.<group>` with a manual partition assignment, never with a committing group, so it does not move any group's offsets.
+  - **Filters:** an offset range or an `event_id` list. `--dry-run` is the default and prints metadata only (never the payload, since robot payloads are untrusted).
+  - It sends the **original key, value and headers**, plus `replayed_from` (DLQ topic, partition, offset) and `replayed_at`. The target comes from the `original.topic` header and must be in an allowlist (`robot.telemetry.v1`, `robot.lifecycle.v1`).
+  - **Idempotency:** the `event_id` is unchanged, so the consumers' dedupe makes the replay safe. A replayed telemetry record is older than the live state, so the guard refuses it for the live view (correct) while the history still gets it.
+- **Compose:** a host command (`uv run --env-file .env robofleet-dlq-replay ...`).
+- **Helm:** no new object. Run it with `kubectl exec` in the worker pod, which already has the image and the Kafka flow; this is documented in the Helm README. A Job template can come later if replays become routine.
+- **Acceptance (Testcontainers):** a record that failed (H4), replayed after the fault is fixed → applied once, with the same `event_id`; replayed twice → still once (within the dedupe window); a target outside the allowlist → refused.
+- **Files:** new `dlq_replay.py`, `pyproject.toml` (script), tests, README, event-architecture.md §5.
+- **What it teaches:** why the DLQ keeps raw bytes and the original key, and that replay safety comes from consumer idempotency, not from the tool.
+
+### H9: Pause/resume backpressure (P2-05), size M, **optional, cut by default**
+
+- **Why it is optional:** the loop handles one batch at a time and does not poll again until the batch is written, so its own memory is bounded by the batch size. librdkafka's prefetch queue is bounded by its own settings (`queued.max.messages.kbytes`, to verify against the librdkafka CONFIGURATION.md of 2.16). A slow store already shows up as lag, and the batch deadline keeps the worker in the group.
+- **What it would add:** pausing the owned partitions during a long store backoff, instead of rewinding and fetching again, and an explicit test that memory stays flat with a throttled Mongo test double. It is needed only if H2 moves to a pipelined design.
+- **Check if done:** whether a paused partition stays paused after a rebalance (librdkafka resets it on reassignment; to verify).
+- **What it teaches:** backpressure as a deliberate choice; lag as the visible signal.
+
+## 5. Order, sizes and the minimum useful cut
+
+| Order | Step | Size | Cumulative (rough) | Ends a cut? |
+|---|---|---|---|---|
+| 1 | H1 Mongo store setup | S | ½ day | |
+| 2 | H2 batched history writes | M | 1½ days | |
+| 3 | H3 dedupe | S | 2 days | |
+| 4 | H4 DLQ + classification | M | 3 days | **Cut A: history, dedupe, DLQ** |
+| 5 | H5 STALE/OFFLINE in Redis | M | 4 days | **Cut B: + visible OFFLINE** |
+| 6 | H6 lifecycle events | M | 5 days | |
+| 7 | H7 backend consumer + endpoint | M/L | 6½ days | Phase 2 exit criteria met |
+| 8 | H8 DLQ replay CLI | S | 7 days | |
+| — | H9 pause/resume | M | (+1 day) | optional |
+
+**Recommended minimum useful cut: B (H1–H5, about 4 days).** It covers the reliability core (history, dedupe, DLQ) and the one visible result (an OFFLINE robot in red). H6–H8 make the lifecycle history durable and add the replay tool.
+
+**Alternative order** (if the owner wants the visible result first, as in kubernetes-plan.md): H5 first (about 1 day, it needs nothing from H1–H4), then H1–H4, H6–H8. Whichever is chosen, the other document is updated so the two do not disagree (D10).
+
+## 6. Dependencies (each one to verify against official docs before it is added)
+
+| Package | Where | Version | Why | To verify |
+|---|---|---|---|---|
+| `pymongo` | telemetry worker | `4.20.3`, already in `uv.lock` (fleet agent), so nothing new to download | the history writes (H2) and the setup command (H1) | `AsyncMongoClient` status and API in 4.20 (it replaces Motor, which is not proposed); `insert_many(ordered=False)` partial-failure behaviour on a time-series collection; the time-series options in MongoDB 8.0 (`timeseries`, `expireAfterSeconds`, secondary indexes on a non-time field, whether unique indexes are supported; assumed **not**, so dedupe stays in Redis) |
+| `@confluentinc/kafka-javascript` | backend | `1.11.1` (ADR-0013 spike version; check for a newer patch) | the lifecycle consumer (H7) | runs in a Linux container (the ADR-0013 gap); prebuilt binary in the backend image; manual commit and rebalance callbacks in its KafkaJS-compatible API |
+| `confluent-kafka` | worker | `2.16.2`, already a dependency | the DLQ and lifecycle producer (H4, H6) and the lag gate (H5) | whether `AIOConsumer` exposes `position` and `get_watermark_offsets` (else run them on the wrapped consumer, or use the poll fallback of H5); pause state across a rebalance (H9) |
+| `testcontainers` (Python) | worker tests | already used | MongoDB in integration tests | reuse the fleet agent's generic `mongo:8.0.40` container pattern |
+
+No other new dependency is planned. `uuid.uuid5` (H6) is in the standard library.
+
+## 7. Files and directories (summary)
+
+| Area | New | Changed |
+|---|---|---|
+| `services/telemetry-worker` | `mongo_setup.py`, `mongo_store.py`, `dlq_producer.py`, `liveness.py`, `lifecycle_producer.py` (or merged with the DLQ producer), `dlq_replay.py`, their tests | `application.py`, `redis_store.py`, `kafka_consumer.py`, `config.py`, `__main__.py`, `pyproject.toml`, README |
+| `apps/backend` | `infrastructure/kafka/*`, lifecycle consumer, repository, controller, DTOs, Prisma migration, tests | `package.json`, `schema.prisma`, `fleet` module, README |
+| `infrastructure/compose` | — | `compose.yaml` (`kafka-init` topics, `mongo` comment), `smoke.sh` |
+| `infrastructure/helm/robofleet` | `templates/jobs/telemetry-mongo-db.yaml` | `values.yaml` (topics, worker and backend settings), worker and backend ConfigMaps, worker Deployment (`Recreate`, secret), NetworkPolicies (`apps`, `stores`, `jobs`), `scripts/k8s-secrets.mjs`, Helm README |
+| `packages/event-contracts` | — | **No schema change planned.** If one turns out to be needed (for example a field in `live.v1`), fixtures and `gen/` are updated in the same PR (ADR-0005) |
+| Docs | ADR-0022 (liveness monitor) | ADR-0006 (D4), ADR-0012 (D8), ADR-0013 (Linux result), event-architecture.md, data-architecture.md, asyncapi.yaml, backlog.md, implementation-roadmap.md, kubernetes-plan.md (D10), `.env.example` |
+
+## 8. Trade-offs of the whole phase
+
+| Choice | What it solves | Alternative | Operational cost |
+|---|---|---|---|
+| At-least-once, idempotent consumers | Redelivery after crashes and rebalances | Kafka transactions (cover Kafka → Kafka only, not Mongo or Redis) | Dedupe keys, rare documented history duplicates |
+| Dedupe in Redis with a TTL | History duplicates on redelivery | `_id = event_id` in a regular collection (exact, but no time-series) | 15 min window; lost on a Redis restart; memory grows with the rate |
+| Poll batch = write batch | Batching with no extra buffer, bounded memory | Pipelined buffer with watermarks and pause/resume | Lower peak throughput (measured later, Phase 8) |
+| Halt on outages, DLQ only for bad records | A store outage does not empty the stream into the DLQ | ADR-0006's current "DLQ after the retries" | A pod restart loop during long outages (visible, and the right signal) |
+| Monitor inside the worker | One writer of `live:v1`, one read of the stream | A separate liveness service | Cannot scale apart; one instance until per-partition watermarks exist |
+| Deterministic lifecycle ids, produce then compare-and-set | Safe re-emission without an outbox | Outbox (needs a DB in the worker) | The episode key in Redis; consumers still must be idempotent |
+| `Recreate` for the worker | No two monitors at once | Rolling update + per-partition ownership only | A few seconds with no ingestion during a deploy (lag) |
+
+## 9. Risks
+
+| Risk | Mitigation |
+|---|---|
+| The TTL deletes simulated documents at once | D3: `ingested_at` as the time field; an integration test reads the documents after the TTL monitor's first pass |
+| The batching refactor breaks the commit invariant | Unit tests with fakes for every path (revoke, lost, SIGTERM, deadline rewind, partial failure) before the integration tests |
+| Flapping after a restart or rebalance | Lag gate, owned-partition rule, `Recreate`; E6 is a hard acceptance test |
+| The whole fleet goes OFFLINE after a **simulator** restart (its clock goes back to 2026-01-01) | The watermark resets on a newer boot epoch (H5); E6b is a hard acceptance test |
+| A fast test run (`--real-time-factor 0`) ends and the wall-clock fallback marks every robot OFFLINE | The fallback delay is configurable and set long in the scenario tests; the fallback has its own unit test |
+| The Node client fails in Linux | Checked first in H7, before any other backend work; the fallback in ADR-0013 is KafkaJS |
+| The worker's memory limit is too small with the Mongo client | Re-measure in H2 and adjust the requests and limits in `values.yaml` |
+| NetworkPolicy mistakes hidden by kind | The K6 static check is re-run in every step; real enforcement waits for a cluster that supports it |
+| Owner time | Cut B is a complete, demonstrable result; H6–H9 are independent PRs |
+
+## 10. Estimate
+
+About **7 days** for H1–H8, plus 1 day if H9 is done. Cut A ≈ 3 days, cut B ≈ 4 days. These are guesses, to be compared with the real time spent at the end of each step.
+
+## 11. Interview notes
+
+**What to understand:**
+- **Ordering:** Kafka orders only within a partition. The key is `robot_id` on both `robot.telemetry.v1` and `robot.lifecycle.v1`, so one robot's events stay in order; there is no order across robots, and none is needed.
+- **Delivery:** at-least-once everywhere. Idempotency lives in three places:
+  - the Redis `(boot_epoch, sequence)` guard for the live state;
+  - the Redis `dedupe:v1:{event_id}` key, set after the Mongo flush, for the history;
+  - the Postgres primary key on `event_id`, in the same transaction as the insert, for lifecycle rows.
+- **Commit after side effects:** an offset is committed only when every effect of its record is durable. Batching moves that point; it does not remove it.
+- **Mark last:** the order of "write" and "mark as done" decides between losing data and duplicating it. Duplicates are the recoverable side.
+- **DLQ discipline:** a DLQ is for records that will never succeed as they are. An outage is not one of those.
+- **Event time:** liveness is judged on the stream's own clock (the watermark), so a replayed backlog never looks like an outage. The wall clock is used only as elapsed monotonic time once the consumer has caught up.
+- **No exactly-once claim:** deterministic ids make duplicates recognisable; the consumers make them harmless.
+
+**Likely questions:**
+- *Why not Kafka transactions for exactly-once?* They cover Kafka → Kafka only; Mongo and Redis sit outside them (ADR-0006).
+- *What happens if the worker crashes between the Mongo insert and the commit?* The batch is redelivered. Records already marked in Redis are skipped; a record inserted but not yet marked gives one duplicate document. That is accepted and documented.
+- *Why not set the dedupe key first?* A crash after the mark and before the insert would lose that history document for good.
+- *Why does a Redis outage not go to the DLQ?* The record is fine; the environment is not. Halting keeps order and offsets; restarting resumes.
+- *How do you avoid the whole fleet going OFFLINE after a restart?* Event-time watermark plus a lag gate: no transition until the backlog is consumed.
+- *What if all robots on a partition go silent?* The watermark stops; once lag is about 0, monotonic elapsed time stands in for it.
+- *Isn't Redis + Kafka a dual write in the monitor?* Yes, so the event is produced first, with a deterministic id, and the Redis state is set after the delivery report. A crash re-emits the same id, and the consumer's primary key absorbs it.
+- *Why is `robot.registered` not published?* It is a business event from Postgres; publishing it safely needs the transactional outbox, planned for Phase 4.
+- *Why `Recreate` and not a rolling update for the worker?* Two overlapping monitors could judge the same robot. A few seconds of lag is cheaper than a false OFFLINE.
+- *How would you scale the worker?* Per-partition watermarks first, then more replicas up to the partition count (3 locally, 12 targeted).

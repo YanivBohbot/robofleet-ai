@@ -81,7 +81,7 @@ For each phase: what it would add to the project, and how it would plug into wha
 - **Why it matters:** today a robot that stops sending simply freezes on the map. Phase 2 turns that into a visible state, and an alert later.
 - **How to integrate:** all of it lives in the telemetry worker and in new Kafka topics that are already designed (`robot.lifecycle.v1`, the DLQ). The backend gets a consumer for lifecycle events.
   - **In Kubernetes:** a new topic in the topics Job, and one more Deployment if the monitor is a separate process.
-  - **Smallest useful slice:** the OFFLINE monitor, shown in red on the dashboard.
+  - **Smallest useful slice (owner decision, 2026-12-17):** history, dedupe and DLQ first, then the STALE/OFFLINE monitor (steps H1 to H5 of the [Phase 2 plan](phase-2-plan.md)).
 
 ### Phase 3, the rest: real-time WebSocket
 
@@ -137,6 +137,6 @@ For each phase: what it would add to the project, and how it would plug into wha
 
 ### Suggested order after Kubernetes
 
-1. **Phase 2, OFFLINE monitor only:** small, visible on the dashboard, and it exercises Kafka in the cluster.
+1. **Phase 2, steps H1 to H5** ([Phase 2 plan](phase-2-plan.md), owner decision 2026-12-17): MongoDB history, dedupe, DLQ, then the STALE/OFFLINE monitor.
 2. **Phase 8, metrics:** Prometheus and Grafana in the cluster, to see lag and latency for real.
 3. **Phase 4:** the big one. Plan it as its own project.
