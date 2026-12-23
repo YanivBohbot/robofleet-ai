@@ -151,7 +151,7 @@ Four one-off **Jobs** prepare the stores, as Helm **hooks** (a fifth, `telemetry
 
 | Order (hook weight) | Job | Image | What it does |
 |---|---|---|---|
-| 0 | `kafka-topics` | `apache/kafka:4.4.0` (the broker's) | Waits for the broker, then creates the topics of `jobs.kafkaTopics.topics` with `--if-not-exists`, exactly as the compose `kafka-init` service: `robot.telemetry.v1`, 3 partitions, RF 1, `retention.ms=86400000`, `cleanup.policy=delete` |
+| 0 | `kafka-topics` | `apache/kafka:4.4.0` (the broker's) | Waits for the broker, then creates the topics of `jobs.kafkaTopics.topics` with `--if-not-exists`, exactly as the compose `kafka-init` service: `robot.telemetry.v1`, 3 partitions, RF 1, `retention.ms=86400000`, `cleanup.policy=delete`; since Phase 2 step H4 also `dlq.telemetry-ingest`, 1 partition, 14 days and 512 MiB, `max.message.bytes=1100000` |
 | 10 | `backend-migrate` | `robofleet/backend-migrate:dev` | The image's own command: `prisma migrate deploy`, then the seed (one user per role + `simulator@robofleet.local`), with `NODE_ENV=production` |
 | 20 | `fleet-agent-db` | `robofleet/fleet-agent:dev` | `robofleet-fleet-agent-db`: schema `fleet_agent`, its migrations and FICTIONAL maintenance rows, the read-only role `fleet_agent_reader`, the INSERT-only role `fleet_agent_work_order_writer` |
 | 30 | `fleet-agent-mongo-db` | `robofleet/fleet-agent:dev` | `robofleet-fleet-agent-mongo-db`: the `fleet_agent` collections (validators, unique keys), the FICTIONAL notes and reports, the user `fleet_agent_mcp_reader` (role `read`) |
@@ -230,7 +230,7 @@ Three **Deployments**, one template folder each (`robofleet/templates/backend/`,
 
 - **Backend:** `NODE_ENV=production` (so the published `JWT_SECRET` is refused), `BACKEND_HOST=0.0.0.0` (already a setting: no code change), `BACKEND_PORT`, `LOG_LEVEL`, `REDIS_URL` in the ConfigMap; `DATABASE_URL` (built from `$(POSTGRES_PASSWORD)`, as the Jobs), `REDIS_PASSWORD` and `JWT_SECRET` from the Secret. That is every variable of `apps/backend/src/config/env.validation.ts`.
 - **`backend-jwt-secret`**, a new key of `node scripts/k8s-secrets.mjs`: 48 random bytes (64 characters, above HS256's 256 bits). The script adds it to an existing Secret and keeps every other key (it is not a store key: a new value only logs everyone out). Run the script before `helm upgrade`, as for K3.
-- **Worker:** `KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `TELEMETRY_GROUP_ID`, `REDIS_URL`, `WORKER_HEALTH_FILE=/tmp/...` (on an `emptyDir`), the commit settings, the history settings of Phase 2 step H2 (`TELEMETRY_MONGO_URL`, `TELEMETRY_BATCH_MAX_RECORDS`, `TELEMETRY_BATCH_MAX_WAIT_MS`, `TELEMETRY_MAX_RECORD_BYTES`) and `TELEMETRY_DEDUPE_TTL_S` (step H3, `apps.telemetryWorker.dedupeTtlSeconds`, default 900); `REDIS_PASSWORD` and `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret.
+- **Worker:** `KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `TELEMETRY_GROUP_ID`, `REDIS_URL`, `WORKER_HEALTH_FILE=/tmp/...` (on an `emptyDir`), the commit settings, the history settings of Phase 2 step H2 (`TELEMETRY_MONGO_URL`, `TELEMETRY_BATCH_MAX_RECORDS`, `TELEMETRY_BATCH_MAX_WAIT_MS`, `TELEMETRY_MAX_RECORD_BYTES`) `TELEMETRY_DEDUPE_TTL_S` (step H3, `apps.telemetryWorker.dedupeTtlSeconds`, default 900) and `TELEMETRY_DLQ_TOPIC` (step H4, `apps.telemetryWorker.dlqTopic`, default `dlq.telemetry-ingest`); `REDIS_PASSWORD` and `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret.
 - **Simulator:** `SIM_IN_CLUSTER=true`, `SIM_API_BASE_URL=http://backend.<namespace>.svc.cluster.local.:3000` (absolute name, trailing dot), `SIM_API_EMAIL`, `KAFKA_BOOTSTRAP_SERVERS`; `SIM_API_PASSWORD` from `seed-simulator-password`.
 - **`enableServiceLinks: false` on every app**, not only Kafka: the `backend` Service would inject `BACKEND_PORT=tcp://10.96.x.x:3000` into pods started after it, and the backend reads `BACKEND_PORT` as its own port and refuses to start.
 - **The Jobs keep their inline addresses.** They are hooks: on an upgrade, `pre-upgrade` runs **before** the release's objects are applied, so on the first upgrade that adds the ConfigMaps they do not exist yet (the Job would wait in `CreateContainerConfigError` until its deadline), and later a Job would read the previous revision's values. The apps' ConfigMaps and the Jobs both render from `connections:` in `values.yaml`, the one source of truth.
@@ -597,6 +597,18 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 - **SIGTERM:** the worker goes on with the batch in hand (its documents are already written; the rest is Redis writes of about a millisecond each) for at most 10 s, or abandons it at once during a store backoff, then commits and closes. Worst case: 10 s + one store call in flight (5 s timeout) + the commit and the closes, inside `terminationGracePeriodSeconds: 30`, even with a slow but answering Redis (unit-tested with a fake clock; not run in the cluster).
 - **Chart version:** still 0.8.0 (H1's bump is not released yet). The changed ConfigMap restarts the worker on the next `helm upgrade` (`checksum/config`).
 - **Image:** rebuild and `kind load` the worker image before the next `helm upgrade`, as for H1.
+
+## Phase 2 step H4: the telemetry DLQ
+
+> **Status: Implemented in the chart (2026-12-22), NOT yet run in the cluster.** `helm lint` (kind values) and `helm template` pass; the worker's DLQ is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#dlq-phase-2-step-h4)). No `helm upgrade` was done.
+
+- **Topic:** `dlq.telemetry-ingest` in `jobs.kafkaTopics.topics` (1 partition, `retention.ms` 1,209,600,000 = 14 days, `cleanup.policy=delete`, `max.message.bytes` 1,100,000 so a 1 MiB original record plus the DLQ headers fits, `retention.bytes` 536,870,912 with 64 MiB segments so a flood of bad records cannot fill the 4Gi Kafka volume: the oldest letters go first), created by the `kafka-topics` hook Job like compose's `kafka-init`. `--if-not-exists`: an existing topic keeps its old config.
+- **ConfigMap `telemetry-worker-config`:** `TELEMETRY_DLQ_TOPIC` (`apps.telemetryWorker.dlqTopic`). The worker exits 1 at startup if the topic is missing (the kubelet restarts it until the hook Job has run).
+- **NetworkPolicies:** no new flow: the worker already has egress to Kafka 19092 (checked in the rendered output: `robofleet-telemetry-worker` egress lists Kafka 19092, Redis 6379, MongoDB 27017; still 16 policies).
+- **Liveness:** the worst gap between two health beats is now about 217 s (the 150 s batch deadline plus one DLQ retry chain of about 67 s with the jitter), still under `healthMaxAgeSeconds.liveness` (240 s). A live write refused past the deadline rewinds instead of starting a DLQ chain, so the two chains never add up.
+- **SIGTERM:** the DLQ producer is flushed in a worker thread for at most 5 s after the consumer closes (normally nothing is queued: every send waits for its reports). Worst case: the 10 s finish budget + one call in flight (5 s) + 5 s flush + the commit and the closes, inside `terminationGracePeriodSeconds: 30` (not measured in the cluster).
+- **Chart version:** 0.9.0.
+- **Image:** rebuild and `kind load` the worker image before the next `helm upgrade`.
 
 ## How the files fit
 
