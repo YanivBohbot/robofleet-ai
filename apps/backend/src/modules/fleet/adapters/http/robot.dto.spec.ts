@@ -45,25 +45,33 @@ describe('RegisterRobotDto capabilities', () => {
     // @ArrayUnique (indexOf in a filter) is quadratic: about 730 ms on it, blocking the event loop.
     // A fixed millisecond bound failed under load (the pre-push hook runs Jest next to vitest and
     // pytest), so this test checks how the time grows instead: 4x the items must cost far less
-    // than the 16x a quadratic check would. The fastest of three runs filters out load spikes.
+    // than the 16x a quadratic check would. The two sizes are timed in turn, five times, after a
+    // warm-up run, and the fastest run of each is kept: a load spike or a GC pause then has to hit
+    // all five runs of one size to move the ratio. A ratio of 8.26 was seen once on a CI runner
+    // with three runs per size, timed one size after the other.
     // The test above pins the constraint itself (`uniqueItems`, not class-validator's `arrayUnique`).
-    const fastestMs = async (length: number): Promise<number> => {
-      const capabilities = Array.from({ length }, (_, i) => `c${String(i)}`);
-      let best = Number.POSITIVE_INFINITY;
-      for (let run = 0; run < 3; run += 1) {
-        const started = performance.now();
-        const failed = await failedConstraints({ ...VALID, capabilities });
-        best = Math.min(best, performance.now() - started);
-        expect(failed).toEqual(['capabilities.arrayMaxSize', 'capabilities.isIn']);
-      }
-      return best;
+    const capabilitiesOf = (length: number): string[] =>
+      Array.from({ length }, (_, i) => `c${String(i)}`);
+    const timeMs = async (capabilities: string[]): Promise<number> => {
+      const started = performance.now();
+      const failed = await failedConstraints({ ...VALID, capabilities });
+      const elapsed = performance.now() - started;
+      expect(failed).toEqual(['capabilities.arrayMaxSize', 'capabilities.isIn']);
+      return elapsed;
     };
+    const smallArray = capabilitiesOf(3_000);
+    const largeArray = capabilitiesOf(12_000);
 
-    const small = await fastestMs(3_000);
-    const large = await fastestMs(12_000);
+    await timeMs(largeArray); // warm-up: JIT and the validator's metadata, not measured
+    let small = Number.POSITIVE_INFINITY;
+    let large = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 5; run += 1) {
+      small = Math.min(small, await timeMs(smallArray));
+      large = Math.min(large, await timeMs(largeArray));
+    }
 
-    // Measured: about 4 for this DTO, about 12 with an indexOf check in its place. The floor on
-    // `small` keeps a sub-millisecond timer reading from making the ratio meaningless.
-    expect(large / Math.max(small, 1)).toBeLessThan(8);
+    // Measured: about 4 for this DTO, 12 to 18 with an indexOf check in its place. The
+    // floor on `small` keeps a sub-millisecond timer reading from making the ratio meaningless.
+    expect(large / Math.max(small, 1)).toBeLessThan(9);
   });
 });

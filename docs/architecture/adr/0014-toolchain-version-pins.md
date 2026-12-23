@@ -70,6 +70,14 @@ Prisma first ships with user login and roles (P1-06), so the settings of §3 now
 - **Verified on the overridden version:** `prisma generate`, the integration suite (`migrate deploy`, the seed run twice, the `migrate diff --exit-code` drift check) and `pnpm verify`.
 - **Exit condition:** remove the override when a stable Prisma release pins `effect` >= 3.22.1. **Review date:** 2027-01-15, or at the next Prisma upgrade, whichever comes first.
 
+## Update 2026-12-23: `mysql2` override for GHSA-f763-mv98-7rv9 (owner decision)
+
+- **Problem:** `prisma` 7.10.1 pins `mysql2` to exactly 3.24.4. That version has a high advisory, GHSA-f763-mv98-7rv9 (SQL injection under the server's `NO_BACKSLASH_ESCAPES` SQL mode), fixed in `mysql2` >= 3.25.0. The advisory fails the CI `pnpm audit --audit-level high` job on every pull request.
+- **Exposure:** only the Prisma CLI's MySQL support loads `mysql2`. We use PostgreSQL, so it never runs here.
+- **Decision:** a pnpm override in `pnpm-workspace.yaml`, `'prisma@7.10.1>mysql2': 3.27.0` (the latest 3.x, same major version). It is scoped to that exact `prisma` version, so a Prisma upgrade stops applying it. Rejected: upgrading to Prisma 8.0.1 (which pins `mysql2` 3.26.1), a major upgrade out of proportion to an audit fix.
+- **Verified on the overridden version:** `pnpm audit --audit-level high` (no high advisory left), `prisma generate`, `prisma validate`, `pnpm typecheck`, the backend unit tests and the backend integration suite (`test:int`).
+- **Exit condition:** remove the override when the project moves to a Prisma release that pins `mysql2` >= 3.25.0. **Review date:** 2027-01-15, or at the next Prisma upgrade, whichever comes first.
+
 ## Acceptance criteria
 
 `pnpm install --frozen-lockfile` resolves `typescript@6.0.3` and `prisma@7.10.1`. The backend build (`tsc`, see the update above) and `prisma generate` succeed in CI. The backend boots and its Prisma integration test passes against a Testcontainers PostgreSQL 18.
