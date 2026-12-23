@@ -13,9 +13,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from robofleet_contracts.common_v1_schema import ConnectivityState
 from robofleet_telemetry_worker.application import (
     AssignHandler,
     CommitError,
+    ConnectivityChange,
+    ConnectivityResult,
     ConsumedRecord,
     DeadLetter,
     DeadLetterUnavailableError,
@@ -101,6 +104,12 @@ class FakeStore:
         self.marks: dict[MarkKey, str] = {}
         self.dedupe_calls: list[list[MarkKey]] = []
         self.fail_dedupe_next = 0
+        # Liveness (H5): the bounds read, the compare-and-set calls, failures and a race hook.
+        self.range_calls: list[int] = []
+        self.connectivity_calls: list[tuple[str, int, ConnectivityState]] = []
+        self.fail_liveness_next = 0
+        self.reject_connectivity: set[str] = set()
+        self.after_silent_robots: Callable[[], None] | None = None
 
     def marked_ids(self) -> set[str]:
         return {event_id for _robot, event_id in self.marks}
@@ -154,8 +163,48 @@ class FakeStore:
         self.applied.append(update)
         return result
 
+    # --- liveness (H5): the same compare-and-set rules as SET_CONNECTIVITY_LUA ---------------
+
+    async def silent_robots(self, max_last_seen_ms: int) -> list[tuple[str, int]]:
+        self.range_calls.append(max_last_seen_ms)
+        if self.fail_liveness_next:
+            self.fail_liveness_next -= 1
+            raise StoreUnavailableError("fake liveness read down")
+        found = sorted(
+            (pair for pair in self.last_seen.items() if pair[1] <= max_last_seen_ms),
+            key=lambda pair: (pair[1], pair[0]),
+        )
+        if self.after_silent_robots is not None:
+            self.after_silent_robots()  # e.g. a heartbeat applied between the read and the CAS
+        return found
+
+    async def set_connectivity(
+        self,
+        robot_id: str,
+        last_seen_ms: int,
+        target: ConnectivityState,
+        updated_at: datetime,
+    ) -> ConnectivityChange:
+        self.connectivity_calls.append((robot_id, last_seen_ms, target))
+        if robot_id in self.reject_connectivity:
+            raise StoreRejectedError("WRONGTYPE fake hash", reason="WRONGTYPE")
+        if self.last_seen.get(robot_id) != last_seen_ms:
+            return ConnectivityChange(ConnectivityResult.FRESHER, "")
+        current = self.hashes.get(robot_id)
+        if current is None or "last_sequence" not in current:
+            return ConnectivityChange(ConnectivityResult.NO_HASH, "")
+        previous = current.get("connectivity", "")
+        if _RANK.get(previous, 0) >= _RANK[target.value]:
+            return ConnectivityChange(ConnectivityResult.UNCHANGED, previous)
+        current["connectivity"] = target.value
+        current["updated_at"] = updated_at.isoformat()
+        return ConnectivityChange(ConnectivityResult.MOVED, previous)
+
     async def close(self) -> None:
         self.closed = True
+
+
+_RANK = {"UNKNOWN": 0, "ONLINE": 0, "STALE": 1, "OFFLINE": 2}
 
 
 class FakeHistory:
@@ -234,6 +283,10 @@ class FakeConsumer:
         self.revoke_handler: RevokeHandler | None = None
         # Called with the offsets just before a commit is recorded (e.g. to check an invariant).
         self.on_commit: Callable[[dict[PartitionKey, int]], None] | None = None
+        # H5: answers of caught_up(), in order, then the default.
+        self.caught_up_script: list[bool] = []
+        self.caught_up_default = True
+        self.lag_checks = 0
         self._served = 0
 
     async def start(self, on_assign: AssignHandler, on_revoke: RevokeHandler) -> None:
@@ -262,6 +315,13 @@ class FakeConsumer:
 
     async def rewind(self, positions: dict[PartitionKey, int]) -> None:
         self.rewinds.append(dict(positions))
+
+    async def caught_up(self) -> bool:
+        """H5: the scripted lag answer of each measured poll, then `caught_up_default`."""
+        self.lag_checks += 1
+        if self.caught_up_script:
+            return self.caught_up_script.pop(0)
+        return self.caught_up_default
 
     async def close(self) -> None:
         self.closed = True
