@@ -145,7 +145,7 @@ services:
   #   `robofleet-telemetry-worker-db`; written only by the telemetry worker as `telemetry_writer`.
   mongo:
     profiles: [infra]
-    image: mongo:8.0.40 # 8.0 LTS line; the entrypoint drops to the `mongodb` user
+    image: mongo:8.3.18 # 8.0 LTS line; the entrypoint drops to the `mongodb` user
     ports:
       - '127.0.0.1:${MONGO_HOST_PORT:-27017}:27017'
     environment:
