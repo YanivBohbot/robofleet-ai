@@ -1,7 +1,7 @@
 # Event Architecture
 
-> **Status:** Proposed (Phase 0). The envelope and the robot event schemas are **implemented** as contracts in [`packages/event-contracts`](../../packages/event-contracts/README.md). **`robot.telemetry.v1` is implemented** (Phase 1, created by `kafka-init` in [compose](../../infrastructure/compose/compose.yaml) and checked by its smoke test), and so is **`dlq.telemetry-ingest`** with the telemetry worker's DLQ (Phase 2 step H4, 2026-12-22, §5). Other topics are created with the phase that first uses them. Last updated 2026-12-22.
-> Decision records: [ADR-0004](adr/0004-kafka-topics-and-event-envelope.md), [ADR-0005](adr/0005-json-schema-contracts-and-codegen.md), [ADR-0006](adr/0006-at-least-once-idempotent-consumers.md), [ADR-0013](adr/0013-kafka-clients-and-broker.md). Machine-readable spec: [asyncapi.yaml](../contracts/asyncapi.yaml).
+> **Status:** Proposed (Phase 0). The envelope and the robot event schemas are **implemented** as contracts in [`packages/event-contracts`](../../packages/event-contracts/README.md). **`robot.telemetry.v1` is implemented** (Phase 1, created by `kafka-init` in [compose](../../infrastructure/compose/compose.yaml) and checked by its smoke test), and so is **`dlq.telemetry-ingest`** with the telemetry worker's DLQ (Phase 2 step H4, 2026-12-22, §5). The liveness monitor's **STALE and OFFLINE in Redis** are implemented (Phase 2 step H5, 2026-12-23, §6); its lifecycle events on `robot.lifecycle.v1` are still proposed (H6). Other topics are created with the phase that first uses them. Last updated 2026-12-23.
+> Decision records: [ADR-0004](adr/0004-kafka-topics-and-event-envelope.md), [ADR-0005](adr/0005-json-schema-contracts-and-codegen.md), [ADR-0006](adr/0006-at-least-once-idempotent-consumers.md), [ADR-0013](adr/0013-kafka-clients-and-broker.md), [ADR-0022](adr/0022-liveness-monitor-and-lifecycle-events.md). Machine-readable spec: [asyncapi.yaml](../contracts/asyncapi.yaml).
 
 ## 1. Principles
 
@@ -105,6 +105,8 @@ flowchart TD
 
 ## 6. Flow: disconnection and recovery
 
+> **Status:** the Redis half is **Implemented** (Phase 2 step H5, 2026-12-23, [ADR-0022](adr/0022-liveness-monitor-and-lifecycle-events.md)): STALE at 3 s and OFFLINE at 10 s of event time, ONLINE again on the next heartbeat, tested with the simulator's own `network_drop` events (Testcontainers). The `robot.disconnected` / `robot.connected` events, the lifecycle rows and the realtime push in the diagram are still **Proposed** (H6, H7; the realtime fan-out is Phase 3). Times in the diagram are illustrative: the simulator's last heartbeat before its drop is at 59.0 s.
+
 ```mermaid
 sequenceDiagram
   participant S as Simulator (robot-3)
@@ -131,9 +133,11 @@ sequenceDiagram
   B-->>U: robot-3 ONLINE
 ```
 
-**Event-time watermark:** the monitor compares each robot's last heartbeat with the **newest `occurred_at` seen on the partitions this instance owns**, not with the wall clock. If the worker was down for 5 minutes, the backlog replays and no robot looks stale, because its heartbeats arrive in the same stream.
-- **Edge case:** if *every* robot on a partition goes silent, the watermark stops advancing. To handle that, a wall-clock fallback is applied once consumer lag is about 0, since only then is the stream known to be current. This is detailed in [ADR-0012](adr/0012-reliability-baseline.md).
-- **Simplification:** to keep things simple, the watermark is global per worker instance in the MVP, not per partition. This is safe with one instance; Phase 2 decides on per-partition tracking before running multiple instances.
+**Event-time watermark:** the monitor compares each robot's last heartbeat with the **newest `occurred_at` this worker instance has processed** (one value for all the partitions it owns), not with the wall clock. It judges only robots it consumed from partitions it still owns. If the worker was down for 5 minutes, the backlog replays and no robot looks stale, because its heartbeats arrive in the same stream.
+- **Lag gate (implemented, H5):** no judgement until every owned partition is read to its high watermark (from the consumer's `position` and its cached watermarks), armed again on every assignment and on a newer boot epoch, and required on every round. Read one partition at a time, a backlog would race the global watermark ahead of the other partitions.
+- **Boot epoch (implemented, H5):** a restarted simulator replays its clock from 2026-01-01 ([ADR-0018](adr/0018-producer-boot-epoch.md)), so a record with a newer boot epoch resets the watermark to its event time; records of an older epoch never move it.
+- **Edge case:** if *every* robot goes silent (every robot this instance consumes; the watermark is global per instance), the watermark stops advancing. To handle that, a wall-clock fallback is applied once consumer lag is about 0, since only then is the stream known to be current: the monotonic time since the watermark last advanced is added to it (`LIVENESS_FALLBACK_AFTER_S`). Time the worker spends not reading (a store backoff, a slow batch) never counts: it is a stall, which closes the gate until the next caught-up poll. This is detailed in [ADR-0012](adr/0012-reliability-baseline.md) and ADR-0022.
+- **Simplification:** to keep things simple, the watermark is global per worker instance in the MVP, not per partition. This is safe with one instance (the worker Deployment uses `strategy: Recreate`); per-partition watermarks come before running multiple instances (ADR-0022).
 
 ## 7. Schema evolution
 

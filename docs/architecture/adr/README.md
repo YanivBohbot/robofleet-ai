@@ -16,7 +16,7 @@
 | [0009](0009-simulation-strategy-and-robot-adapter.md) | Python simulator first, with ROS-compatible conventions and an adapter port | Accepted | Phase 1 (core), Phase 4 (missions, safety), Phase 6 (ROS 2 / Gazebo) |
 | [0010](0010-realtime-websocket-fanout.md) | Real-time fan-out over WebSocket with per-instance broadcast consumers and conflation | Accepted | Phase 3 |
 | [0011](0011-security-model.md) | Security model: minimal JWT + RBAC now, OIDC and mTLS later | Accepted | Phase 1 (baseline), 4 (commands), 5 (OIDC, service auth), 8 (Kafka ACLs) |
-| [0012](0012-reliability-baseline.md) | Reliability baseline: graceful shutdown, health, event-time liveness | Accepted | Phase 1 (shutdown, health), Phase 2 (liveness monitor) |
+| [0012](0012-reliability-baseline.md) | Reliability baseline: graceful shutdown, health, event-time liveness | Accepted | Phase 1 (shutdown, health), Phase 2 (liveness monitor: STALE/OFFLINE in Redis implemented in step H5, see ADR-0022; lifecycle events H6, proposed) |
 | [0013](0013-kafka-clients-and-broker.md) | Kafka broker and client libraries | Accepted; confirmed by the Phase 1 spike (2026-12-06) | Phase 1 |
 | [0014](0014-toolchain-version-pins.md) | Toolchain pins: TypeScript 6.0.3, Prisma 7.10.1 (and its NestJS settings) | Accepted | Phase 1 |
 | [0015](0015-ci-cd-and-delivery-workflow.md) | CI/CD: trunk-based PRs, protected `main`, CI gates, images to GHCR, release automation | Accepted | Phase 1 |
@@ -26,6 +26,7 @@
 | [0019](0019-mcp-tool-sources-and-session-memory.md) | Fleet agent: server-side session memory (SnapshotSessionManager on LocalFileStorage) and the official MongoDB MCP server (read-only) | Accepted (owner, 2026-12-14) | Phase 7, step A2 (`services/fleet-agent`) |
 | [0020](0020-maintenance-proposals-human-approval.md) | Fleet agent: maintenance work-order proposals, written only after a human approves (Strands interrupts, INSERT-only role) | Accepted (owner, 2026-12-15) | Phase 7, step B (`services/fleet-agent`) |
 | [0021](0021-local-kubernetes-deployment.md) | Deploy the platform to a local kind cluster, packaged as our own Helm chart; Gateway API entry point; the fleet agent gets an in-cluster mode guarded by a NetworkPolicy | Accepted (owner, 2026-12-16) | Phase 8 subset, steps K0 to K6; K0 to K6 implemented; the K6 NetworkPolicies are in the chart but not enforced by kindnet on this laptop (owner decision "option 3", 2026-12-17); a real Bedrock answer not verified ([plan](../../roadmap/kubernetes-plan.md)) |
+| [0022](0022-liveness-monitor-and-lifecycle-events.md) | Liveness monitor in the telemetry worker (event-time watermark reset by the boot epoch, lag gate, owned partitions, compare-and-set in Redis, worker `Recreate`) and lifecycle event emission | Proposed (written in Phase 2 step H5, 2026-12-23; completed in H6) | Phase 2: STALE/OFFLINE in Redis implemented (H5); lifecycle events proposed (H6) |
 
 ## Template
 

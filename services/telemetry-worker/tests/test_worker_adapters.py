@@ -4,6 +4,7 @@ consumer wrapper over a fake AIOConsumer, config, health file and stop signals."
 import asyncio
 import signal
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,8 +24,11 @@ from redis.exceptions import (
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from robofleet_contracts.common_v1_schema import ConnectivityState
 from robofleet_telemetry_worker.application import (
     CommitError,
+    ConnectivityChange,
+    ConnectivityResult,
     ConsumedRecord,
     StoreFatalError,
     StoreRejectedError,
@@ -181,6 +185,17 @@ class _FakeRedis:
         self.pipelines: list[list[str]] = []
         self.raise_on_error: list[bool] = []
         self.transactions: list[bool] = []
+        # ZRANGEBYSCORE (the liveness monitor, H5): the reply, and each call's arguments.
+        self.ranges: list[Any] = []
+        self.range_calls: list[tuple[str, Any, Any, bool]] = []
+
+    async def zrangebyscore(
+        self, name: str, min: Any, max: Any, *, withscores: bool = False
+    ) -> list[Any]:
+        self.range_calls.append((name, min, max, withscores))
+        if self.error is not None:
+            raise self.error
+        return list(self.ranges)
 
     def pipeline(self, transaction: bool = True) -> _FakePipeline:
         self.transactions.append(transaction)
@@ -379,6 +394,119 @@ def test_the_store_passes_its_dedupe_ttl_and_the_digest_to_the_script() -> None:
     assert (args[5], args[6]) == ("300", event_digest(update))
 
 
+# --- Redis store: liveness monitor (H5) --------------------------------------------------------
+
+_NOW = datetime(2026, 12, 23, 10, 0, 0, 123000, tzinfo=UTC)
+
+
+def test_silent_robots_is_one_zrangebyscore_up_to_the_bound_with_exact_integer_scores() -> None:
+    fake = _FakeRedis()
+    fake.ranges = [("rbt-a", 1_767_254_400_000.0), ("rbt-b", 1_767_254_401_500.0)]
+    found = asyncio.run(RedisLiveStateStore(fake).silent_robots(1_767_254_402_000))
+    assert fake.range_calls == [(LAST_SEEN_KEY, "-inf", 1_767_254_402_000, True)]
+    assert found == [("rbt-a", 1_767_254_400_000), ("rbt-b", 1_767_254_401_500)]
+    assert all(isinstance(score, int) for _robot, score in found)
+
+
+def test_silent_robots_skips_members_this_worker_never_writes() -> None:
+    # A member or score another client put there is never turned into a key or a transition.
+    fake = _FakeRedis()
+    fake.ranges = [
+        ("rbt-a", 1_000.0),
+        ("not a robot id", 1_000.0),
+        ("rbt-b", 1_000.5),  # not a whole number of milliseconds
+        ("rbt-c", float("-inf")),
+        ("rbt-d", -5.0),
+    ]
+    assert asyncio.run(RedisLiveStateStore(fake).silent_robots(2_000)) == [("rbt-a", 1_000)]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RedisConnectionError("down"), StoreUnavailableError),
+        (RedisTimeoutError("slow"), StoreUnavailableError),
+        (ResponseError("LOADING Redis is loading"), StoreUnavailableError),
+        (ResponseError("WRONGTYPE Operation against a key"), StoreRejectedError),
+        (NoPermissionError("NOPERM no rights"), StoreFatalError),
+    ],
+)
+def test_silent_robots_uses_the_live_write_error_classes(
+    error: Exception, expected: type[Exception]
+) -> None:
+    with pytest.raises(expected):
+        asyncio.run(RedisLiveStateStore(_FakeRedis(error=error)).silent_robots(2_000))
+
+
+def test_set_connectivity_runs_the_compare_and_set_script_with_the_judged_score() -> None:
+    fake = _FakeRedis(result=["moved", "ONLINE"])
+    change = asyncio.run(
+        RedisLiveStateStore(fake).set_connectivity(
+            "rbt-a", 1_767_254_400_000, ConnectivityState.STALE, _NOW
+        )
+    )
+    assert change == ConnectivityChange(ConnectivityResult.MOVED, "ONLINE")
+    assert fake.calls == [
+        (
+            [robot_key("rbt-a"), LAST_SEEN_KEY],
+            ["rbt-a", "1767254400000", "STALE", "2026-12-23T10:00:00.123Z"],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        (["moved", ""], ConnectivityChange(ConnectivityResult.MOVED, "")),
+        (["unchanged", "OFFLINE"], ConnectivityChange(ConnectivityResult.UNCHANGED, "OFFLINE")),
+        (["fresher", ""], ConnectivityChange(ConnectivityResult.FRESHER, "")),
+        (["no_hash", ""], ConnectivityChange(ConnectivityResult.NO_HASH, "")),
+        # A value outside the contract, written by someone else: reported as unknown, not echoed.
+        (["moved", "garbage"], ConnectivityChange(ConnectivityResult.MOVED, "")),
+    ],
+)
+def test_set_connectivity_reports_the_script_verdict(
+    reply: list[str], expected: ConnectivityChange
+) -> None:
+    store = RedisLiveStateStore(_FakeRedis(result=reply))
+    change = asyncio.run(store.set_connectivity("rbt-a", 1_000, ConnectivityState.OFFLINE, _NOW))
+    assert change == expected
+
+
+@pytest.mark.parametrize("reply", [None, 1, ["moved"], ["bogus", ""], ["moved", 3]])
+def test_set_connectivity_treats_a_reply_outside_the_protocol_as_rejected(reply: Any) -> None:
+    store = RedisLiveStateStore(_FakeRedis(result=reply))
+    with pytest.raises(StoreRejectedError, match="unexpected"):
+        asyncio.run(store.set_connectivity("rbt-a", 1_000, ConnectivityState.STALE, _NOW))
+
+
+@pytest.mark.parametrize("target", [ConnectivityState.ONLINE, ConnectivityState.UNKNOWN])
+def test_set_connectivity_only_moves_forward_to_stale_or_offline(
+    target: ConnectivityState,
+) -> None:
+    # ONLINE stays the heartbeat script's job (a fresh heartbeat), never the monitor's.
+    fake = _FakeRedis(result=["moved", ""])
+    with pytest.raises(ValueError, match="STALE or OFFLINE"):
+        asyncio.run(RedisLiveStateStore(fake).set_connectivity("rbt-a", 1_000, target, _NOW))
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RedisConnectionError("down"), StoreUnavailableError),
+        (ResponseError("WRONGTYPE Operation against a key"), StoreRejectedError),
+        (ResponseError("ERR Error running script"), StoreFatalError),
+    ],
+)
+def test_set_connectivity_uses_the_live_write_error_classes(
+    error: Exception, expected: type[Exception]
+) -> None:
+    store = RedisLiveStateStore(_FakeRedis(error=error))
+    with pytest.raises(expected):
+        asyncio.run(store.set_connectivity("rbt-a", 1_000, ConnectivityState.STALE, _NOW))
+
+
 # --- Kafka consumer ----------------------------------------------------------------------------
 
 
@@ -423,9 +551,44 @@ class _FakeAIOConsumer:
         self.subscribed: dict[str, Any] = {}
         self.messages: list[_Message] = []
         self.commit_result: list[TopicPartition] | Exception = []
-        self.committed: list[list[TopicPartition]] = []
+        self.commits: list[list[TopicPartition]] = []
         self.seeks: list[TopicPartition] = []
         self.closed = False
+        # Lag (H5), per partition number: position(), the cached (low, high) watermarks and the
+        # committed offset. Absent = OFFSET_INVALID (-1001), as librdkafka reports it.
+        self.positions: dict[int, int] = {}
+        self.cached_marks: dict[int, tuple[int, int]] = {}
+        self.committed_offsets: dict[int, int] = {}
+        self.committed_calls = 0
+        self.lag_error: Exception | None = None
+
+    async def position(self, partitions: list[TopicPartition]) -> list[TopicPartition]:
+        if self.lag_error is not None:
+            raise self.lag_error
+        return [
+            TopicPartition(tp.topic, tp.partition, self.positions.get(tp.partition, -1001))
+            for tp in partitions
+        ]
+
+    async def get_watermark_offsets(
+        self,
+        partition: TopicPartition,
+        timeout: float | None = None,  # noqa: ASYNC109 (same name as the real API)
+        cached: bool = False,
+    ) -> tuple[int, int] | None:
+        assert cached, "the lag check must never query the broker for the high watermark"
+        return self.cached_marks.get(partition.partition, (-1001, -1001))
+
+    async def committed(
+        self,
+        partitions: list[TopicPartition],
+        timeout: float = -1,  # noqa: ASYNC109 (same name as the real API)
+    ) -> list[TopicPartition]:
+        self.committed_calls += 1
+        return [
+            TopicPartition(tp.topic, tp.partition, self.committed_offsets.get(tp.partition, -1001))
+            for tp in partitions
+        ]
 
     async def subscribe(self, topics: list[str], **callbacks: Any) -> None:
         self.subscribed = {"topics": topics, **callbacks}
@@ -437,7 +600,7 @@ class _FakeAIOConsumer:
 
     async def commit(self, *, offsets: list[TopicPartition], asynchronous: bool) -> Any:
         assert asynchronous is False
-        self.committed.append(offsets)
+        self.commits.append(offsets)
         if isinstance(self.commit_result, Exception):
             raise self.commit_result
         return self.commit_result
@@ -583,7 +746,7 @@ def test_commit_sends_explicit_next_offsets() -> None:
         await consumer.commit({("robot.telemetry.v1", 0): 11, ("robot.telemetry.v1", 2): 4})
 
     asyncio.run(scenario())
-    sent = made[0].committed[0]
+    sent = made[0].commits[0]
     assert [(tp.topic, tp.partition, tp.offset) for tp in sent] == [
         ("robot.telemetry.v1", 0, 11),
         ("robot.telemetry.v1", 2, 4),
@@ -652,6 +815,115 @@ def test_rewind_seeks_each_partition_to_its_first_unhandled_offset() -> None:
     ]
 
 
+# --- Kafka consumer: lag (H5) ------------------------------------------------------------------
+
+_T = "robot.telemetry.v1"
+
+
+async def _assigned_consumer(partitions: list[int]) -> tuple[KafkaTelemetryConsumer, Any]:
+    consumer, made = _consumer()
+    await consumer.start(_no_assign, _no_revoke)
+    fake = made[0]
+    await fake.subscribed["on_assign"](fake, [TopicPartition(_T, p) for p in partitions])
+    return consumer, fake
+
+
+def test_caught_up_when_every_owned_partition_is_read_to_its_cached_high_watermark() -> None:
+    async def scenario() -> list[bool]:
+        consumer, fake = await _assigned_consumer([0, 1])
+        fake.positions = {0: 40, 1: 7}
+        fake.cached_marks = {0: (0, 40), 1: (0, 9)}
+        behind = await consumer.caught_up()
+        fake.positions[1] = 9
+        return [behind, await consumer.caught_up()]
+
+    assert asyncio.run(scenario()) == [False, True]
+
+
+def test_not_caught_up_before_the_first_fetch_or_without_a_partition() -> None:
+    async def scenario() -> list[bool]:
+        consumer, made = _consumer()
+        await consumer.start(_no_assign, _no_revoke)
+        nothing_owned = await consumer.caught_up()
+        await made[0].subscribed["on_assign"](made[0], [TopicPartition(_T, 0)])
+        return [nothing_owned, await consumer.caught_up()]  # cached marks still -1001
+
+    assert asyncio.run(scenario()) == [False, False]
+
+
+def test_a_partition_with_nothing_read_yet_compares_its_committed_offset_once() -> None:
+    # librdkafka reports position -1001 until a record of the partition is consumed, even when
+    # there is nothing new to read (measured on apache/kafka:4.4.0): the committed offset is where
+    # the fetch starts. It is fetched once per assignment, not on every poll.
+    async def scenario() -> tuple[list[bool], int]:
+        consumer, fake = await _assigned_consumer([0])
+        fake.cached_marks = {0: (0, 50)}
+        fake.committed_offsets = {0: 50}
+        results = [await consumer.caught_up(), await consumer.caught_up()]
+        return results, fake.committed_calls
+
+    assert asyncio.run(scenario()) == ([True, True], 1)
+
+
+def test_the_unread_partitions_share_one_committed_offset_query() -> None:
+    # The worst-case budget: one OffsetFetch (one timeout), not one per partition.
+    async def scenario() -> tuple[bool, int]:
+        consumer, fake = await _assigned_consumer([0, 1, 2])
+        fake.cached_marks = {0: (0, 10), 1: (0, 20), 2: (0, 0)}
+        fake.committed_offsets = {0: 10, 1: 20}  # partition 2: never committed, empty
+        return await consumer.caught_up(), int(fake.committed_calls)
+
+    assert asyncio.run(scenario()) == (True, 1)
+
+
+def test_a_partition_behind_its_committed_offset_is_not_caught_up() -> None:
+    async def scenario() -> bool:
+        consumer, fake = await _assigned_consumer([0])
+        fake.cached_marks = {0: (0, 50)}
+        fake.committed_offsets = {0: 20}
+        return await consumer.caught_up()
+
+    assert asyncio.run(scenario()) is False
+
+
+def test_a_never_committed_partition_starts_at_its_low_watermark() -> None:
+    # auto.offset.reset=earliest: an empty partition (low == high) is caught up.
+    async def scenario() -> list[bool]:
+        consumer, fake = await _assigned_consumer([0, 1])
+        fake.cached_marks = {0: (0, 0), 1: (3, 8)}
+        first = await consumer.caught_up()
+        consumer2, fake2 = await _assigned_consumer([1])
+        fake2.cached_marks = {1: (8, 8)}  # retention deleted everything before offset 8
+        return [first, await consumer2.caught_up()]
+
+    assert asyncio.run(scenario()) == [False, True]
+
+
+def test_a_rewind_and_a_new_assignment_forget_the_cached_start_offset() -> None:
+    async def scenario() -> int:
+        consumer, fake = await _assigned_consumer([0])
+        fake.cached_marks = {0: (0, 50)}
+        fake.committed_offsets = {0: 50}
+        await consumer.caught_up()
+        await consumer.rewind({(_T, 0): 30})
+        await consumer.caught_up()
+        await fake.subscribed["on_revoke"](fake, [TopicPartition(_T, 0)])
+        await fake.subscribed["on_assign"](fake, [TopicPartition(_T, 0)])
+        await consumer.caught_up()
+        return int(fake.committed_calls)
+
+    assert asyncio.run(scenario()) == 3
+
+
+def test_a_failed_lag_query_reads_as_not_caught_up() -> None:
+    async def scenario() -> bool:
+        consumer, fake = await _assigned_consumer([0])
+        fake.lag_error = KafkaException(KafkaError(KafkaError._TRANSPORT))
+        return await consumer.caught_up()
+
+    assert asyncio.run(scenario()) is False
+
+
 # --- config ------------------------------------------------------------------------------------
 
 _ENV_NAMES = (
@@ -663,6 +935,9 @@ _ENV_NAMES = (
     "TELEMETRY_COMMIT_EVERY_RECORDS",
     "TELEMETRY_COMMIT_INTERVAL_MS",
     "TELEMETRY_DLQ_TOPIC",
+    "LIVENESS_STALE_AFTER_S",
+    "LIVENESS_OFFLINE_AFTER_S",
+    "LIVENESS_FALLBACK_AFTER_S",
 )
 
 
@@ -682,6 +957,21 @@ def test_settings_defaults(clean_env: pytest.MonkeyPatch) -> None:
     assert settings.telemetry_commit_every_records == 100
     assert settings.telemetry_dedupe_ttl_s == 900
     assert settings.telemetry_dlq_topic == "dlq.telemetry-ingest"
+    liveness = (
+        settings.liveness_stale_after_s,
+        settings.liveness_offline_after_s,
+        settings.liveness_fallback_after_s,
+    )
+    assert liveness == (3, 10, 0)
+
+
+def test_the_liveness_thresholds_can_be_set(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("LIVENESS_STALE_AFTER_S", "5")
+    clean_env.setenv("LIVENESS_OFFLINE_AFTER_S", "30")
+    clean_env.setenv("LIVENESS_FALLBACK_AFTER_S", "600")
+    settings = WorkerSettings()
+    assert (settings.liveness_stale_after_s, settings.liveness_offline_after_s) == (5, 30)
+    assert settings.liveness_fallback_after_s == 600
 
 
 def test_the_dlq_topic_can_be_set(clean_env: pytest.MonkeyPatch) -> None:
@@ -714,6 +1004,12 @@ def test_settings_from_env_and_empty_means_unset(
         ("TELEMETRY_DLQ_TOPIC", "robot.telemetry.v1"),  # the input topic itself: a loop
         ("TELEMETRY_DLQ_TOPIC", "fleet.events.v1"),  # any other business topic
         ("TELEMETRY_DLQ_TOPIC", "dlq."),  # the prefix alone
+        ("LIVENESS_STALE_AFTER_S", "1"),  # shorter than two 1 Hz heartbeats
+        ("LIVENESS_STALE_AFTER_S", "301"),
+        ("LIVENESS_OFFLINE_AFTER_S", "3"),  # not above the default stale threshold (3 s)
+        ("LIVENESS_OFFLINE_AFTER_S", "3601"),
+        ("LIVENESS_FALLBACK_AFTER_S", "-1"),
+        ("LIVENESS_FALLBACK_AFTER_S", "3601"),
     ],
 )
 def test_invalid_settings_name_the_variable_without_echoing_it(
@@ -726,6 +1022,16 @@ def test_invalid_settings_name_the_variable_without_echoing_it(
     assert lines
     assert lines[0].startswith(f"{name}:")
     assert all("test-only-secret" not in line for line in lines)
+
+
+def test_the_offline_threshold_must_be_above_the_stale_one(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("LIVENESS_STALE_AFTER_S", "20")
+    clean_env.setenv("LIVENESS_OFFLINE_AFTER_S", "20")
+    with pytest.raises(ValidationError) as caught:
+        WorkerSettings()
+    assert describe_errors(caught.value) == [
+        "LIVENESS_OFFLINE_AFTER_S: Value error, must be greater than LIVENESS_STALE_AFTER_S"
+    ]
 
 
 # --- health file and signals -------------------------------------------------------------------
@@ -818,5 +1124,5 @@ def test_a_revoke_fired_by_close_can_still_commit() -> None:
         await consumer.close()  # idempotent
 
     asyncio.run(scenario())
-    assert [(tp.partition, tp.offset) for tp in made[0].committed[0]] == [(0, 42)]
+    assert [(tp.partition, tp.offset) for tp in made[0].commits[0]] == [(0, 42)]
     assert made[0].closed

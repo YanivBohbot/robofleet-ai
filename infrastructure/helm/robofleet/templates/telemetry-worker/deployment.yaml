@@ -1,5 +1,29 @@
 {{- if and .Values.apps.enabled .Values.apps.telemetryWorker.enabled }}
 {{- $app := .Values.apps.telemetryWorker }}
+{{- /* Phase 2 step H5 guards (security review L4). With `strategy: Recreate` the old pod is gone
+before the new one starts, so a value the worker refuses at startup (exit 2) would stop ingestion:
+the chart refuses it first. The ranges are the worker's own (config.py). */}}
+{{- if ne (toString $app.replicas) "1" }}
+{{- fail "apps.telemetryWorker.replicas must be 1: the liveness monitor judges with one instance's watermark (ADR-0022)" }}
+{{- end }}
+{{- $liveness := $app.liveness }}
+{{- range $name := list "staleAfterSeconds" "offlineAfterSeconds" "fallbackAfterSeconds" }}
+{{- if not (regexMatch "^[0-9]+$" (toString (index $liveness $name))) }}
+{{- fail (printf "apps.telemetryWorker.liveness.%s must be a whole number of seconds" $name) }}
+{{- end }}
+{{- end }}
+{{- $stale := atoi (toString $liveness.staleAfterSeconds) }}
+{{- $offline := atoi (toString $liveness.offlineAfterSeconds) }}
+{{- $fallback := atoi (toString $liveness.fallbackAfterSeconds) }}
+{{- if or (lt $stale 2) (gt $stale 300) }}
+{{- fail "apps.telemetryWorker.liveness.staleAfterSeconds must be between 2 and 300" }}
+{{- end }}
+{{- if or (le $offline $stale) (gt $offline 3600) }}
+{{- fail "apps.telemetryWorker.liveness.offlineAfterSeconds must be greater than staleAfterSeconds and at most 3600" }}
+{{- end }}
+{{- if gt $fallback 3600 }}
+{{- fail "apps.telemetryWorker.liveness.fallbackAfterSeconds must be between 0 and 3600" }}
+{{- end }}
 {{- /* The probes' check: exit 1 if the heartbeat file is older than argv[1] seconds, or missing. */}}
 {{- $ageCheck := "import os, sys, time; sys.exit(time.time() - os.stat(os.environ['WORKER_HEALTH_FILE']).st_mtime > float(sys.argv[1]))" }}
 # Step K4. The telemetry worker: consumes robot.telemetry.v1 (group telemetry-ingest), writes each
@@ -20,10 +44,16 @@ spec:
   selector:
     matchLabels:
       {{- include "robofleet.selectorLabels" (dict "root" $ "component" "telemetry-worker") | nindent 6 }}
-  # The default rolling update: during a change the old and the new worker are briefly in the
-  # consumer group together and Kafka rebalances the partitions between them. Safe: offsets are
-  # committed only after the history insert and the Redis write, the sequence guard ignores a
-  # replayed record, and a replayed document is a duplicate in the history, never a gap.
+  # Recreate, not a rolling update (Phase 2 step H5, ADR-0022): the old worker stops (it commits
+  # and leaves the group) before the new one starts, so two workers never share the partitions
+  # during a change. The data side would be safe either way (offsets are committed only after the
+  # history insert and the Redis write, the sequence guard ignores a replayed record, a replayed
+  # document is a duplicate, never a gap), but the liveness monitor judges each robot with ONE
+  # instance's event-time watermark: two instances judging during the overlap, each on a
+  # watermark built from part of the stream, could mark robots STALE or OFFLINE for nothing.
+  # Cost: a few seconds with no consumer during an upgrade; the lag is read back afterwards.
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
