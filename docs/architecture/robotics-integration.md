@@ -41,7 +41,7 @@ flowchart TB
 - All time comes from `SimClock`, never `time.time()`.
 - `occurred_at = scenario_epoch + sim_time`.
 
-With the same seed and scenario, `InMemorySink` gets a byte-identical event sequence, and that is a Phase 1 test (`test_golden_run_matches_recorded_hash`). `event_id` is **always** a UUIDv7 whose time field is `occurred_at` and whose 74 random bits come from a per-robot seeded generator, so ids are both time-ordered and reproducible (no UUID library, no OS randomness). Each robot has two seeded streams, physics/noise and ids, derived from `SeedSequence([seed, robot_index])`, so adding an id never shifts the sensor noise.
+With the same seed and scenario, `InMemorySink` gets a byte-identical event sequence, and that is a Phase 1 test (`test_golden_run_matches_recorded_hash`). `event_id` is **always** a UUIDv7 whose time field is `occurred_at` and whose 74 random bits come from a per-robot seeded generator, so ids are both time-ordered and reproducible (no UUID library, no OS randomness). Each robot has two seeded streams, physics/noise and ids, derived from `SeedSequence([seed, robot_index])`, so adding an id never shifts the sensor noise. When the run has a boot epoch (ADR-0018, Kafka mode or `--boot-epoch`), the id stream is seeded from `(seed, robot_index, boot_epoch)` instead: `occurred_at` repeats on every run (fixed scenario epoch), so only this keeps a restarted run from reusing the previous run's `event_id`s. The physics stream and the golden run (no boot epoch) are unchanged.
 
 **Failure windows** are half-open, `[at_s, at_s + duration_s)`. During a `network_drop` the robot keeps moving and its events are still built (the shared sequence advances), but none leaves the robot: consumers see the gap in `sequence` and in time.
 

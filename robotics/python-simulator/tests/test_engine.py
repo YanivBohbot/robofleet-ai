@@ -213,16 +213,52 @@ def test_every_event_carries_the_injected_boot_epoch() -> None:
         assert list(validators[event["event_type"]].iter_errors(event)) == []
 
 
-def test_the_boot_epoch_changes_nothing_else_in_a_run() -> None:
-    plain = _events(_run(load_scenario(SCENARIO), 5.0))
+def _run_with_epoch(boot_epoch: int, duration_s: float = 5.0) -> list[Event]:
     sink = InMemorySink()
-    asyncio.run(
-        Simulation(load_scenario(SCENARIO), sink, real_time_factor=0, boot_epoch=7).run(5.0)
-    )
-    with_epoch = _events(sink)
+    scenario = load_scenario(SCENARIO)
+    simulation = Simulation(scenario, sink, real_time_factor=0, boot_epoch=boot_epoch)
+    asyncio.run(simulation.run(duration_s))
+    return _events(sink)
+
+
+def test_the_boot_epoch_changes_only_the_event_ids_in_a_run() -> None:
+    plain = _events(_run(load_scenario(SCENARIO), 5.0))
+    with_epoch = _run_with_epoch(7)
+    for event in itertools.chain(plain, with_epoch):
+        event.pop("event_id")
     for event in with_epoch:
         assert event["payload"].pop("boot_epoch") == 7
-    assert with_epoch == plain  # same sequences (from 0), times, ids and values
+    assert with_epoch == plain  # same sequences (from 0), times and values (physics untouched)
+
+
+def test_the_same_boot_epoch_gives_the_same_event_ids() -> None:
+    first = [e["event_id"] for e in _run_with_epoch(BOOT_EPOCH)]
+    assert first == [e["event_id"] for e in _run_with_epoch(BOOT_EPOCH)]
+
+
+@pytest.mark.parametrize(
+    ("epoch_a", "epoch_b"),
+    [(BOOT_EPOCH, BOOT_EPOCH + 100_000), (0, 1), (2**32, 2**32 + 1), (5, 2**32 + 5)],
+)
+def test_a_restarted_producer_reuses_no_event_id(epoch_a: int, epoch_b: int) -> None:
+    # The coming event_id dedupe would drop a restarted run's events if ids repeated (ADR-0018:
+    # the scenario epoch is fixed, so occurred_at, and the uuid7 time field, repeat).
+    ids_a = {e["event_id"] for e in _run_with_epoch(epoch_a)}
+    ids_b = {e["event_id"] for e in _run_with_epoch(epoch_b)}
+    assert ids_a.isdisjoint(ids_b)
+
+
+@pytest.mark.parametrize("boot_epoch", [0, BOOT_EPOCH])
+def test_a_boot_epoch_run_reuses_no_event_id_of_a_run_without_one(boot_epoch: int) -> None:
+    plain = {e["event_id"] for e in _events(_run(load_scenario(SCENARIO), 5.0))}
+    assert plain.isdisjoint(e["event_id"] for e in _run_with_epoch(boot_epoch))
+
+
+def test_boot_epoch_event_ids_stay_uuid7_carrying_occurred_at() -> None:
+    for event in _run_with_epoch(BOOT_EPOCH):
+        hex_id = event["event_id"].replace("-", "")
+        assert hex_id[12] == "7"
+        assert int(hex_id[:12], 16) == unix_ms(datetime.fromisoformat(event["occurred_at"]))
 
 
 def test_without_an_injected_boot_epoch_the_field_is_left_out() -> None:
