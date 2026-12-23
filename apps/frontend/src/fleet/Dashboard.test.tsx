@@ -134,6 +134,8 @@ describe('KPI strip', () => {
   it('flags the lowest battery robot and selects it on click', async () => {
     await renderLoggedIn(backend());
     const strip = await screen.findByRole('region', { name: 'Fleet summary' });
+    // The strip is shown before the first snapshot arrives: wait for the KPI itself.
+    await within(strip).findByText('Lowest battery', { selector: 'dt' });
     const lowest = kpi(strip, 'Lowest battery');
     await within(lowest).findByText('12');
     expect(lowest.className).toContain('kpi--alert');
