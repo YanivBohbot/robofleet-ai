@@ -13,10 +13,12 @@ from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotH
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 from robofleet_telemetry_worker.domain import (
     NonFiniteNumberError,
+    event_digest,
     format_number,
     format_timestamp,
     from_heartbeat,
     from_telemetry,
+    history_document,
 )
 
 # The live.v1 number pattern (read-models/live.v1.schema.json).
@@ -213,3 +215,111 @@ def test_the_boot_epoch_is_never_a_hash_field_of_the_update() -> None:
     update = from_telemetry(_telemetry(boot_epoch=7), NOW)
     assert "last_boot_epoch" not in update.set_fields
     assert "boot_epoch" not in update.set_fields
+
+
+# --- history document (telemetry.samples, Phase 2 step H2) ---------------------------------------
+
+INGESTED = datetime(2026, 12, 17, 9, 0, 0, 123000, tzinfo=UTC)
+OCCURRED = datetime(2026, 12, 6, 11, 30, 0, 250000, tzinfo=UTC)
+
+
+def test_telemetry_history_document_has_the_envelope_meta_and_flattened_measurements() -> None:
+    fixture_id = {"event_id": "0193a7c4-0001-7000-8000-000000000001"}
+    event = RobotTelemetryReceived.model_validate_json(
+        telemetry_event(envelope=fixture_id, boot_epoch=1_796_981_400_000)
+    )
+    document = history_document(event, INGESTED)
+
+    assert document["ingested_at"] == INGESTED
+    assert document["occurred_at"] == OCCURRED  # a BSON date, so the index on it works
+    assert document["event_id"] == "0193a7c4-0001-7000-8000-000000000001"
+    assert document["event_type"] == "robot.telemetry.received"
+    # No site_id: neither the envelope nor the payload carries one (a deviation from the plan).
+    assert document["meta"] == {"robot_id": "rbt-wh1-003", "schema_version": "1.0"}
+    assert (document["sequence"], document["boot_epoch"]) == (1842, 1_796_981_400_000)
+    assert (document["x_m"], document["y_m"], document["yaw_rad"]) == (12.4, 3.75, 1.5708)
+    assert (document["linear_x_mps"], document["angular_z_radps"]) == (0.8, 0.05)
+    assert document["acceleration_mps2"] == 0.1
+    assert (document["battery_percentage"], document["charging"]) == (76.5, False)
+    assert document["battery_voltage_v"] == 25.1
+    assert document["temperature_c"] == 41.2
+    assert (document["cpu_percent"], document["memory_percent"]) == (34.0, 51.2)
+    assert document["network_latency_ms"] == 18.0
+    assert (document["link_quality_percent"], document["transport"]) == (92.0, "simulated")
+    assert document["operational_status"] == "EXECUTING_MISSION"
+    assert document["mission_id"] == "0193a7c4-2222-7b3a-9c4d-5e6f7a8b9c0d"
+    assert document["mission_progress_percent"] == 42.0
+    assert document["motors"] == [
+        {"motor_id": "wheel_left", "status": "OK", "temperature_c": 38.0, "current_a": 2.1},
+        {"motor_id": "wheel_right", "status": "OK", "temperature_c": 38.4, "current_a": 2.2},
+    ]
+    assert document["joint_states"] == []
+    assert document["error_codes"] == []
+    assert document["sensor_faults"] == []
+    # Only fixed names, never a key taken from the untrusted payload.
+    assert all(re.fullmatch(r"[a-z_0-9]+", key) for key in document)
+
+
+def test_unknown_values_are_stored_as_null_and_a_missing_boot_epoch_as_zero() -> None:
+    document = history_document(
+        _telemetry(pose=None, velocity=None, temperature_c=None, mission=None), INGESTED
+    )
+
+    assert document["boot_epoch"] == 0
+    for name in ("x_m", "y_m", "yaw_rad", "linear_x_mps", "angular_z_radps", "temperature_c"):
+        assert document[name] is None
+    assert document["mission_id"] is None
+    assert document["mission_progress_percent"] is None
+
+
+def test_heartbeat_history_document_has_no_measurements() -> None:
+    document = history_document(_heartbeat(), INGESTED)
+
+    assert set(document) == {
+        "ingested_at",
+        "occurred_at",
+        "event_id",
+        "event_type",
+        "meta",
+        "sequence",
+        "boot_epoch",
+    }
+    assert document["event_type"] == "robot.heartbeat.received"
+    assert document["sequence"] == 601
+
+
+def test_history_document_refuses_a_naive_clock() -> None:
+    with pytest.raises(ValueError, match="timezone-aware"):
+        history_document(_heartbeat(), datetime(2026, 12, 17, 9, 0, 0))
+
+
+def test_history_document_refuses_a_sequence_beyond_a_bson_int64() -> None:
+    # The live state compares decimal strings, but BSON has no integer above 2^63 - 1: the whole
+    # insert_many would fail on the client. The record is invalid instead.
+    with pytest.raises(ValueError, match="sequence"):
+        history_document(_heartbeat(sequence=2**63), INGESTED)
+
+
+def test_history_document_refuses_a_non_finite_number_outside_the_live_fields() -> None:
+    event = _telemetry()
+    event.payload.system.cpu_percent = math.nan
+    with pytest.raises(NonFiniteNumberError, match="cpu_percent"):
+        history_document(event, INGESTED)
+
+
+def test_the_event_digest_is_fixed_length_and_changes_with_the_identity_fields() -> None:
+    base = from_telemetry(_telemetry(boot_epoch=5, sequence=10), INGESTED)
+    digest = event_digest(base)
+    assert len(digest) == 32
+    assert all(c in "0123456789abcdef" for c in digest)
+    assert event_digest(from_telemetry(_telemetry(boot_epoch=5, sequence=10), INGESTED)) == digest
+    for other in (
+        _telemetry(boot_epoch=5, sequence=11),
+        _telemetry(boot_epoch=6, sequence=10),
+        _telemetry(boot_epoch=5, sequence=10, robot_id="rbt-wh1-004"),
+    ):
+        assert event_digest(from_telemetry(other, INGESTED)) != digest
+    later = RobotTelemetryReceived.model_validate_json(
+        telemetry_event(boot_epoch=5, sequence=10, envelope={"occurred_at": "2026-12-06T12:00:00Z"})
+    )
+    assert event_digest(from_telemetry(later, INGESTED)) != digest

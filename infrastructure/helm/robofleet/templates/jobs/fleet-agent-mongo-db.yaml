@@ -2,8 +2,8 @@
 {{- $job := .Values.jobs.fleetAgentMongoDb }}
 {{- $c := .Values.connections }}
 {{- $mongo := .Values.stores.mongo }}
-# Step K3, hook weight 30 (last). `robofleet-fleet-agent-mongo-db`: the fleet agent's `fleet_agent`
-# MongoDB database (ADR-0019), its collections with their validators and unique keys, the FICTIONAL
+# Step K3, hook weight 30 (before the telemetry store, 40). `robofleet-fleet-agent-mongo-db`: the
+# fleet agent's `fleet_agent` MongoDB database (ADR-0019), its collections with their validators and unique keys, the FICTIONAL
 # incident notes and shift reports (inserted only if missing), and the read-only user
 # fleet_agent_mcp_reader (role `read` on that database; its password is reset from the Secret on
 # every run). It logs in as the root user of the store.

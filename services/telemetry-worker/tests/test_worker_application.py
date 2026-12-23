@@ -15,6 +15,8 @@ from worker_fakes import (
     EXAMPLES,
     TOPIC,
     FakeConsumer,
+    FakeDeadLetters,
+    FakeHistory,
     FakeStore,
     fixed_now,
     heartbeat_event,
@@ -24,7 +26,6 @@ from worker_fakes import (
 
 from robofleet_telemetry_worker.application import (
     Outcome,
-    PoisonRecordError,
     RecordProcessor,
     StoreUnavailableError,
     TelemetryWorker,
@@ -72,7 +73,15 @@ def _worker(
     options: WorkerOptions = FAST,
     health: FakeHealth | None = None,
 ) -> TelemetryWorker:
-    return TelemetryWorker(consumer, _processor(store), stop=stop, options=options, health=health)
+    return TelemetryWorker(
+        consumer,
+        _processor(store),
+        history=FakeHistory(),
+        dead_letters=FakeDeadLetters(),
+        stop=stop,
+        options=options,
+        health=health,
+    )
 
 
 async def _run_until_drained(worker: TelemetryWorker, consumer: FakeConsumer) -> None:
@@ -206,7 +215,7 @@ def test_invalid_record_log_has_the_error_but_not_the_untrusted_payload() -> Non
     assert _process(FakeStore(), raw) is Outcome.INVALID
 
     lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-    invalid = [line for line in lines if line["msg"] == "invalid record skipped"]
+    invalid = [line for line in lines if line["msg"] == "invalid record"]
     assert len(invalid) == 1
     entry = invalid[0]
     assert "percentage" in entry["error"]
@@ -234,7 +243,7 @@ def test_offsets_are_committed_after_the_writes_on_shutdown() -> None:
 
     asyncio.run(_run_until_drained(worker, consumer))
 
-    # The invalid record advanced the offset too: a trailing poison record must not be replayed.
+    # The invalid record advanced the offset too (once dead-lettered): it must not be replayed.
     assert consumer.commits == [{(TOPIC, 0): 2}]
     assert worker.counts[Outcome.APPLIED] == 1
     assert worker.counts[Outcome.INVALID] == 1
@@ -440,6 +449,8 @@ def test_a_batch_past_its_deadline_rewinds_the_rest_instead_of_skipping_it() -> 
     worker = TelemetryWorker(
         consumer,
         _processor(store),
+        history=FakeHistory(),
+        dead_letters=FakeDeadLetters(),
         stop=asyncio.Event(),
         options=_options(batch_deadline_s=150.0),
         monotonic=lambda: now[0],
@@ -505,7 +516,7 @@ def test_revoked_partition_is_no_longer_owned() -> None:
     assert consumer.commits == [{(TOPIC, 0): 1}]
 
 
-def test_a_store_rejection_halts_on_a_poison_record_after_committing_the_writes() -> None:
+def test_a_store_rejection_is_dead_lettered_not_retried_and_the_worker_goes_on() -> None:
     stream = io.StringIO()
     configure_logging(stream, level=logging.INFO)
     store = FakeStore()
@@ -515,35 +526,31 @@ def test_a_store_rejection_halts_on_a_poison_record_after_committing_the_writes(
     )
     worker = _worker(consumer, store, asyncio.Event())
 
-    with pytest.raises(PoisonRecordError, match=r"\[0\]@5"):
-        asyncio.run(worker.run())
+    asyncio.run(_run_until_drained(worker, consumer))
 
     assert store.calls == 2  # not retried
-    assert consumer.commits == [{(TOPIC, 0): 5}]  # what was written, not the poison record
+    assert consumer.commits == [{(TOPIC, 0): 6}]  # the rejected record is DLQ'd, then committed
     lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-    poison = [line for line in lines if line["msg"] == "poison record: halting the worker"]
-    assert len(poison) == 1
-    assert (poison[0]["partition"], poison[0]["offset"]) == (0, 5)
-    assert poison[0]["error_type"] == "StoreRejectedError"
-    assert "rbt-wh1-003" not in poison[0]["error"]
+    rejected = [
+        line for line in lines if line["msg"] == "live write rejected: record goes to the DLQ"
+    ]
+    assert len(rejected) == 1
+    assert (rejected[0]["partition"], rejected[0]["offset"]) == (0, 5)
+    assert rejected[0]["error_type"] == "StoreRejectedError"
+    assert "rbt-wh1-003" not in rejected[0]["error"]
 
 
-def test_an_unexpected_error_is_a_poison_record_too() -> None:
+def test_an_unexpected_error_halts_with_exit_1_not_the_dlq() -> None:
     class BrokenStore(FakeStore):
-        async def apply(self, update: LiveUpdate) -> WriteResult:
+        async def apply(self, update: LiveUpdate, event_id: str) -> WriteResult:
             raise TypeError("bug")
 
     consumer = FakeConsumer([[record(telemetry_event(sequence=1), 0)]])
     worker = _worker(consumer, BrokenStore(), asyncio.Event())
 
-    with pytest.raises(PoisonRecordError, match="TypeError: bug"):
+    with pytest.raises(WorkerFatalError, match="unexpected TypeError"):
         asyncio.run(worker.run())
     assert consumer.commits == []
-
-
-def test_poison_record_error_is_a_fatal_error_subtype() -> None:
-    # __main__ maps it to its own exit code (3) before the generic fatal one (1).
-    assert issubclass(PoisonRecordError, WorkerFatalError)
 
 
 def test_stale_sequence_with_a_newer_event_time_is_logged_as_a_possible_reset() -> None:

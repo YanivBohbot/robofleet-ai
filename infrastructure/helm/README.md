@@ -147,14 +147,15 @@ What it teaches: StatefulSet versus Deployment, volume claims that outlive pods,
 
 ## Step K3: the setup Jobs
 
-Four one-off **Jobs** prepare the stores, as Helm **hooks**. Templates: `robofleet/templates/jobs/`; values: the `jobs:` section of `values.yaml` (`jobs.enabled: false` drops all four, `jobs.<name>.enabled: false` one of them).
+Four one-off **Jobs** prepare the stores, as Helm **hooks** (a fifth, `telemetry-mongo-db`, came with Phase 2 step H1: see below). Templates: `robofleet/templates/jobs/`; values: the `jobs:` section of `values.yaml` (`jobs.enabled: false` drops them all, `jobs.<name>.enabled: false` one of them).
 
 | Order (hook weight) | Job | Image | What it does |
 |---|---|---|---|
-| 0 | `kafka-topics` | `apache/kafka:4.4.0` (the broker's) | Waits for the broker, then creates the topics of `jobs.kafkaTopics.topics` with `--if-not-exists`, exactly as the compose `kafka-init` service: `robot.telemetry.v1`, 3 partitions, RF 1, `retention.ms=86400000`, `cleanup.policy=delete` |
+| 0 | `kafka-topics` | `apache/kafka:4.4.0` (the broker's) | Waits for the broker, then creates the topics of `jobs.kafkaTopics.topics` with `--if-not-exists`, exactly as the compose `kafka-init` service: `robot.telemetry.v1`, 3 partitions, RF 1, `retention.ms=86400000`, `cleanup.policy=delete`; since Phase 2 step H4 also `dlq.telemetry-ingest`, 1 partition, 14 days and 512 MiB, `max.message.bytes=1100000` |
 | 10 | `backend-migrate` | `robofleet/backend-migrate:dev` | The image's own command: `prisma migrate deploy`, then the seed (one user per role + `simulator@robofleet.local`), with `NODE_ENV=production` |
 | 20 | `fleet-agent-db` | `robofleet/fleet-agent:dev` | `robofleet-fleet-agent-db`: schema `fleet_agent`, its migrations and FICTIONAL maintenance rows, the read-only role `fleet_agent_reader`, the INSERT-only role `fleet_agent_work_order_writer` |
 | 30 | `fleet-agent-mongo-db` | `robofleet/fleet-agent:dev` | `robofleet-fleet-agent-mongo-db`: the `fleet_agent` collections (validators, unique keys), the FICTIONAL notes and reports, the user `fleet_agent_mcp_reader` (role `read`) |
+| 40 | `telemetry-mongo-db` (Phase 2 step H1) | `robofleet/telemetry-worker:dev` | `robofleet-telemetry-worker-db`: the `telemetry` database, the time-series collection `samples` (`ingested_at`, `meta`, TTL `jobs.telemetryMongoDb.ttlSeconds`, 30 days), its index `{ meta.robot_id: 1, occurred_at: -1 }`, the user `telemetry_writer` (custom role `telemetry_samples_writer`: `insert` on `telemetry.samples` only) |
 
 ### How the hooks are wired, and why
 
@@ -229,7 +230,7 @@ Three **Deployments**, one template folder each (`robofleet/templates/backend/`,
 
 - **Backend:** `NODE_ENV=production` (so the published `JWT_SECRET` is refused), `BACKEND_HOST=0.0.0.0` (already a setting: no code change), `BACKEND_PORT`, `LOG_LEVEL`, `REDIS_URL` in the ConfigMap; `DATABASE_URL` (built from `$(POSTGRES_PASSWORD)`, as the Jobs), `REDIS_PASSWORD` and `JWT_SECRET` from the Secret. That is every variable of `apps/backend/src/config/env.validation.ts`.
 - **`backend-jwt-secret`**, a new key of `node scripts/k8s-secrets.mjs`: 48 random bytes (64 characters, above HS256's 256 bits). The script adds it to an existing Secret and keeps every other key (it is not a store key: a new value only logs everyone out). Run the script before `helm upgrade`, as for K3.
-- **Worker:** `KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `TELEMETRY_GROUP_ID`, `REDIS_URL`, `WORKER_HEALTH_FILE=/tmp/...` (on an `emptyDir`), the commit settings; `REDIS_PASSWORD` from the Secret.
+- **Worker:** `KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `TELEMETRY_GROUP_ID`, `REDIS_URL`, `WORKER_HEALTH_FILE=/tmp/...` (on an `emptyDir`), the commit settings, the history settings of Phase 2 step H2 (`TELEMETRY_MONGO_URL`, `TELEMETRY_BATCH_MAX_RECORDS`, `TELEMETRY_BATCH_MAX_WAIT_MS`, `TELEMETRY_MAX_RECORD_BYTES`) `TELEMETRY_DEDUPE_TTL_S` (step H3, `apps.telemetryWorker.dedupeTtlSeconds`, default 900) and `TELEMETRY_DLQ_TOPIC` (step H4, `apps.telemetryWorker.dlqTopic`, default `dlq.telemetry-ingest`); `REDIS_PASSWORD` and `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret.
 - **Simulator:** `SIM_IN_CLUSTER=true`, `SIM_API_BASE_URL=http://backend.<namespace>.svc.cluster.local.:3000` (absolute name, trailing dot), `SIM_API_EMAIL`, `KAFKA_BOOTSTRAP_SERVERS`; `SIM_API_PASSWORD` from `seed-simulator-password`.
 - **`enableServiceLinks: false` on every app**, not only Kafka: the `backend` Service would inject `BACKEND_PORT=tcp://10.96.x.x:3000` into pods started after it, and the backend reads `BACKEND_PORT` as its own port and refuses to start.
 - **The Jobs keep their inline addresses.** They are hooks: on an upgrade, `pre-upgrade` runs **before** the release's objects are applied, so on the first upgrade that adds the ConfigMaps they do not exist yet (the Job would wait in `CreateContainerConfigError` until its deadline), and later a Job would read the previous revision's values. The apps' ConfigMaps and the Jobs both render from `connections:` in `values.yaml`, the one source of truth.
@@ -478,6 +479,7 @@ ADR-0021 makes NetworkPolicies replace the loopback control, starting with a tes
 | simulator | kafka | 19092 | telemetry |
 | telemetry-worker | kafka | 19092 | consume telemetry |
 | telemetry-worker | redis | 6379 | write `live:v1` |
+| telemetry-worker (Phase 2 step H2) | mongo | 27017 | insert into `telemetry.samples` (as `telemetry_writer`) |
 | backend | postgres | 5432 | its store (Prisma) |
 | backend | redis | 6379 | read `live:v1` (no Kafka: its ConfigMap has none) |
 | fleet-agent | backend | 3000 | the fleet tools, with the caller's token |
@@ -489,6 +491,7 @@ ADR-0021 makes NetworkPolicies replace the loopback control, starting with a tes
 | backend-migrate Job | postgres | 5432 | migrations and seed |
 | fleet-agent-db Job | postgres | 5432 | schema, rows, reader role |
 | fleet-agent-mongo-db Job | mongo | 27017 | collections, reader user |
+| telemetry-mongo-db Job (Phase 2 step H1) | mongo | 27017 | time-series collection, writer user |
 | kafka | kafka (itself) | 19092, 29093 | its KRaft controller in the same process, reached at its own pod name |
 | every pod of the release | `kube-system` `k8s-app=kube-dns` | 53 UDP/TCP | DNS |
 
@@ -563,6 +566,50 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 What it teaches: an app with state in a Deployment (one replica, `Recreate`, a volume claim of its own, `fsGroup`), optional Secrets and credentials that expire, why a Secret change needs a restart, a third-party implementation's limits (no HTTPRoute timeouts in NGF 2.9.2), and why a NetworkPolicy is only an API object until the network plugin enforces it (default deny plus allow rules on both sides of each flow, DNS egress, ipBlock limits, selecting a third-party pod as a peer without owning it).
 
+## Phase 2 step H1: the telemetry history store
+
+> **Status: Implemented in the chart (2026-12-17), NOT yet run in the cluster.** `helm lint` (default and kind values) and `helm template` pass; the command itself is Testcontainers-tested against `mongo:8.0.40`, and a scratch build of the worker image runs it (uid 10001, read-only root filesystem: exit 2, "TELEMETRY_MONGO_ADMIN_URL is not set", pymongo 4.20.3 present). A `helm upgrade` that runs the Job has not been done.
+
+- **New hook Job `telemetry-mongo-db`, weight 40** (after the fleet agent's MongoDB setup, 30): the worker image runs `robofleet-telemetry-worker-db` as the store's root user, after the same `wait-for-mongo` init container as `fleet-agent-mongo-db`. It creates the `telemetry` database's time-series collection `samples`, the custom role `telemetry_samples_writer` (`insert` on `telemetry.samples`, nothing else) and the user `telemetry_writer`, and resets that user's password from the Secret on every run. Idempotent: a re-run changes nothing, a new `jobs.telemetryMongoDb.ttlSeconds` is applied in place. Details: [the worker README](../../services/telemetry-worker/README.md#history-store-setup-phase-2-step-h1).
+- **Secret:** new key `telemetry-mongo-writer-password`, generated by `node scripts/k8s-secrets.mjs` (never printed). It is not a store key, so it can be added while the volumes exist. Run the script **before** `helm upgrade`: without the key the Job's pod waits in `CreateContainerConfigError` until its deadline.
+- **Image:** the console script is new, and the pre-upgrade hook runs before anything else, so rebuild and load the worker image first:
+
+  ```bash
+  docker build -f services/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .
+  kind load docker-image robofleet/telemetry-worker:dev --name robofleet
+  node scripts/k8s-secrets.mjs
+  helm upgrade robofleet infrastructure/helm/robofleet -n robofleet -f infrastructure/helm/robofleet/values-kind.yaml --timeout 15m
+  ```
+
+- **NetworkPolicies:** `robofleet-job-telemetry-mongo-db` (egress to `mongo:27017` only) and one more ingress peer in `robofleet-mongo`; 16 policies rendered (was 15), 20 allowed flows in the table (was 19). Not enforced on this laptop (see K6). **The K6 static flow check was not re-run** (its one-off script is not in the repository); instead the rendered output was read by hand: the Job's pod labels (`app.kubernetes.io/component: setup-job`, `robofleet.dev/job: telemetry-mongo-db`) match both the podSelector of `robofleet-job-telemetry-mongo-db` and the new `npJobPeer` in `robofleet-mongo`, on port 27017 / `mongo`. The hook-order limit of K6 applies: on an enforcing plugin, the first upgrade that adds this Job would run it before its allow rule exists.
+- **Chart version 0.8.0.** As noted in K5, `checksum/config` hashes each rendered ConfigMap, labels included, so this version bump **restarts every app** on the next `helm upgrade`.
+- **One mongod, two owners:** isolation is by database and user, not by process (a noisy writer can slow the fleet agent's reads); accepted on a laptop, noted for Phase 8.
+
+## Phase 2 step H2: the worker writes the telemetry history
+
+> **Status: Implemented in the chart (2026-12-17), NOT yet run in the cluster.** `helm lint` (kind and default values) and `helm template` pass; the worker code is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md)). No `helm upgrade` was done, the worker's memory was not re-measured, and no NetworkPolicy is enforced here (K6).
+
+- **ConfigMap `telemetry-worker-config`:** `TELEMETRY_MONGO_URL=mongodb://mongo:27017` (no credentials, from `connections:`), `TELEMETRY_BATCH_MAX_RECORDS` (`apps.telemetryWorker.batchMaxRecords`, 500) and `TELEMETRY_BATCH_MAX_WAIT_MS` (`batchMaxWaitMs`, 200) and `TELEMETRY_MAX_RECORD_BYTES` (`maxRecordBytes`, 65536: a larger record or encoded document is invalid).
+- **Deployment:** `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret key `telemetry-mongo-writer-password`, the one the H1 hook Job sets as `telemetry_writer`'s password. No new key: run `node scripts/k8s-secrets.mjs` only if H1's key is missing.
+- **First install:** the worker pod starts before the `post-install` Job `telemetry-mongo-db` has created its user, so its start-up check fails (exit 1) and the kubelet restarts it with back-off until the Job is done (the backend waits on its migrations in the same way). **Upgrades:** the hook is `pre-upgrade`, so the user exists before the new worker rolls out.
+- **NetworkPolicies:** worker egress to `mongo:27017` (`robofleet-telemetry-worker`) and the worker as one more ingress peer of `robofleet-mongo`. Still 16 policies; 21 allowed flows in the table (was 20). The K6 static flow check was not re-run (its one-off script is not in the repository); the rendered output was checked by a short script instead: the worker's pod labels match the new peer of `robofleet-mongo`, on the port name `mongo` (the StatefulSet's 27017), and the worker's egress lists Kafka 19092, Redis 6379 and MongoDB 27017.
+- **Liveness re-checked:** the batch deadline (150 s) is counted from the start of the batch, so it includes the MongoDB insert and its retries; the worst gap between two beats stays about 206 s (150 s plus one 56 s retry chain), so `healthMaxAgeSeconds.liveness` stays **240 s**.
+- **SIGTERM:** the worker goes on with the batch in hand (its documents are already written; the rest is Redis writes of about a millisecond each) for at most 10 s, or abandons it at once during a store backoff, then commits and closes. Worst case: 10 s + one store call in flight (5 s timeout) + the commit and the closes, inside `terminationGracePeriodSeconds: 30`, even with a slow but answering Redis (unit-tested with a fake clock; not run in the cluster).
+- **Chart version:** still 0.8.0 (H1's bump is not released yet). The changed ConfigMap restarts the worker on the next `helm upgrade` (`checksum/config`).
+- **Image:** rebuild and `kind load` the worker image before the next `helm upgrade`, as for H1.
+
+## Phase 2 step H4: the telemetry DLQ
+
+> **Status: Implemented in the chart (2026-12-22), NOT yet run in the cluster.** `helm lint` (kind values) and `helm template` pass; the worker's DLQ is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#dlq-phase-2-step-h4)). No `helm upgrade` was done.
+
+- **Topic:** `dlq.telemetry-ingest` in `jobs.kafkaTopics.topics` (1 partition, `retention.ms` 1,209,600,000 = 14 days, `cleanup.policy=delete`, `max.message.bytes` 1,100,000 so a 1 MiB original record plus the DLQ headers fits, `retention.bytes` 536,870,912 with 64 MiB segments so a flood of bad records cannot fill the 4Gi Kafka volume: the oldest letters go first), created by the `kafka-topics` hook Job like compose's `kafka-init`. `--if-not-exists`: an existing topic keeps its old config.
+- **ConfigMap `telemetry-worker-config`:** `TELEMETRY_DLQ_TOPIC` (`apps.telemetryWorker.dlqTopic`). The worker exits 1 at startup if the topic is missing (the kubelet restarts it until the hook Job has run).
+- **NetworkPolicies:** no new flow: the worker already has egress to Kafka 19092 (checked in the rendered output: `robofleet-telemetry-worker` egress lists Kafka 19092, Redis 6379, MongoDB 27017; still 16 policies).
+- **Liveness:** the worst gap between two health beats is now about 217 s (the 150 s batch deadline plus one DLQ retry chain of about 67 s with the jitter), still under `healthMaxAgeSeconds.liveness` (240 s). A live write refused past the deadline rewinds instead of starting a DLQ chain, so the two chains never add up.
+- **SIGTERM:** the DLQ producer is flushed in a worker thread for at most 5 s after the consumer closes (normally nothing is queued: every send waits for its reports). Worst case: the 10 s finish budget + one call in flight (5 s) + 5 s flush + the commit and the closes, inside `terminationGracePeriodSeconds: 30` (not measured in the cluster).
+- **Chart version:** 0.9.0.
+- **Image:** rebuild and `kind load` the worker image before the next `helm upgrade`.
+
 ## How the files fit
 
 | File | Role |
@@ -573,14 +620,14 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 | `robofleet/values-kind.yaml` | Only what differs on the laptop |
 | `robofleet/templates/_helpers.tpl` | The labels every object carries, the selector labels of each component, the shared container security settings |
 | `robofleet/templates/<store>/` | Step K2: one folder per store (`statefulset.yaml`, `services.yaml`) |
-| `robofleet/templates/jobs/` | Step K3: the four setup Jobs (Helm hooks); their shared settings are in `_helpers.tpl` |
+| `robofleet/templates/jobs/` | Step K3: the four setup Jobs (Helm hooks), plus `telemetry-mongo-db` since Phase 2 step H1; their shared settings are in `_helpers.tpl` |
 | `robofleet/templates/backend/`, `telemetry-worker/`, `simulator/` | Step K4: one folder per app (`deployment.yaml`, `configmap.yaml`, and the backend's `service.yaml`); their shared pod settings are `robofleet.appPodSpec` in `_helpers.tpl` |
 | `robofleet/templates/frontend/` | Step K5: the dashboard (`deployment.yaml`, `service.yaml`) |
 | `robofleet/templates/gateway/` | Step K5: the Gateway and its HTTPRoutes, rendered only when `gateway.enabled` is true (`/assistant` since K6) |
 | `robofleet/templates/fleet-agent/` | Step K6: the fleet agent (`deployment.yaml`, `configmap.yaml`, `service.yaml`, `pvc.yaml`) |
 | `robofleet/templates/networkpolicies/` | Step K6: the NetworkPolicies (`default-deny.yaml`, `apps.yaml`, `stores.yaml`, `jobs.yaml`), on while `networkPolicies.enabled`; **not enforced on the laptop**. Their peer and port helpers are `robofleet.np*` in `_helpers.tpl` |
 | `nginx-gateway-fabric/values-kind.yaml` | Step K5: our values for the third-party NGINX Gateway Fabric chart (node port, limits, telemetry off) |
-| `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, (K3) the seed and fleet agent role passwords, and (K4) the backend's JWT signing key (not part of the chart) |
+| `scripts/k8s-secrets.mjs` | Creates the Secret with fresh values: store passwords, Kafka `CLUSTER_ID`, (K3) the seed and fleet agent role passwords, (K4) the backend's JWT signing key, and (H1) the `telemetry_writer` password (not part of the chart) |
 | `scripts/k8s-aws-credentials.mjs` | Step K6: writes short-lived AWS credentials (never long-lived keys) into the `robofleet-aws` Secret for the fleet agent (not part of the chart; run only with the owner's approval) |
 | `robofleet/templates/platform-info.yaml` | K0's only object: a ConfigMap saying what was installed |
 | `robofleet/templates/NOTES.txt` | What Helm prints after an install |

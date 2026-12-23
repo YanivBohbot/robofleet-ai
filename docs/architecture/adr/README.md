@@ -10,7 +10,7 @@
 | [0003](0003-polyglot-responsibility-split.md) | Polyglot split: TypeScript for business state, Python for data and robots | Accepted | Phases 1+ |
 | [0004](0004-kafka-topics-and-event-envelope.md) | Kafka topic design and versioned event envelope | Accepted | Phase 1 (telemetry), 2 (lifecycle), 4 (others) |
 | [0005](0005-json-schema-contracts-and-codegen.md) | Contracts as JSON Schema with code generation for TS and Python | Accepted | Phase 0 (schemas, fixtures), Phase 1 (codegen + CI) |
-| [0006](0006-at-least-once-idempotent-consumers.md) | At-least-once delivery with idempotent consumers, retries and DLQ | Accepted | Phase 1 (commit after processing), Phase 2 (dedupe, DLQ, retries) |
+| [0006](0006-at-least-once-idempotent-consumers.md) | At-least-once delivery with idempotent consumers, retries and DLQ | Accepted; amended 2026-12-22 (D4: halt on retry exhaustion, DLQ only for record-caused errors) | Phase 1 (commit after processing), Phase 2 (dedupe H3, DLQ and jittered retries H4: implemented) |
 | [0007](0007-data-ownership-and-stores.md) | Data ownership: one writer per store; PostgreSQL, MongoDB, Redis roles | Accepted | Phase 1 (Postgres, Redis), Phase 2 (MongoDB) |
 | [0008](0008-control-plane-and-safety-controller.md) | Separate control plane with a local simulated safety controller | Accepted (channel technology decided at Phase 4 start) | Phase 4 |
 | [0009](0009-simulation-strategy-and-robot-adapter.md) | Python simulator first, with ROS-compatible conventions and an adapter port | Accepted | Phase 1 (core), Phase 4 (missions, safety), Phase 6 (ROS 2 / Gazebo) |

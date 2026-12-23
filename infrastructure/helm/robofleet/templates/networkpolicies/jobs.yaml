@@ -10,7 +10,8 @@
   (dict "job" "kafka-topics" "enabled" .Values.jobs.kafkaTopics.enabled "store" "kafka")
   (dict "job" "backend-migrate" "enabled" .Values.jobs.backendMigrate.enabled "store" "postgres")
   (dict "job" "fleet-agent-db" "enabled" .Values.jobs.fleetAgentDb.enabled "store" "postgres")
-  (dict "job" "fleet-agent-mongo-db" "enabled" .Values.jobs.fleetAgentMongoDb.enabled "store" "mongo") }}
+  (dict "job" "fleet-agent-mongo-db" "enabled" .Values.jobs.fleetAgentMongoDb.enabled "store" "mongo")
+  (dict "job" "telemetry-mongo-db" "enabled" .Values.jobs.telemetryMongoDb.enabled "store" "mongo") }}
 {{- range $jobs }}
 {{- if .enabled }}
 ---

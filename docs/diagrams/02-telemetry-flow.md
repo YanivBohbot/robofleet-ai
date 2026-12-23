@@ -35,7 +35,7 @@ sequenceDiagram
 
 - Redis keys: `live:v1:robot:{robot_id}` (hash) and `live:v1:last_seen` (sorted set, heartbeats only, `ZADD GT`).
 - Sequence guard: compared inside the Lua script, so a redelivered or out-of-order record can never roll the state back.
-- Commits: every 100 records or 1 s (defaults), plus on shutdown and on partition revoke. Invalid records are logged without their payload and skipped. There is no DLQ yet.
+- Commits: every 100 records or 1 s (defaults), plus on shutdown and on partition revoke. Invalid records, and records a store refuses for good, are logged without their payload and sent to `dlq.telemetry-ingest` (Phase 2 step H4); the offset is committed after the DLQ confirms delivery.
 - Poll: `refetchInterval` 1000 ms; no polling while the browser tab is hidden. A registered robot without a usable hash is shown as `UNKNOWN`.
 - Single writer: only the worker writes `live:v1:*`; the backend reads it read-only (ADR-0007 exception).
 
@@ -45,7 +45,9 @@ sequenceDiagram
 |---|---|
 | Every step drawn above | Implemented |
 | WebSocket push instead of polling (ADR-0010) | Proposed |
-| MongoDB history, DLQ, dedupe by event id, liveness monitor (Phase 2) | Proposed |
+| MongoDB history (Phase 2 steps H1, H2) and dedupe by event id (step H3): see [data-architecture.md](../architecture/data-architecture.md) | Implemented (not drawn above) |
+| DLQ, error classification and jittered backoff (Phase 2 step H4): see [event-architecture.md §5](../architecture/event-architecture.md#5-failures-retries-and-the-dlq) | Implemented (not drawn above) |
+| Liveness monitor (Phase 2) | Proposed |
 | Known limitation: a restarted simulator restarts its sequence at 0, so the guard ignores it until it passes the old value. `pnpm demo` deletes the `live:v1:*` keys before it starts the simulator | Documented limitation (backlog P2-09) |
 
 ## Source of truth

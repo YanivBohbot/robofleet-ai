@@ -2,7 +2,8 @@
 {{- $app := .Values.apps.telemetryWorker }}
 {{- $c := .Values.connections }}
 # Step K4. The telemetry worker's non-secret settings (services/telemetry-worker/README.md), read
-# with `envFrom`. Its only secret, REDIS_PASSWORD, comes from the Secret in the Deployment.
+# with `envFrom`. Its secrets, REDIS_PASSWORD and (Phase 2 step H2) TELEMETRY_MONGO_WRITER_PASSWORD,
+# come from the Secret in the Deployment.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -19,4 +20,15 @@ data:
   WORKER_HEALTH_FILE: /tmp/robofleet-telemetry-worker.health
   TELEMETRY_COMMIT_EVERY_RECORDS: {{ $app.commitEveryRecords | quote }}
   TELEMETRY_COMMIT_INTERVAL_MS: {{ $app.commitIntervalMs | quote }}
+  # Phase 2 step H2: the history store (MongoDB db `telemetry`, collection `samples`). No
+  # credentials in the URL: the worker logs in as telemetry_writer with the Secret's password.
+  TELEMETRY_MONGO_URL: "mongodb://{{ $c.mongoHost }}:{{ $c.mongoPort }}"
+  # The poll batch is the write batch: up to N records, or what came within the wait.
+  TELEMETRY_BATCH_MAX_RECORDS: {{ $app.batchMaxRecords | quote }}
+  TELEMETRY_BATCH_MAX_WAIT_MS: {{ $app.batchMaxWaitMs | quote }}
+  TELEMETRY_MAX_RECORD_BYTES: {{ $app.maxRecordBytes | quote }}
+  # Phase 2 step H3: lifetime of a Redis dedupe:v1:{robot_id}:{event_id} mark.
+  TELEMETRY_DEDUPE_TTL_S: {{ $app.dedupeTtlSeconds | quote }}
+  # Phase 2 step H4: the dead-letter topic (created by the kafka-topics hook Job).
+  TELEMETRY_DLQ_TOPIC: {{ $app.dlqTopic | quote }}
 {{- end }}

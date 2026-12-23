@@ -2,8 +2,12 @@
 {{- $app := .Values.apps.telemetryWorker }}
 {{- /* The probes' check: exit 1 if the heartbeat file is older than argv[1] seconds, or missing. */}}
 {{- $ageCheck := "import os, sys, time; sys.exit(time.time() - os.stat(os.environ['WORKER_HEALTH_FILE']).st_mtime > float(sys.argv[1]))" }}
-# Step K4. The telemetry worker: consumes robot.telemetry.v1 (group telemetry-ingest) and writes the
-# Redis live:v1 read model (ADR-0007). No HTTP and no Service: nothing calls it.
+# Step K4. The telemetry worker: consumes robot.telemetry.v1 (group telemetry-ingest), writes each
+# batch to the MongoDB history (telemetry.samples, Phase 2 step H2) and the Redis live:v1 read model
+# (ADR-0007). No HTTP and no Service: nothing calls it.
+# On a FIRST install the worker starts before the post-install hook Job telemetry-mongo-db has
+# created its user: its start-up check fails (exit 1) and the pod restarts with back-off until the
+# Job is done (the backend waits on its migrations the same way). On upgrades the hook runs first.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -18,7 +22,8 @@ spec:
       {{- include "robofleet.selectorLabels" (dict "root" $ "component" "telemetry-worker") | nindent 6 }}
   # The default rolling update: during a change the old and the new worker are briefly in the
   # consumer group together and Kafka rebalances the partitions between them. Safe: offsets are
-  # committed only after the Redis write, and the sequence guard ignores a replayed record.
+  # committed only after the history insert and the Redis write, the sequence guard ignores a
+  # replayed record, and a replayed document is a duplicate in the history, never a gap.
   template:
     metadata:
       labels:
@@ -28,9 +33,11 @@ spec:
     spec:
       # The worker image's user (uid 10001, K1).
       {{- include "robofleet.appPodSpec" (dict "uid" 10001) | nindent 6 }}
-      # SIGTERM (the image's STOPSIGNAL): the worker finishes the current record, commits its
-      # offsets, closes Kafka and Redis and exits 0 (ADR-0012); a store backoff is interrupted at
-      # once. Normally under 2 s; 30 s covers a slow commit.
+      # SIGTERM (the image's STOPSIGNAL): the worker goes on with the current batch's Redis writes
+      # (its documents are already written) for at most 10 s, commits its offsets, closes Kafka,
+      # MongoDB and Redis and exits 0 (ADR-0012); a store backoff is interrupted at once, and one
+      # store call in flight is bounded by its 5 s timeout. Normally under 2 s; worst case about
+      # 15 s plus the commit, inside 30 s.
       terminationGracePeriodSeconds: 30
       containers:
         - name: telemetry-worker
@@ -45,12 +52,19 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.stores.secretName }}
                   key: redis-password
+            # Phase 2 step H2: telemetry_writer's password (created by the hook Job
+            # telemetry-mongo-db from the same key).
+            - name: TELEMETRY_MONGO_WRITER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.stores.secretName }}
+                  key: telemetry-mongo-writer-password
           # The worker has no HTTP: the probes check the AGE of its heartbeat file, not only that
           # it exists (a stuck loop leaves an old file behind). The image's own Python reads the
           # file's modification time; a missing file is a failure. The argument is the maximum age.
           # - startup: until the first beat (Kafka connection, group join), up to 2 minutes;
           # - readiness: the loop beat in the last {{ $app.healthMaxAgeSeconds.readiness }} s (it beats every 5 s);
-          # - liveness: {{ $app.healthMaxAgeSeconds.liveness }} s, above the longest pause of a Redis outage (values.yaml).
+          # - liveness: {{ $app.healthMaxAgeSeconds.liveness }} s, above the longest pause of a store outage (values.yaml).
           # Each check starts a Python interpreter, so they run every 15 to 30 s, not every second,
           # with a 10 s timeout: under CPU contention (measured: a second release installing) one
           # interpreter start took over 5 s. Liveness needs 3 failures in a row, so one slow start

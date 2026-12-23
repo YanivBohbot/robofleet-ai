@@ -24,12 +24,14 @@ from .application import (
     AssignHandler,
     CommitError,
     ConsumedRecord,
+    Header,
     PartitionKey,
     RevokeHandler,
 )
+from .config import TELEMETRY_TOPIC
 from .logs import get_logger
 
-TELEMETRY_TOPIC = "robot.telemetry.v1"
+__all__ = ["TELEMETRY_TOPIC", "KafkaConsumerError", "KafkaTelemetryConsumer", "consumer_config"]
 
 _log = get_logger("kafka")
 
@@ -48,12 +50,60 @@ def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> di
         # Explicit, so the store-retry budget (application.WorkerOptions) can be checked against
         # it: the worker must call consume() again within this interval or it leaves the group.
         "max.poll.interval.ms": 300_000,
+        # Bound the memory of the pre-fetch queue (librdkafka defaults: 64 MiB queued, 50 MiB per
+        # fetch response), so a burst of large records cannot fill the pod's memory limit before
+        # the worker's own size cap (TELEMETRY_MAX_RECORD_BYTES) sees them. 16 MiB still holds
+        # tens of thousands of telemetry records, far more than one poll batch.
+        "queued.max.messages.kbytes": 16_384,
+        "fetch.max.bytes": 16 * 1024 * 1024,
         # librdkafka's own logs go through the JSON logger (AIOConsumer forwards them to the loop).
         "logger": logging.getLogger("robofleet_telemetry_worker.librdkafka"),
     }
 
 
 AIOConsumerFactory = Callable[[dict[str, Any]], Any]
+
+
+def _header_name(name: Any) -> str:
+    if not isinstance(name, str):
+        raise TypeError("header name is not a str")
+    return name
+
+
+def _header_value(value: Any) -> bytes | None:
+    if value is None or isinstance(value, bytes):
+        return value
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    raise TypeError("header value is not bytes")
+
+
+def _headers(message: Any) -> tuple[tuple[Header, ...], bool]:
+    """The record's headers, and whether they had to be dropped. librdkafka returns None or a list
+    of (str, bytes | None); a str value (never sent by librdkafka, but allowed by the client's
+    type) is encoded. Headers come from any producer: one the client cannot convert (a name that
+    is not UTF-8, a malformed item) must not crash poll_batch, or the record would halt the worker
+    on every restart (security review N1 of H4). They are dropped instead (True), and the record
+    still goes through validation, then the DLQ if it is invalid."""
+    try:
+        raw = message.headers()
+        if not raw:
+            return (), False
+        items = raw.items() if isinstance(raw, dict) else raw
+        headers = tuple((_header_name(name), _header_value(value)) for name, value in items)
+    except (UnicodeError, TypeError, ValueError) as error:
+        _log.warning(
+            "unreadable record headers dropped",
+            extra={
+                "fields": {
+                    "error_type": type(error).__name__,
+                    "partition": message.partition(),
+                    "offset": message.offset(),
+                }
+            },
+        )
+        return (), True
+    return headers, False
 
 
 def _keys(partitions: list[TopicPartition]) -> list[PartitionKey]:
@@ -110,12 +160,17 @@ class KafkaTelemetryConsumer:
                     extra={"fields": {"error": error.str(), "error_code": error.name()}},
                 )
                 continue
+            headers, headers_dropped = _headers(message)
             records.append(
                 ConsumedRecord(
                     topic=message.topic(),
                     partition=message.partition(),
                     offset=message.offset(),
                     value=message.value(),
+                    # Kept for the DLQ record (Phase 2 step H4): key and headers go unchanged.
+                    key=message.key(),
+                    headers=headers,
+                    headers_dropped=headers_dropped,
                 )
             )
         self._raise_if_fatal()

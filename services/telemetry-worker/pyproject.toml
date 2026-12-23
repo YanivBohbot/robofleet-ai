@@ -1,18 +1,22 @@
 [project]
 name = "robofleet-telemetry-worker"
 version = "0.1.0"
-description = "RoboFleet AI telemetry worker: robot.telemetry.v1 -> Redis live:v1 read model (P1-10)."
+description = "RoboFleet AI telemetry worker: robot.telemetry.v1 -> Redis live:v1 read model (P1-10) and the MongoDB telemetry history (P2-01, P2-02)."
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "confluent-kafka==2.16.2",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
+  # Phase 2: the history store setup command (H1) and the async batched writes (H2,
+  # AsyncMongoClient). Same pin as the fleet agent, already in uv.lock.
+  "pymongo==4.20.3",
   "redis==8.2.0",
   "robofleet-event-contracts",
 ]
 
 [project.scripts]
 robofleet-telemetry-worker = "robofleet_telemetry_worker.__main__:main"
+robofleet-telemetry-worker-db = "robofleet_telemetry_worker.mongo_setup:main"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]

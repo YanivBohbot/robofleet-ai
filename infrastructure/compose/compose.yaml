@@ -73,6 +73,17 @@ services:
           --partitions 3 --replication-factor 1 \
           --config retention.ms=86400000 --config cleanup.policy=delete
         $$T --bootstrap-server $$B --describe --topic robot.telemetry.v1
+        # dlq.telemetry-ingest: the telemetry worker's dead letters (Phase 2 step H4), 14 d.
+        # max.message.bytes above the broker's 1 MiB default: an original record of that size plus
+        # the DLQ headers must fit (a larger one goes as a stub). retention.bytes caps the topic at
+        # 512 MiB (64 MiB segments, so at most about 576 MiB on disk): a flood of bad records
+        # then deletes the OLDEST letters before 14 d, instead of filling Kafka's disk.
+        $$T --bootstrap-server $$B --create --if-not-exists --topic dlq.telemetry-ingest \
+          --partitions 1 --replication-factor 1 \
+          --config retention.ms=1209600000 --config cleanup.policy=delete \
+          --config max.message.bytes=1100000 \
+          --config retention.bytes=536870912 --config segment.bytes=67108864
+        $$T --bootstrap-server $$B --describe --topic dlq.telemetry-ingest
     mem_limit: 512m
     restart: 'no'
 
@@ -126,8 +137,12 @@ services:
     mem_limit: 192m
     restart: unless-stopped
 
-  # Fleet agent's document store, read by the official MongoDB MCP server (ADR-0019). Only the
-  # fleet agent's seed command writes it (single writer); the agent reads it through a read-only user.
+  # One MongoDB server, two databases, two owners (single writer per store, ADR-0007):
+  # - `fleet_agent`: the fleet agent's document store, read by the official MongoDB MCP server
+  #   (ADR-0019). Only the fleet agent's seed command writes it; the agent reads it through a
+  #   read-only user.
+  # - `telemetry` (Phase 2): the telemetry history, time-series `samples`. Created by
+  #   `robofleet-telemetry-worker-db`; written only by the telemetry worker as `telemetry_writer`.
   mongo:
     profiles: [infra]
     image: mongo:8.0.40 # 8.0 LTS line; the entrypoint drops to the `mongodb` user

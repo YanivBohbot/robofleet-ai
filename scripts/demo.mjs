@@ -4,7 +4,9 @@
 // yet, so the infrastructure runs in Docker and the apps run on the host, as in development.
 //
 //   1. setup:  infra up (Kafka, PostgreSQL, Redis, MongoDB), migrations, seed (builds the
-//              backend), the fleet agent's own schema and read-only role
+//              backend), the telemetry worker's MongoDB history store and writer user
+//              (`robofleet-telemetry-worker-db`, Phase 2; required: the worker cannot start
+//              without it, so a failure stops the demo), the fleet agent's own schema and read-only role
 //              (`robofleet-fleet-agent-db`) and its MongoDB notes and read-only user
 //              (`robofleet-fleet-agent-mongo-db`, ADR-0019). When one of these two agent steps
 //              fails (variables missing or refused), the demo goes on without the matching tools
@@ -20,7 +22,7 @@
 // Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.
 // Ctrl+C stops the apps (the infrastructure keeps running: `pnpm infra:down` stops it).
 //
-// Options: --skip-setup (no infra up, migrate, seed or fleet agent database steps),
+// Options: --skip-setup (no infra up, migrate, seed, history store or fleet agent database steps),
 //          --keep-live-state (no reset), --no-sim (do not start the simulator),
 //          --no-assistant (do not start the AI assistant, and skip its database steps).
 
@@ -148,6 +150,28 @@ function setupOptional(label, command, missingTools, variables) {
       'the published example passwords also need FLEET_AGENT_ALLOW_DEV_SECRETS=true), then ' +
       're-run it.',
   );
+}
+
+/**
+ * The telemetry worker's MongoDB history store (Phase 2 steps H1 and H2): the time-series
+ * collection and the insert-only user the worker logs in as. Required, unlike the fleet agent's
+ * steps: the worker writes every batch there before it commits, so it cannot run without it.
+ */
+function setupTelemetryHistory() {
+  const label = "Creating the telemetry worker's history store (MongoDB) and its writer user";
+  log(`${label}...`);
+  const command = 'uv run --env-file .env robofleet-telemetry-worker-db';
+  // A constant command line, never user input (see runStep).
+  const result = spawnSync(command, { cwd: ROOT, encoding: 'utf8', shell: true });
+  if (result.status !== 0) {
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
+    console.error(output.split('\n').slice(-5).join('\n'));
+    fail(
+      `${label} failed (exit ${String(result.status)}). Set TELEMETRY_MONGO_ADMIN_URL and ` +
+        'TELEMETRY_MONGO_WRITER_PASSWORD in .env (see .env.example; on a dev machine the ' +
+        'published example passwords also need TELEMETRY_ALLOW_DEV_SECRETS=true), then re-run.',
+    );
+  }
 }
 
 /** The fleet agent's PostgreSQL schema and reader role, then its MongoDB notes and reader user. */
@@ -342,6 +366,7 @@ async function main() {
       '@robofleet/backend',
       'db:seed',
     ]);
+    setupTelemetryHistory();
     if (!options.has('--no-assistant')) {
       setupFleetAgentStores();
     }
