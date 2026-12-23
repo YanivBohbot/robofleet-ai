@@ -17,6 +17,7 @@ the per-robot counter shared by telemetry and heartbeats) and `LiveUpdate.boot_e
 diverge.
 """
 
+import hashlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -51,6 +52,15 @@ class LiveUpdate:
     # payload.boot_epoch (ADR-0018). 0 for a producer older than schema 1.1, which sends none.
     boot_epoch: int = 0
     event_type: str = field(default="", compare=False)
+
+
+def event_digest(update: LiveUpdate) -> str:
+    """A fixed-length fingerprint of what makes an event unique for its robot: (robot_id,
+    boot_epoch, sequence, occurred_at). Stored in the dedupe mark (Phase 2 step H3), so a record
+    that reuses an event_id with other content is a collision, never a silent duplicate. 32 hex
+    characters (128 bits of SHA-256): a fingerprint, not a secret."""
+    identity = f"{update.robot_id}|{update.boot_epoch}|{update.sequence}|{update.occurred_at_ms}"
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()[:32]
 
 
 def format_number(value: float, name: str = "value") -> str:

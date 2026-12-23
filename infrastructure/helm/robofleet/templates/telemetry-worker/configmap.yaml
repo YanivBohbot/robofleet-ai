@@ -27,4 +27,6 @@ data:
   TELEMETRY_BATCH_MAX_RECORDS: {{ $app.batchMaxRecords | quote }}
   TELEMETRY_BATCH_MAX_WAIT_MS: {{ $app.batchMaxWaitMs | quote }}
   TELEMETRY_MAX_RECORD_BYTES: {{ $app.maxRecordBytes | quote }}
+  # Phase 2 step H3: lifetime of a Redis dedupe:v1:{robot_id}:{event_id} mark.
+  TELEMETRY_DEDUPE_TTL_S: {{ $app.dedupeTtlSeconds | quote }}
 {{- end }}

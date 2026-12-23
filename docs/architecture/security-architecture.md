@@ -82,6 +82,11 @@ E-stop is accepted **from any authenticated operator, with no lease required**, 
 - Events: JSON Schema validation at the consumer. Invalid events go to the DLQ and are never partially applied.
 - Payload size limits on HTTP and on Kafka (`message.max.bytes`). Raw video never goes through Kafka.
 
+**Telemetry dedupe residual risks** (Phase 2 step H3, security review of 2026-12-22; Kafka has no authentication or ACLs until Phase 8, so any process that reaches the broker can produce telemetry):
+- **Cross-robot suppression is closed:** the dedupe mark is `dedupe:v1:{robot_id}:{event_id}` and holds a digest of (robot_id, boot_epoch, sequence, occurred_at). A forged event that reuses another robot's id gets another key; one that reuses an id of the same robot with other content is processed and counted as `records_id_collision`.
+- **Same-robot spoofing remains:** a producer that sends a robot's own event, byte for byte or with the same identity fields, before the real one makes the genuine copy a duplicate. Event ids are predictable (seeded simulator, boot epoch in every payload). Only Kafka SASL_SSL with an ACL per producer (§3, Phase 8), and per-robot credentials at the Robotics Gateway (Phase 6), close it.
+- **Filling Redis through marks** (low): about 800 forged events/s with fresh ids (at the measured ~185 bytes per mark) fill the 128 MB `maxmemory` at the default 900 s TTL. Redis then answers `OOM` (`noeviction`), and the worker retries, halts and restarts in a loop, writing duplicate history documents, never losing one; it recovers once the marks expire. Mitigations, Phase 8: an alert on Redis `used_memory`, per-producer quotas on the broker.
+
 ## 6. AI-specific controls (Phase 7)
 
 - Agents call **domain APIs** (or narrow MCP tools that wrap them), never databases directly. Tools are read-only by default.

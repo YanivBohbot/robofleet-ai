@@ -225,6 +225,9 @@ apps:
     batchMaxWaitMs: 200
     # A record value, or its encoded history document, above this size is invalid (skipped).
     maxRecordBytes: 65536
+    # Phase 2 step H3: lifetime in seconds (300-3600) of a Redis `dedupe:v1:{robot_id}:{event_id}` mark. At
+    # 15 events/s, 900 s is about 13,500 keys (about 2.5 MB at the measured ~185 bytes per key), inside Redis' 128 MB.
+    dedupeTtlSeconds: 900
     # The worker rewrites its heartbeat file every 5 s between batches, and stops beating while it
     # waits out a store outage. Worst case between two beats (re-checked in step H2): the 150 s
     # batch deadline, which is counted from the start of the batch and so includes the MongoDB

@@ -1,8 +1,12 @@
 """Application: prepare and apply records, and the consume loop that commits only after the writes.
 
 Ports (implemented by the adapters, faked in the unit tests):
-- `LiveStateStore.apply(update)`: atomic sequence-guarded write of the live:v1 hash. Raises
-  `StoreUnavailableError` (retryable) or `StoreRejectedError` (deterministic, not retryable).
+- `LiveStateStore.apply(update, event_id)`: atomic sequence-guarded write of the live:v1 hash
+  that also marks the event done (`dedupe:v1:{robot_id}:{event_id}` = the event's digest, Phase 2
+  step H3), in the same atomic step, whatever the guard's verdict. Raises `StoreUnavailableError`
+  (retryable) or `StoreRejectedError` (deterministic, not retryable).
+- `LiveStateStore.stored_digests(marks)` (H3): one pipelined round trip; for each
+  (robot_id, event_id), the digest stored by an earlier delivery, or None.
 - `HistoryStore.insert(documents)` (Phase 2 step H2): one unordered bulk insert into
   `telemetry.samples`. Returns the documents it did NOT store, each retryable or not; raises
   `StoreUnavailableError` when the whole call failed transiently (nothing is known), or
@@ -12,6 +16,15 @@ Ports (implemented by the adapters, faked in the unit tests):
 The poll batch is the write batch (H2). Per batch, in this order:
 1. prepare every record of an owned partition: decode, validate, build the live update and the
    history document (invalid and ignored records end here);
+1b. dedupe (H3): a record whose (robot_id, event_id) is already marked done with the SAME digest
+   (`domain.event_digest`: robot_id, boot_epoch, sequence, occurred_at), or that repeats an earlier
+   copy of the same batch with the same digest (the first copy wins), becomes DUPLICATE: no
+   document, no live write. A different digest is an event_id COLLISION (another producer reused
+   the id): counted, logged without payload, and processed normally. A duplicate is still handled
+   in offset order below, so its offset becomes pending only after every record before it IN ITS
+   PARTITION is done (the commit invariant). Across partitions (the same event sent with another
+   key), a copy can be committed as DUPLICATE while the first copy, on another partition, is not
+   yet committed: nothing is lost, the first copy's own offset is redelivered if it fails;
 2. ONE `insert` of all the documents, retried with the bounded backoff below; a partial failure
    retries only the documents that failed;
 3. the live-state write, record by record, in offset order;
@@ -19,7 +32,15 @@ The poll batch is the write batch (H2). Per batch, in this order:
 Commit invariant: an offset is pending only when every side effect of its record is durable (its
 document stored AND its live-state write done). A record whose document was stored but whose live
 write did not happen (stop, deadline rewind, halt, lost partition) is redelivered and stored again:
-a duplicate document, never a gap. Dedupe by event_id (H3) removes most of those duplicates.
+a duplicate document, never a gap. Dedupe by event_id (H3) removes most other duplicates.
+
+Why the dedupe mark is set LAST, by the live write, after the insert: a mark set first, followed
+by a crash before the insert, would make the redelivered record a "duplicate" and lose its
+document for good. Marking last leaves the opposite window, accepted by ADR-0006: a crash, stop,
+halt or lost partition between the insert and the live write leaves the document unmarked, so the
+redelivery writes it again (one duplicate document, never a gap). Other residual duplicates: a
+replay later than TELEMETRY_DEDUPE_TTL_S, and any replay after a Redis restart (no persistence,
+ADR-0007).
 
 Error classification (ADR-0006):
 - invalid record (larger than TELEMETRY_MAX_RECORD_BYTES, undecodable, unsupported MAJOR,
@@ -28,6 +49,11 @@ Error classification (ADR-0006):
   terminal outcome.
   Phase 1 limitation: there is no DLQ yet (Phase 2), so the record is only in the logs.
 - unknown event type: ignored (the topic may carry future event types).
+- dedupe pre-check (H3): connection errors, timeouts, READONLY and OOM are retryable with the same
+  bounded backoff, then a halt (exit 1); a stop during its backoff leaves the batch unwritten and
+  uncommitted. A refusal of the whole check (e.g. NOPERM) is `StoreFatalError`. A wrong-type
+  `dedupe:v1:*` key is not "done": the live write refuses it (WRONGTYPE), a POISON record.
+  INVALID and IGNORED records are neither checked nor marked (nothing is written for them).
 - history store: connection errors and timeouts are retryable, with the same bounded backoff as
   the live store, then a halt (exit 1, decision D4: an outage is never the record's fault, so it
   never goes to a DLQ). A document the history store rejects for good (e.g. a validation error) is
@@ -52,7 +78,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol
@@ -68,6 +94,7 @@ from .domain import (
     HistoryDocument,
     LiveUpdate,
     NonFiniteNumberError,
+    event_digest,
     from_heartbeat,
     from_telemetry,
     history_document,
@@ -83,6 +110,8 @@ _MAX_ERROR_CHARS = 1000
 _MAX_NAMED_RECORDS = 5  # records named in the history-store exit message
 
 PartitionKey = tuple[str, int]
+MarkKey = tuple[str, str]
+"""(robot_id, lower-case event_id): what a dedupe mark is scoped to (H3)."""
 """(topic, partition)."""
 AssignHandler = Callable[[list[PartitionKey]], Awaitable[None]]
 """Called with the partitions this member now owns."""
@@ -98,6 +127,8 @@ class Outcome(StrEnum):
     STALE = "stale"  # guard: (boot_epoch, sequence) not newer than the stored pair
     INVALID = "invalid"
     IGNORED = "ignored"
+    # H3: event_id already marked done, or repeated within the batch: nothing written
+    DUPLICATE = "duplicate"
 
 
 class WriteResult(StrEnum):
@@ -176,8 +207,15 @@ class HistoryStore(Protocol):
 
 
 class LiveStateStore(Protocol):
-    async def apply(self, update: LiveUpdate) -> WriteResult:
-        """APPLIED if written; a STALE* result if the sequence guard refused it."""
+    async def stored_digests(self, marks: Sequence["MarkKey"]) -> list[str | None]:
+        """The digest stored for each (robot_id, event_id), or None (no mark, or a mark of the
+        wrong type, which the live write then refuses). Raises StoreUnavailableError (retryable)
+        or StoreFatalError (the store refuses the check itself)."""
+        ...
+
+    async def apply(self, update: LiveUpdate, event_id: str) -> WriteResult:
+        """APPLIED if written; a STALE* result if the sequence guard refused it. Either way the
+        event is marked done, in the same atomic step."""
         ...
 
     async def close(self) -> None: ...
@@ -242,6 +280,19 @@ class PreparedRecord:
     document: HistoryDocument | None = None
     correlation_id: str | None = None
     event_type: str = ""
+    event_id: str | None = None
+
+
+def _mark_key(item: PreparedRecord) -> MarkKey | None:
+    """The dedupe scope of a record that will be written; None for an invalid or ignored one."""
+    if item.event_id is None or item.document is None or item.update is None:
+        return None
+    return (item.update.robot_id, item.event_id.lower())
+
+
+def _duplicate(item: PreparedRecord) -> PreparedRecord:
+    """A record already done: terminal, nothing to write (no document, no live update)."""
+    return replace(item, outcome=Outcome.DUPLICATE, update=None, document=None)
 
 
 def _where(record: ConsumedRecord) -> dict[str, Any]:
@@ -265,8 +316,12 @@ class RecordProcessor:
         self._max_record_bytes = max_record_bytes
 
     async def process(self, record: ConsumedRecord) -> Outcome:
-        """The live-state path of one record (prepare, then apply), without the history write."""
+        """The live-state path of one record (prepare, then apply), without the history write or
+        the dedupe pre-check (tests of the mapping and of the guard)."""
         return await self.apply(self.prepare(record))
+
+    async def stored_digests(self, marks: Sequence["MarkKey"]) -> list[str | None]:
+        return await self._store.stored_digests(marks)
 
     def prepare(self, record: ConsumedRecord) -> PreparedRecord:
         """Pure CPU work, no I/O. Logs and returns a terminal record when it is invalid or of an
@@ -330,18 +385,19 @@ class RecordProcessor:
             document=document,
             correlation_id=correlation_id,
             event_type=event.event_type,
+            event_id=event.event_id.root,
         )
 
     async def apply(self, prepared: PreparedRecord) -> Outcome:
         """The live-state write of a prepared record (a terminal record returns its outcome).
         StoreUnavailableError (retryable) and StoreRejectedError (poison) propagate."""
-        if prepared.outcome is not None or prepared.update is None:
+        if prepared.outcome is not None or prepared.update is None or prepared.event_id is None:
             return prepared.outcome or Outcome.IGNORED
         update = prepared.update
         where = _where(prepared.record)
         token = correlation_id_var.set(prepared.correlation_id)
         try:
-            result = await self._store.apply(update)
+            result = await self._store.apply(update, prepared.event_id)
             outcome = Outcome.APPLIED if result in _APPLIED else Outcome.STALE
             message = _INFO_LOGS.get(result)
             if message is not None:
@@ -429,7 +485,8 @@ class WorkerOptions:
     # Per-batch deadline, counted from the start of the batch (so the history insert is inside it)
     # and checked between live writes: past it, the rest of the batch is rewound and the loop goes
     # back to consume(). Worst case between two consume() calls: deadline + one retry chain
-    # (150 + 56 s = 206 s; the insert's own chain, at most 56 s, ends before the deadline), under
+    # (150 + 56 s = 206 s; the dedupe check's and the insert's own chains, at most 56 s each, so
+    # 112 s together, end before the deadline), under
     # the consumer's max.poll.interval.ms (300 s, default = half of it), so the group never evicts
     # a worker that is slowly working through a store outage.
     batch_deadline_s: float = 150.0
@@ -440,6 +497,8 @@ class WorkerOptions:
     stop_finish_budget_s: float = 10.0
     # Minimum time between two touches of the health file.
     health_interval_s: float = 5.0
+    # Minimum time between two "worker stats" log lines (the counters of the stop log).
+    stats_interval_s: float = 60.0
 
 
 class TelemetryWorker:
@@ -470,8 +529,10 @@ class TelemetryWorker:
         self._since_commit = 0
         self._last_commit = monotonic()
         self._last_beat: float | None = None
+        self._last_stats = monotonic()
         self.counts: Counter[Outcome] = Counter()
         self.history_documents = 0  # documents the history store confirmed
+        self.id_collisions = 0  # records reusing a marked event_id with other content (H3)
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -493,20 +554,13 @@ class TelemetryWorker:
                 await self._handle_batch(await self._consumer.poll_batch())
                 if self._commit_due():
                     await self._commit()
+                self._log_stats()
         finally:
             # Shutdown or crash: commit what was written (never more), then report.
             await self._commit()
             if self._health is not None:
                 await self._health.clear()
-            _log.info(
-                "worker stopped",
-                extra={
-                    "fields": {
-                        **{f"records_{o.value}": self.counts[o] for o in Outcome},
-                        "history_documents": self.history_documents,
-                    }
-                },
-            )
+            _log.info("worker stopped", extra={"fields": self._stats_fields()})
 
     # --- internals -----------------------------------------------------------------------------
 
@@ -515,6 +569,10 @@ class TelemetryWorker:
             return  # a stop that came during consume(): nothing of this batch is written
         started = self._monotonic()
         prepared = [self._processor.prepare(record) for record in self._owned_records(records)]
+        deduped = await self._drop_duplicates(prepared)
+        if deduped is None:
+            return  # stop requested during a dedupe backoff: nothing of the batch is written
+        prepared = deduped
         poisoned = await self._write_history(prepared)
         if poisoned is None:
             return  # stop requested during a history backoff: the batch is not committed
@@ -561,6 +619,77 @@ class TelemetryWorker:
                     extra={"fields": {"partition": record.partition, "offset": record.offset}},
                 )
         return owned
+
+    async def _drop_duplicates(self, prepared: list[PreparedRecord]) -> list[PreparedRecord] | None:
+        """Turn the records already done into DUPLICATE (H3). One pipelined GET per distinct
+        (robot_id, event_id) of the batch; a record is a duplicate when its digest equals the
+        stored one or, with no stored mark, the one of an earlier copy in this batch (the first
+        copy wins). Another digest is an id collision: counted, logged, processed normally. A
+        wrong-type mark reads as None: the record goes on, and the live write refuses it
+        (WRONGTYPE: a poison record). Returns None when a stop came during a backoff."""
+        result = list(prepared)
+        # The distinct scopes of the batch, in order (dict: insertion-ordered, O(1) membership).
+        keys = list(dict.fromkeys(k for k in map(_mark_key, prepared) if k is not None))
+        if not keys:
+            return result
+        digests = await self._stored_digests_with_retry(keys)
+        if digests is None:
+            return None
+        reference: dict[MarkKey, str] = {k: d for k, d in zip(keys, digests, strict=True) if d}
+        for index, item in enumerate(prepared):
+            key = _mark_key(item)
+            if key is None or item.update is None:
+                continue  # invalid or ignored: nothing will be written, nothing to check
+            digest = event_digest(item.update)
+            known = reference.get(key)
+            if known is None:
+                reference[key] = digest  # the first copy of the batch sets the reference
+            elif known == digest:
+                result[index] = _duplicate(item)
+            else:
+                self.id_collisions += 1
+                _log.warning(
+                    "event_id collision: same robot and event_id, other content; processed",
+                    extra={"fields": _where(item.record)},
+                )
+        duplicates = sum(1 for item in result if item.outcome is Outcome.DUPLICATE)
+        if duplicates:
+            _log.info(
+                "duplicate records skipped",
+                extra={"fields": {"records": duplicates, "batch_records": len(result)}},
+            )
+        return result
+
+    async def _stored_digests_with_retry(self, keys: list[MarkKey]) -> list[str | None] | None:
+        delay = self._options.retry_initial_delay_s
+        attempts = self._options.retry_max_attempts
+        for attempt in range(1, attempts + 1):
+            try:
+                digests = await self._processor.stored_digests(keys)
+            except StoreUnavailableError as error:
+                if attempt == attempts:
+                    raise WorkerFatalError(
+                        f"dedupe check unavailable after {attempts} attempts: {_cap(str(error))}"
+                    ) from error
+                _log.warning(
+                    "dedupe check unavailable, retrying",
+                    extra={
+                        "fields": {
+                            "attempt": attempt,
+                            "max_attempts": attempts,
+                            "retry_in_s": delay,
+                            "error": _cap(str(error)),
+                        }
+                    },
+                )
+                if await self._stopped_within(delay):
+                    return None
+                delay = min(delay * 2, self._options.retry_max_delay_s)
+                continue
+            if len(digests) != len(keys):
+                raise StoreFatalError("dedupe check returned a wrong number of replies")
+            return digests
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def _write_history(
         self, prepared: list[PreparedRecord]
@@ -765,6 +894,19 @@ class TelemetryWorker:
             "partitions lost" if lost else "partitions revoked",
             extra={"fields": {"partitions": [f"{t}[{p}]" for t, p in partitions]}},
         )
+
+    def _stats_fields(self) -> dict[str, int]:
+        return {
+            **{f"records_{o.value}": self.counts[o] for o in Outcome},
+            "history_documents": self.history_documents,
+            "records_id_collision": self.id_collisions,
+        }
+
+    def _log_stats(self) -> None:
+        now = self._monotonic()
+        if now - self._last_stats >= self._options.stats_interval_s:
+            self._last_stats = now
+            _log.info("worker stats", extra={"fields": self._stats_fields()})
 
     async def _beat(self) -> None:
         if self._health is None:

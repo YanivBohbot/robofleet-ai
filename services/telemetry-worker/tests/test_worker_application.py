@@ -539,7 +539,7 @@ def test_a_store_rejection_halts_on_a_poison_record_after_committing_the_writes(
 
 def test_an_unexpected_error_is_a_poison_record_too() -> None:
     class BrokenStore(FakeStore):
-        async def apply(self, update: LiveUpdate) -> WriteResult:
+        async def apply(self, update: LiveUpdate, event_id: str) -> WriteResult:
             raise TypeError("bug")
 
     consumer = FakeConsumer([[record(telemetry_event(sequence=1), 0)]])

@@ -42,6 +42,7 @@ from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
 from robofleet_telemetry_worker.application import (
     DocumentFailure,
     Outcome,
+    PoisonRecordError,
     RecordProcessor,
     StoreRejectedError,
     StoreUnavailableError,
@@ -49,7 +50,7 @@ from robofleet_telemetry_worker.application import (
     WorkerOptions,
     WriteResult,
 )
-from robofleet_telemetry_worker.domain import LiveUpdate
+from robofleet_telemetry_worker.domain import LiveUpdate, event_digest
 from robofleet_telemetry_worker.kafka_consumer import (
     TELEMETRY_TOPIC,
     KafkaTelemetryConsumer,
@@ -62,6 +63,7 @@ from robofleet_telemetry_worker.mongo_store import (
     create_mongo_client,
 )
 from robofleet_telemetry_worker.redis_store import (
+    DEFAULT_DEDUPE_TTL_S,
     LAST_SEEN_KEY,
     RedisLiveStateStore,
     create_redis_client,
@@ -381,14 +383,20 @@ def test_lua_script_guards_the_sequence_atomically(
         try:
             await store.check()
             return [
-                await store.apply(_update(5, set={"x_m": "1.0", "temperature_c": "40.0"})),
-                await store.apply(_update(5, set={"x_m": "9.0"})),  # replay
-                await store.apply(_update(4, set={"x_m": "9.0"})),  # older
-                await store.apply(_update(10, set={"x_m": "2.0"}, delete=["temperature_c"])),
-                await store.apply(_update(9, set={"x_m": "9.0"})),  # "9" > "10" as text only
-                await store.apply(_update(big, score=2_000)),
-                await store.apply(_update(big + 1, score=1_000)),  # ZADD GT keeps 2000
-                await store.apply(_update(big, set={"x_m": "9.0"})),
+                await store.apply(
+                    _update(5, set={"x_m": "1.0", "temperature_c": "40.0"}), _event_id()
+                ),
+                await store.apply(_update(5, set={"x_m": "9.0"}), _event_id()),  # replay
+                await store.apply(_update(4, set={"x_m": "9.0"}), _event_id()),  # older
+                await store.apply(
+                    _update(10, set={"x_m": "2.0"}, delete=["temperature_c"]), _event_id()
+                ),
+                await store.apply(
+                    _update(9, set={"x_m": "9.0"}), _event_id()
+                ),  # "9" > "10" as text only
+                await store.apply(_update(big, score=2_000), _event_id()),
+                await store.apply(_update(big + 1, score=1_000), _event_id()),  # ZADD GT keeps 2000
+                await store.apply(_update(big, set={"x_m": "9.0"}), _event_id()),
             ]
         finally:
             await store.close()
@@ -405,7 +413,7 @@ def _apply_all(redis_url: str, updates: list[LiveUpdate]) -> list[WriteResult]:
     async def scenario() -> list[WriteResult]:
         store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
         try:
-            return [await store.apply(update) for update in updates]
+            return [await store.apply(update, _event_id()) for update in updates]
         finally:
             await store.close()
 
@@ -508,9 +516,13 @@ def test_lua_script_reports_a_stale_sequence_with_a_newer_event_time(
         try:
             seen = {"last_seen_at": "1970-01-01T00:00:10Z"}  # 10_000 ms
             return [
-                await store.apply(_update(50, at_ms=10_000, set=seen)),
-                await store.apply(_update(40, at_ms=9_000)),  # out of order: plain stale
-                await store.apply(_update(3, at_ms=20_000)),  # newer event, lower sequence
+                await store.apply(_update(50, at_ms=10_000, set=seen), _event_id()),
+                await store.apply(
+                    _update(40, at_ms=9_000), _event_id()
+                ),  # out of order: plain stale
+                await store.apply(
+                    _update(3, at_ms=20_000), _event_id()
+                ),  # newer event, lower sequence
             ]
         finally:
             await store.close()
@@ -536,7 +548,7 @@ def test_lua_script_refuses_wrong_key_types_before_any_write(
                 _update(0, robot_id="rbt-epoch", set={"x_m": "2.0"}, epoch=BOOT_2),
             ):
                 try:
-                    await store.apply(update)
+                    await store.apply(update, _event_id())
                 except StoreRejectedError as error:
                     errors.append(str(error))
         finally:
@@ -555,6 +567,104 @@ def test_lua_script_refuses_wrong_key_types_before_any_write(
     assert sync_redis.hget("live:v1:robot:rbt-epoch", "last_boot_epoch") == str(BOOT_1)
     assert sync_redis.hget("live:v1:robot:rbt-epoch", "x_m") == "1.0"
     assert sync_redis.get("live:v1:robot:rbt-wrong") == "not a hash"
+
+
+def test_lua_script_refuses_a_wrong_type_dedupe_key_before_any_write(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    event_id = _event_id()
+    sync_redis.rpush(f"dedupe:v1:rbt-wt:{event_id}", "not a string")
+
+    async def scenario() -> list[str | None]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            done = await store.stored_digests([("rbt-wt", event_id)])
+            with pytest.raises(StoreRejectedError, match="WRONGTYPE"):
+                await store.apply(
+                    _update(1, robot_id="rbt-wt", set={"x_m": "1.0"}, score=5), event_id
+                )
+            return done
+        finally:
+            await store.close()
+
+    # The pre-check reads a wrong-type mark as "not done" (its GET answers WRONGTYPE, alone), so
+    # the script sees it and refuses it.
+    assert asyncio.run(scenario()) == [None]
+    assert sync_redis.exists("live:v1:robot:rbt-wt") == 0
+    assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-wt") is None
+    assert sync_redis.type(f"dedupe:v1:rbt-wt:{event_id}") == "list"
+
+
+def test_lua_script_marks_the_event_done_on_every_verdict_with_its_ttl(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    ids = [_event_id() for _ in range(4)]
+    marks = [("rbt-lua", event_id) for event_id in ids]
+    updates = [_update(5, epoch=BOOT_2), _update(4, epoch=BOOT_2), _update(9, epoch=BOOT_1)]
+
+    async def scenario() -> tuple[list[WriteResult], list[str | None]]:
+        store = RedisLiveStateStore(
+            create_redis_client(redis_url, REDIS_PASSWORD), dedupe_ttl_s=300
+        )
+        try:
+            before = await store.stored_digests(marks)
+            assert before == [None] * 4
+            results = [  # applied, stale, old epoch
+                await store.apply(update, event_id.upper())  # the key lower-cases the id
+                for update, event_id in zip(updates, ids, strict=False)
+            ]
+            return results, await store.stored_digests(marks)
+        finally:
+            await store.close()
+
+    results, after = asyncio.run(scenario())
+    assert results == [A, S, OLD]
+    # The refused ones are marked too; the 4th was never applied. Each mark holds its digest.
+    assert after == [*(event_digest(u) for u in updates), None]
+    for event_id in ids[:3]:
+        key = f"dedupe:v1:rbt-lua:{event_id}"
+        assert 0 < sync_redis.ttl(key) <= 300
+    # Sizing of TELEMETRY_DEDUPE_TTL_S (config.py): one mark's memory, measured.
+    usage = sync_redis.memory_usage(f"dedupe:v1:rbt-lua:{ids[0]}")
+    print(f"MEMORY USAGE of one dedupe key: {usage} bytes")
+    assert usage is not None
+    assert usage <= 150
+    # The real cost, overhead and TTL entry included: used_memory before and after 10,000 marks.
+    count = 10_000
+    before = int(sync_redis.info("memory")["used_memory"])
+    pipe = sync_redis.pipeline(transaction=False)
+    for _ in range(count):
+        pipe.set(f"dedupe:v1:rbt-wh1-001:{_event_id()}", "0" * 32, nx=True, ex=300)
+    pipe.execute()
+    per_key = (int(sync_redis.info("memory")["used_memory"]) - before) / count
+    print(f"used_memory per dedupe key over {count} keys: {per_key:.1f} bytes")
+    assert per_key <= 250  # measured about 185 (2026-12-22); the docs' sizing assumes it
+
+
+def test_a_full_redis_is_retryable_and_writes_nothing(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """maxmemory with noeviction (the compose and Helm setting): writes answer OOM, which must stay
+    StoreUnavailableError (retried, then a halt), never a poison record."""
+    event_id = _event_id()
+
+    async def scenario() -> list[str | None]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            with pytest.raises(StoreUnavailableError, match="OutOfMemoryError"):
+                await store.apply(_update(1, robot_id="rbt-oom", set={"x_m": "1.0"}), event_id)
+            return await store.stored_digests([("rbt-oom", event_id)])  # reads still work
+        finally:
+            await store.close()
+
+    sync_redis.config_set("maxmemory-policy", "noeviction")
+    sync_redis.config_set("maxmemory", "1")
+    try:
+        done = asyncio.run(scenario())
+    finally:
+        sync_redis.config_set("maxmemory", "0")
+    assert done == [None]
+    assert sync_redis.exists("live:v1:robot:rbt-oom", f"dedupe:v1:rbt-oom:{event_id}") == 0
 
 
 def test_wrong_redis_password_fails_the_startup_check(redis_url: str) -> None:
@@ -735,8 +845,8 @@ def test_a_restarted_worker_resumes_from_the_committed_offset(
     assert _committed(bootstrap, group, topic) == 6
 
 
-def test_uncommitted_records_are_redelivered_and_turn_stale(
-    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+def test_uncommitted_records_are_redelivered_and_dropped_as_duplicates(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
 ) -> None:
     topic, group = "it.crash.v1", "it-crash"
     _create_topic(bootstrap, topic)
@@ -764,10 +874,150 @@ def test_uncommitted_records_are_redelivered_and_turn_stale(
         )
     )
 
-    # At-least-once: the batch comes back, and the sequence guard makes it a no-op.
-    assert again.counts == {Outcome.STALE: 3}
+    # At-least-once: the batch comes back, and dedupe (H3) drops it before any write.
+    assert again.counts == {Outcome.DUPLICATE: 3}
+    assert again.history_documents == 0
     assert sync_redis.hgetall("live:v1:robot:rbt-it-c") == state
+    assert len(mongo.samples()) == 3
     assert _committed(bootstrap, group, topic) == 3
+
+
+def _seek_group_to_start(bootstrap: str, group: str, topic: str) -> None:
+    """Commit offset 0 on every partition for a group with no active member: its next member
+    reads the topic again from the start (the "seek back" of the H3 acceptance)."""
+    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group})
+    try:
+        consumer.commit(
+            offsets=[TopicPartition(topic, p, 0) for p in range(PARTITIONS)], asynchronous=False
+        )
+    finally:
+        consumer.close()
+
+
+def test_replaying_the_same_records_twice_writes_nothing_and_counts_duplicates(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
+) -> None:
+    """Phase 2 step H3 acceptance: replay the same records (seek the group back to 0) -> no new
+    document, no live change, duplicate counter = number of records, and the marks have a TTL."""
+    topic, group = "it.dedupe-replay.v1", "it-dedupe-replay"
+    _create_topic(bootstrap, topic)
+    robots = ["rbt-it-d1", "rbt-it-d2", "rbt-it-d3"]
+    events = [telemetry_event(robot_id=robots[n % 3], sequence=n) for n in range(1, 31)] + [
+        heartbeat_event(robot_id=robots[0], sequence=100)
+    ]
+    _produce(bootstrap, topic, events)
+    first = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 31
+        )
+    )
+    assert first.counts == {Outcome.APPLIED: 31}
+    documents_before = len(mongo.samples())
+    assert documents_before == 31
+    live_before = {robot: sync_redis.hgetall(f"live:v1:robot:{robot}") for robot in robots}
+    seen_before = sync_redis.zrange(LAST_SEEN_KEY, 0, -1, withscores=True)
+
+    _seek_group_to_start(bootstrap, group, topic)
+    assert _committed(bootstrap, group, topic) == 0
+    replay = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 31
+        )
+    )
+
+    assert replay.counts == {Outcome.DUPLICATE: 31}
+    assert replay.history_documents == 0
+    assert len(mongo.samples()) == documents_before
+    assert {r: sync_redis.hgetall(f"live:v1:robot:{r}") for r in robots} == live_before
+    assert sync_redis.zrange(LAST_SEEN_KEY, 0, -1, withscores=True) == seen_before
+    assert _committed(bootstrap, group, topic) == 31
+    for value in events:
+        event = json.loads(value)
+        key = f"dedupe:v1:{event['payload']['robot_id']}:{event['event_id']}"
+        assert len(sync_redis.get(key) or "") == 32  # the event's digest
+        assert 0 < sync_redis.ttl(key) <= DEFAULT_DEDUPE_TTL_S
+
+
+def test_copies_of_an_event_id_in_one_run_are_written_once(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
+) -> None:
+    topic, group = "it.dedupe-batch.v1", "it-dedupe-batch"
+    _create_topic(bootstrap, topic)
+    copied = telemetry_event(robot_id="rbt-it-copy", sequence=1)
+    _produce(
+        bootstrap,
+        topic,
+        [copied, copied, telemetry_event(robot_id="rbt-it-copy", sequence=2), copied],
+    )
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 4
+        )
+    )
+
+    assert worker.counts == {Outcome.APPLIED: 2, Outcome.DUPLICATE: 2}
+    assert sorted(d["sequence"] for d in mongo.samples()) == [1, 2]
+    assert sync_redis.hget("live:v1:robot:rbt-it-copy", "last_sequence") == "2"
+    assert _committed(bootstrap, group, topic) == 4
+
+
+def test_a_reused_event_id_never_suppresses_another_robot_or_other_content(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
+) -> None:
+    """Security review S1: the mark is scoped to the robot and holds the event's digest."""
+    topic, group = "it.dedupe-scope.v1", "it-dedupe-scope"
+    _create_topic(bootstrap, topic)
+    shared = {"event_id": _event_id()}
+    _produce(
+        bootstrap,
+        topic,
+        [
+            telemetry_event(robot_id="rbt-it-x", sequence=1, envelope=shared),
+            telemetry_event(robot_id="rbt-it-y", sequence=1, envelope=shared),  # other robot
+            telemetry_event(robot_id="rbt-it-x", sequence=2, envelope=shared),  # other content
+        ],
+    )
+
+    worker = asyncio.run(
+        _run_worker(
+            bootstrap, redis_url, topic=topic, group=group, until=lambda w: _processed(w) == 3
+        )
+    )
+
+    assert worker.counts == {Outcome.APPLIED: 3}
+    assert worker.id_collisions == 1
+    assert sorted((d["meta"]["robot_id"], d["sequence"]) for d in mongo.samples()) == [
+        ("rbt-it-x", 1),
+        ("rbt-it-x", 2),
+        ("rbt-it-y", 1),
+    ]
+    assert sync_redis.hget("live:v1:robot:rbt-it-x", "last_sequence") == "2"
+    assert sync_redis.hget("live:v1:robot:rbt-it-y", "last_sequence") == "1"
+
+
+def test_a_wrong_type_dedupe_key_halts_the_worker_as_a_poison_record(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    topic, group = "it.dedupe-wrongtype.v1", "it-dedupe-wrongtype"
+    _create_topic(bootstrap, topic)
+    event_id = _event_id()
+    sync_redis.hset(f"dedupe:v1:rbt-it-wt:{event_id}", mapping={"not": "a string"})
+    _produce(
+        bootstrap,
+        topic,
+        [telemetry_event(robot_id="rbt-it-wt", sequence=1, envelope={"event_id": event_id})],
+    )
+
+    with pytest.raises(PoisonRecordError, match="WRONGTYPE"):
+        asyncio.run(
+            _run_worker(bootstrap, redis_url, topic=topic, group=group, until=lambda w: False)
+        )
+
+    # Not skipped as a "duplicate" (EXISTS would have): refused by the script before any write.
+    assert sync_redis.exists("live:v1:robot:rbt-it-wt") == 0
+    assert sync_redis.type(f"dedupe:v1:rbt-it-wt:{event_id}") == "hash"
+    assert _committed(bootstrap, group, topic) == 0
 
 
 def _produce_to_partitions(bootstrap: str, topic: str, records: list[tuple[int, bytes]]) -> None:
