@@ -48,6 +48,12 @@ def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> di
         # Explicit, so the store-retry budget (application.WorkerOptions) can be checked against
         # it: the worker must call consume() again within this interval or it leaves the group.
         "max.poll.interval.ms": 300_000,
+        # Bound the memory of the pre-fetch queue (librdkafka defaults: 64 MiB queued, 50 MiB per
+        # fetch response), so a burst of large records cannot fill the pod's memory limit before
+        # the worker's own size cap (TELEMETRY_MAX_RECORD_BYTES) sees them. 16 MiB still holds
+        # tens of thousands of telemetry records, far more than one poll batch.
+        "queued.max.messages.kbytes": 16_384,
+        "fetch.max.bytes": 16 * 1024 * 1024,
         # librdkafka's own logs go through the JSON logger (AIOConsumer forwards them to the loop).
         "logger": logging.getLogger("robofleet_telemetry_worker.librdkafka"),
     }

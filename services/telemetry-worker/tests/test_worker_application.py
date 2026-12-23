@@ -15,6 +15,7 @@ from worker_fakes import (
     EXAMPLES,
     TOPIC,
     FakeConsumer,
+    FakeHistory,
     FakeStore,
     fixed_now,
     heartbeat_event,
@@ -72,7 +73,14 @@ def _worker(
     options: WorkerOptions = FAST,
     health: FakeHealth | None = None,
 ) -> TelemetryWorker:
-    return TelemetryWorker(consumer, _processor(store), stop=stop, options=options, health=health)
+    return TelemetryWorker(
+        consumer,
+        _processor(store),
+        history=FakeHistory(),
+        stop=stop,
+        options=options,
+        health=health,
+    )
 
 
 async def _run_until_drained(worker: TelemetryWorker, consumer: FakeConsumer) -> None:
@@ -440,6 +448,7 @@ def test_a_batch_past_its_deadline_rewinds_the_rest_instead_of_skipping_it() -> 
     worker = TelemetryWorker(
         consumer,
         _processor(store),
+        history=FakeHistory(),
         stop=asyncio.Event(),
         options=_options(batch_deadline_s=150.0),
         monotonic=lambda: now[0],

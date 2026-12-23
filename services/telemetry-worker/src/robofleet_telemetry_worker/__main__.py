@@ -2,13 +2,17 @@
 
     uv run --env-file .env robofleet-telemetry-worker
 
-Consumes robot.telemetry.v1 and maintains the Redis live:v1 read model. Logs are JSON lines on
-stderr. Exit codes:
+Consumes robot.telemetry.v1, writes each batch's history documents to MongoDB
+(`telemetry.samples`, Phase 2 step H2), then maintains the Redis live:v1 read model. Logs are JSON
+lines on stderr. Exit codes:
 - 0: clean shutdown (SIGTERM/SIGINT, or Ctrl+C/Ctrl+Break on Windows);
-- 1: Redis unreachable at startup or for longer than the retry budget, or a fatal Kafka client
-  error (a broker outage is not one: librdkafka keeps reconnecting and the worker keeps waiting);
-- 2: configuration error;
-- 3: poison record (a non-retryable error on one record; Phase 2 sends it to the DLQ instead).
+- 1: Redis or MongoDB unreachable at startup or for longer than the retry budget, MongoDB refusing
+  the writer (credentials, rights), an unexpected error (logged by its class only), or a fatal
+  Kafka client error (a broker outage is not one:
+  librdkafka keeps reconnecting and the worker keeps waiting);
+- 2: configuration error (TELEMETRY_MONGO_WRITER_PASSWORD missing included);
+- 3: poison record (a non-retryable error on one record, a rejected history document included;
+  Phase 2 step H4 sends it to the DLQ instead).
 """
 
 import asyncio
@@ -23,6 +27,7 @@ from . import __version__
 from .application import (
     PoisonRecordError,
     RecordProcessor,
+    StoreFatalError,
     StoreUnavailableError,
     TelemetryWorker,
     WorkerFatalError,
@@ -32,6 +37,7 @@ from .config import WorkerSettings, describe_errors
 from .health import HealthFile
 from .kafka_consumer import KafkaConsumerError, KafkaTelemetryConsumer, consumer_config
 from .logs import configure_logging, get_logger, set_run_id
+from .mongo_store import MongoHistoryStore, create_mongo_client
 from .redis_store import RedisLiveStateStore, create_redis_client
 from .shutdown import install_stop_handlers
 
@@ -42,7 +48,7 @@ EXIT_POISON_RECORD = 3
 _log = get_logger("main")
 
 
-async def run(settings: WorkerSettings) -> int:
+async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
     # Worker-level log lines carry this run id; record-level lines carry the event's own id.
     set_run_id(str(uuid.uuid4()))
     stop = asyncio.Event()
@@ -51,8 +57,13 @@ async def run(settings: WorkerSettings) -> int:
     store = RedisLiveStateStore(
         create_redis_client(settings.redis_url, settings.redis_password_value())
     )
+    history = MongoHistoryStore(
+        create_mongo_client(settings.telemetry_mongo_url, mongo_writer_password)
+    )
     consumer = KafkaTelemetryConsumer(
-        consumer_config(settings.kafka_bootstrap_servers, settings.telemetry_group_id, client_id)
+        consumer_config(settings.kafka_bootstrap_servers, settings.telemetry_group_id, client_id),
+        batch_size=settings.telemetry_batch_max_records,
+        poll_timeout_s=settings.telemetry_batch_max_wait_ms / 1000,
     )
     _log.info(
         "worker starting",
@@ -62,6 +73,11 @@ async def run(settings: WorkerSettings) -> int:
                 "bootstrap_servers": settings.kafka_bootstrap_servers,
                 "group_id": settings.telemetry_group_id,
                 "redis_url": settings.redis_url,  # never carries credentials (validated)
+                # The hosts only: the URL's options are not logged (validated: no credentials).
+                "mongo_hosts": settings.mongo_hosts(),
+                "batch_max_records": settings.telemetry_batch_max_records,
+                "batch_max_wait_ms": settings.telemetry_batch_max_wait_ms,
+                "max_record_bytes": settings.telemetry_max_record_bytes,
                 "health_file": str(settings.worker_health_file),
             }
         },
@@ -70,7 +86,8 @@ async def run(settings: WorkerSettings) -> int:
         _log.warning("KAFKA_BOOTSTRAP_SERVERS uses localhost; prefer 127.0.0.1 (ADR-0013)")
     worker = TelemetryWorker(
         consumer,
-        RecordProcessor(store),
+        RecordProcessor(store, max_record_bytes=settings.telemetry_max_record_bytes),
+        history=history,
         stop=stop,
         options=WorkerOptions(
             commit_every_records=settings.telemetry_commit_every_records,
@@ -80,16 +97,18 @@ async def run(settings: WorkerSettings) -> int:
     )
     try:
         await store.check()
+        await history.check()
         await worker.run()
     except PoisonRecordError as error:
         _log.error("worker halted on a poison record", extra={"fields": {"error": str(error)}})
         return EXIT_POISON_RECORD
-    except (StoreUnavailableError, WorkerFatalError, KafkaConsumerError) as error:
+    except (StoreUnavailableError, StoreFatalError, WorkerFatalError, KafkaConsumerError) as error:
         _log.error("worker failed", extra={"fields": {"error": str(error)}})
         return EXIT_FAILURE
     finally:
         await consumer.close()
         await store.close()
+        await history.close()
         remove_handlers()
     return 0
 
@@ -102,7 +121,20 @@ def main() -> int:
         for line in describe_errors(error):
             print(f"{_PROG}: error: {line}", file=sys.stderr)
         return EXIT_CONFIG
-    return asyncio.run(run(settings))
+    mongo_writer_password = settings.mongo_writer_password_value()
+    if mongo_writer_password is None:
+        print(f"{_PROG}: error: TELEMETRY_MONGO_WRITER_PASSWORD is not set", file=sys.stderr)
+        return EXIT_CONFIG
+    try:
+        return asyncio.run(run(settings, mongo_writer_password))
+    except Exception as error:
+        # An unexpected error (a bug, an unclassified library error): the error class only. Its
+        # text, or a traceback, could quote a server reply or a payload.
+        _log.error(
+            "worker failed: unexpected error",
+            extra={"fields": {"error_type": type(error).__name__}},
+        )
+        return EXIT_FAILURE
 
 
 if __name__ == "__main__":

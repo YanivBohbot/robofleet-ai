@@ -1,4 +1,5 @@
-"""Domain: map a validated telemetry or heartbeat event to a `live:v1` hash update. Pure, no I/O.
+"""Domain: map a validated telemetry or heartbeat event to a `live:v1` hash update, and to its
+`telemetry.samples` history document (`history_document`, Phase 2 step H2). Pure, no I/O.
 
 Encoding rules (data-architecture.md, "Redis key contract live:v1"; read-models/live.v1):
 - numbers are decimal strings (never NaN or inf), booleans "true"/"false", timestamps RFC 3339 UTC
@@ -20,6 +21,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
@@ -28,6 +30,7 @@ from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotT
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _POSE_FIELDS = ("x_m", "y_m", "yaw_rad")
 _MISSION_FIELDS = ("mission_id", "mission_progress_percent")
+MAX_BSON_INT64 = 2**63 - 1
 
 
 class NonFiniteNumberError(ValueError):
@@ -140,6 +143,108 @@ def from_telemetry(event: RobotTelemetryReceived, now: datetime) -> LiveUpdate:
         boot_epoch=_boot_epoch(payload.boot_epoch),
         event_type=event.event_type,
     )
+
+
+HistoryDocument = dict[str, Any]
+
+
+def _parse_occurred_at(timestamp: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(timestamp)
+    except ValueError as error:
+        raise ValueError(f"occurred_at is not a valid date: {error}") from error
+    return moment.astimezone(UTC)
+
+
+def _finite(value: Any, name: str) -> None:
+    """Raise NonFiniteNumberError for a NaN or infinite float anywhere inside `value`."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise NonFiniteNumberError(f"{name} is not a finite number")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _finite(item, f"{name}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _finite(item, f"{name}[{index}]")
+
+
+def _telemetry_measurements(event: RobotTelemetryReceived) -> HistoryDocument:
+    """The payload's measurements as top-level fields with fixed names (`null` = unknown). The
+    arrays keep their items as sub-documents, dumped in JSON mode (enums as their value)."""
+    payload = event.payload
+    pose, velocity, mission = payload.pose, payload.velocity, payload.mission
+    return {
+        "x_m": None if pose is None else pose.x_m,
+        "y_m": None if pose is None else pose.y_m,
+        "yaw_rad": None if pose is None else pose.yaw_rad,
+        "linear_x_mps": None if velocity is None else velocity.linear_x_mps,
+        "angular_z_radps": None if velocity is None else velocity.angular_z_radps,
+        "acceleration_mps2": payload.acceleration_mps2,
+        "battery_percentage": payload.battery.percentage,
+        "charging": payload.battery.charging,
+        "battery_voltage_v": payload.battery.voltage_v,
+        "temperature_c": payload.temperature_c,
+        "cpu_percent": payload.system.cpu_percent,
+        "memory_percent": payload.system.memory_percent,
+        "network_latency_ms": payload.system.network_latency_ms,
+        "link_quality_percent": payload.connectivity.link_quality_percent,
+        "transport": (
+            None if payload.connectivity.transport is None else payload.connectivity.transport.value
+        ),
+        "operational_status": (
+            None if payload.operational_status is None else payload.operational_status.value
+        ),
+        "mission_id": None if mission is None else mission.mission_id.root,
+        "mission_progress_percent": None if mission is None else mission.progress_percent,
+        "motors": (
+            None
+            if payload.motors is None
+            else [motor.model_dump(mode="json") for motor in payload.motors]
+        ),
+        "joint_states": (
+            None
+            if payload.joint_states is None
+            else [joint.model_dump(mode="json") for joint in payload.joint_states]
+        ),
+        "error_codes": [code.root for code in payload.error_codes],
+        "sensor_faults": list(payload.sensor_faults),
+    }
+
+
+def history_document(
+    event: RobotTelemetryReceived | RobotHeartbeatReceived, ingested_at: datetime
+) -> HistoryDocument:
+    """The `telemetry.samples` document of one validated event (Phase 2 step H2).
+
+    Shape: `{ ingested_at, occurred_at, event_id, event_type, meta: { robot_id, schema_version },
+    sequence, boot_epoch, ...measurements }`. `ingested_at` is the time-series time field (the
+    worker's clock, D3); `occurred_at` is a BSON date too, so the `{ meta.robot_id, occurred_at }`
+    index can serve a robot's history by event time. Every key is a fixed name, never one read
+    from the untrusted payload. A heartbeat carries no measurements: its document only marks that
+    the robot was heard, so a gap in the history stays visible.
+
+    Raises ValueError (the record is then invalid) for a naive clock, a calendar-invalid date, a
+    sequence beyond a BSON int64, or a NaN or infinite number anywhere in the document.
+    """
+    if ingested_at.tzinfo is None:
+        raise ValueError("ingested_at must be timezone-aware")
+    payload = event.payload
+    if payload.sequence > MAX_BSON_INT64:
+        raise ValueError("sequence does not fit in a BSON 64-bit integer")
+    document: HistoryDocument = {
+        "ingested_at": ingested_at.astimezone(UTC),
+        "occurred_at": _parse_occurred_at(event.occurred_at.root),
+        "event_id": event.event_id.root,
+        "event_type": event.event_type,
+        "meta": {"robot_id": payload.robot_id.root, "schema_version": event.schema_version},
+        "sequence": payload.sequence,
+        "boot_epoch": _boot_epoch(payload.boot_epoch),
+    }
+    if isinstance(event, RobotTelemetryReceived):
+        document.update(_telemetry_measurements(event))
+    for name, value in document.items():
+        _finite(value, name)
+    return document
 
 
 def from_heartbeat(event: RobotHeartbeatReceived, now: datetime) -> LiveUpdate:

@@ -1,12 +1,16 @@
-"""Telemetry worker against a real broker and a real Redis (Testcontainers, needs Docker).
+"""Telemetry worker against a real broker, a real Redis and a real MongoDB (Testcontainers,
+needs Docker).
 
     uv run pytest -m integration -k telemetry
 
 Images match infrastructure/compose: `apache/kafka:4.4.0` (generic DockerContainer, see the
-simulator's test_kafka_integration.py and ADR-0013 finding 8) and `redis:8.12.0-alpine` with
-`--requirepass`, so password auth is exercised. Both are published on 127.0.0.1 only.
+simulator's test_kafka_integration.py and ADR-0013 finding 8), `redis:8.12.0-alpine` with
+`--requirepass`, so password auth is exercised, and `mongo:8.0.40 --noscripting`, prepared by the
+setup command (`apply_all`), so the worker logs in as the insert-only `telemetry_writer`. All are
+published on 127.0.0.1 only.
 
-Each test uses its own topic and consumer group, so tests do not see each other's records.
+Each test uses its own topic and consumer group, so tests do not see each other's records. The
+`telemetry.samples` collection is emptied before each test that reads it.
 """
 
 import asyncio
@@ -19,6 +23,8 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -27,11 +33,14 @@ import redis
 from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic  # type: ignore[attr-defined]
 from jsonschema import Draft202012Validator
+from pymongo import MongoClient
+from pymongo.errors import PyMongoError
 from referencing import Registry, Resource
 from testcontainers.core.container import DockerContainer
 from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
 
 from robofleet_telemetry_worker.application import (
+    DocumentFailure,
     Outcome,
     RecordProcessor,
     StoreRejectedError,
@@ -46,6 +55,12 @@ from robofleet_telemetry_worker.kafka_consumer import (
     KafkaTelemetryConsumer,
     consumer_config,
 )
+from robofleet_telemetry_worker.mongo_setup import DEFAULT_HISTORY_TTL_S, apply_all
+from robofleet_telemetry_worker.mongo_store import (
+    PERMANENT_DOCUMENT_CODES,
+    MongoHistoryStore,
+    create_mongo_client,
+)
 from robofleet_telemetry_worker.redis_store import (
     LAST_SEEN_KEY,
     RedisLiveStateStore,
@@ -57,7 +72,11 @@ pytestmark = pytest.mark.integration
 KAFKA_IMAGE = "apache/kafka:4.4.0"  # keep in step with infrastructure/compose/compose.yaml
 REDIS_IMAGE = "redis:8.12.0-alpine"  # keep in step with infrastructure/compose/compose.yaml
 REDIS_PASSWORD = "test-only-redis-password"
+MONGO_IMAGE = "mongo:8.0.40"  # keep in step with infrastructure/compose/compose.yaml
+MONGO_ROOT_PASSWORD = "test-only-mongo-root-password"
+WRITER_PASSWORD = "test-only-telemetry-writer-password"
 PARTITIONS = 3
+Document = dict[str, Any]
 
 
 def _free_port() -> int:
@@ -129,6 +148,68 @@ def redis_url() -> Iterator[str]:
         yield f"redis://127.0.0.1:{port}"
 
 
+@dataclass
+class Mongo:
+    container: DockerContainer
+    admin_url: str
+    url: str  # no credentials: the worker's TELEMETRY_MONGO_URL
+
+    def samples(self) -> list[Document]:
+        with MongoClient[Document](self.admin_url, tz_aware=True) as client:
+            return list(client.telemetry.samples.find({}, {"_id": 0}))
+
+    def clear(self) -> None:
+        with MongoClient[Document](self.admin_url) as client:
+            client.telemetry.samples.delete_many({})
+
+    def wait_until_up(self, timeout_s: float = 90) -> None:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                with MongoClient[Document](self.admin_url, serverSelectionTimeoutMS=2_000) as c:
+                    c.admin.command("ping")
+                    c.admin.command("usersInfo", "robofleet")  # the root user exists
+                return
+            except PyMongoError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(1)
+
+
+@pytest.fixture(scope="module")
+def mongo() -> Iterator[Mongo]:
+    port = _free_port()
+    container = (
+        DockerContainer(MONGO_IMAGE)
+        .with_envs(
+            MONGO_INITDB_ROOT_USERNAME="robofleet", MONGO_INITDB_ROOT_PASSWORD=MONGO_ROOT_PASSWORD
+        )
+        .with_command("--noscripting")
+    )
+    _publish_on_loopback(container, 27017, port)
+    with container:
+        store = Mongo(
+            container=container,
+            admin_url=f"mongodb://robofleet:{MONGO_ROOT_PASSWORD}@127.0.0.1:{port}/?authSource=admin",
+            url=f"mongodb://127.0.0.1:{port}",
+        )
+        store.wait_until_up()
+        apply_all(store.admin_url, WRITER_PASSWORD, DEFAULT_HISTORY_TTL_S)
+        yield store
+
+
+_MONGO_URL: list[str] = []  # set by the autouse fixture below, read by _RunningWorker
+
+
+@pytest.fixture(autouse=True)
+def _worker_mongo(mongo: Mongo) -> Iterator[None]:
+    """Every worker of this module writes its history to the module's MongoDB."""
+    mongo.clear()
+    _MONGO_URL[:] = [mongo.url]
+    yield
+    _MONGO_URL.clear()
+
+
 @pytest.fixture
 def sync_redis(redis_url: str) -> Iterator["redis.Redis"]:
     client = redis.Redis.from_url(redis_url, password=REDIS_PASSWORD, decode_responses=True)
@@ -141,6 +222,11 @@ def _create_topic(bootstrap: str, name: str, partitions: int = PARTITIONS) -> No
     admin = AdminClient({"bootstrap.servers": bootstrap})
     futures = admin.create_topics([NewTopic(name, num_partitions=partitions, replication_factor=1)])
     futures[name].result(timeout=30)
+
+
+def _ensure_topic(bootstrap: str, name: str) -> None:
+    if name not in AdminClient({"bootstrap.servers": bootstrap}).list_topics(timeout=10).topics:
+        _create_topic(bootstrap, name)
 
 
 def _produce(bootstrap: str, topic: str, events: list[bytes]) -> None:
@@ -177,9 +263,17 @@ class _RunningWorker:
     """One worker (real adapters) running as a task; several can share one event loop."""
 
     def __init__(
-        self, bootstrap: str, redis_url: str, *, topic: str, group: str, commit_fails: bool = False
+        self,
+        bootstrap: str,
+        redis_url: str,
+        *,
+        topic: str,
+        group: str,
+        commit_fails: bool = False,
+        options: WorkerOptions | None = None,
     ) -> None:
         self.store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        self.history = MongoHistoryStore(create_mongo_client(_MONGO_URL[0], WRITER_PASSWORD))
         consumer_class = _NeverCommits if commit_fails else KafkaTelemetryConsumer
         self.consumer = consumer_class(
             consumer_config(bootstrap, group, f"it-{uuid.uuid4().hex[:8]}"),
@@ -188,9 +282,13 @@ class _RunningWorker:
         )
         self.stop_event = asyncio.Event()
         # Large thresholds: the only commits are the shutdown and revoke ones, so counts are exact.
-        options = WorkerOptions(commit_every_records=10_000, commit_interval_s=3600.0)
+        options = options or WorkerOptions(commit_every_records=10_000, commit_interval_s=3600.0)
         self.worker = TelemetryWorker(
-            self.consumer, RecordProcessor(self.store), stop=self.stop_event, options=options
+            self.consumer,
+            RecordProcessor(self.store),
+            history=self.history,
+            stop=self.stop_event,
+            options=options,
         )
         self.task: asyncio.Task[None] | None = None
 
@@ -216,6 +314,7 @@ class _RunningWorker:
         finally:
             await self.consumer.close()
             await self.store.close()
+            await self.history.close()
 
 
 async def _run_worker(
@@ -473,8 +572,8 @@ def test_wrong_redis_password_fails_the_startup_check(redis_url: str) -> None:
 # --- end to end: Kafka -> worker -> Redis ------------------------------------------------------
 
 
-def test_events_land_in_the_live_hash_and_offsets_are_committed(
-    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+def test_events_land_in_the_history_and_the_live_hash_and_offsets_are_committed(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
 ) -> None:
     topic, group = "it.e2e.v1", "it-e2e"
     _create_topic(bootstrap, topic)
@@ -512,6 +611,24 @@ def test_events_land_in_the_live_hash_and_offsets_are_committed(
     assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-it-a") is not None
     assert sync_redis.zscore(LAST_SEEN_KEY, "rbt-it-b") is None
     assert _committed(bootstrap, group, topic) == len(events)
+    # Exit criterion E1: N valid events in, N documents in telemetry.samples.
+    samples = mongo.samples()
+    assert sorted((d["meta"]["robot_id"], d["sequence"]) for d in samples) == [
+        ("rbt-it-a", 1),
+        ("rbt-it-a", 2),
+        ("rbt-it-b", 7),
+    ]
+    assert worker.history_documents == 3
+    telemetry = next(d for d in samples if d["sequence"] == 1)
+    assert telemetry["meta"] == {"robot_id": "rbt-it-a", "schema_version": "1.0"}
+    assert telemetry["occurred_at"] == datetime(2026, 12, 6, 11, 30, 0, 250000, tzinfo=UTC)
+    # The time field is the worker's clock, not the (past) event time: the TTL keeps it (D3).
+    assert datetime.now(UTC) - telemetry["ingested_at"] < timedelta(minutes=5)
+    assert telemetry["x_m"] == 12.4
+    heartbeat = next(d for d in samples if d["sequence"] == 2)
+    assert heartbeat["event_type"] == "robot.heartbeat.received"
+    assert "x_m" not in heartbeat
+    assert next(d for d in samples if d["sequence"] == 7)["temperature_c"] is None
 
 
 def test_an_older_sequence_replayed_later_changes_nothing(
@@ -718,10 +835,10 @@ def test_a_member_joining_mid_stream_rebalances_without_deadlock_or_redelivery(
 
 
 def test_the_worker_process_stops_cleanly_on_a_stop_signal(
-    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", tmp_path: Path
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", tmp_path: Path, mongo: Mongo
 ) -> None:
     """SIGTERM on Linux; CTRL_BREAK_EVENT (SIGBREAK) on Windows, which has no SIGTERM delivery."""
-    _create_topic(bootstrap, TELEMETRY_TOPIC)
+    _ensure_topic(bootstrap, TELEMETRY_TOPIC)
     group = "it-signal"
     health = tmp_path / "worker.health"
     env = {
@@ -733,6 +850,8 @@ def test_the_worker_process_stops_cleanly_on_a_stop_signal(
         "WORKER_HEALTH_FILE": str(health),
         "TELEMETRY_COMMIT_EVERY_RECORDS": "10000",
         "TELEMETRY_COMMIT_INTERVAL_MS": "60000",
+        "TELEMETRY_MONGO_URL": mongo.url,
+        "TELEMETRY_MONGO_WRITER_PASSWORD": WRITER_PASSWORD,
     }
     windows = sys.platform == "win32"
     log_path = tmp_path / "worker.log"
@@ -772,6 +891,7 @@ def test_the_worker_process_stops_cleanly_on_a_stop_signal(
     stopped = [entry for entry in logs if entry["msg"] == "worker stopped"]
     assert stopped
     assert stopped[0]["records_applied"] == 1
+    assert stopped[0]["history_documents"] == 1
     assert all(entry["correlation_id"] for entry in logs)
     assert not health.exists()
     # The shutdown commit happened (the batch thresholds were never reached).
@@ -793,3 +913,257 @@ def _wait_for(
         if time.monotonic() > deadline:
             pytest.fail(f"timed out waiting for the {what}")
         time.sleep(0.2)
+
+
+def _event_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _read_up_to(bootstrap: str, topic: str, ends: dict[int, int]) -> list[tuple[int, int, bytes]]:
+    """(partition, offset, value) of every record below `ends[partition]` (the committed offset)."""
+    consumer = Consumer(
+        {"bootstrap.servers": bootstrap, "group.id": f"it-reader-{uuid.uuid4().hex[:8]}"}
+    )
+    wanted = {p: end for p, end in ends.items() if end > 0}
+    found: list[tuple[int, int, bytes]] = []
+    try:
+        consumer.assign([TopicPartition(topic, p, 0) for p in wanted])
+        deadline = time.monotonic() + 60
+        positions = dict.fromkeys(wanted, 0)
+        while any(positions[p] < end for p, end in wanted.items()):
+            if time.monotonic() > deadline:
+                pytest.fail(f"could not read back the committed records: {positions} / {wanted}")
+            message = consumer.poll(1.0)
+            if message is None or message.error() is not None:
+                continue
+            partition, offset = message.partition(), message.offset()
+            if partition is None or offset is None:
+                continue
+            positions[partition] = offset + 1
+            if offset < wanted[partition]:
+                found.append((partition, offset, message.value() or b""))
+    finally:
+        consumer.close()
+    return found
+
+
+def _committed_by_partition(bootstrap: str, group: str, topic: str) -> dict[int, int]:
+    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group})
+    try:
+        offsets = consumer.committed(
+            [TopicPartition(topic, p) for p in range(PARTITIONS)], timeout=10
+        )
+    finally:
+        consumer.close()
+    return {tp.partition: max(tp.offset, 0) for tp in offsets}
+
+
+# --- MongoDB outage and stop signal: the commit invariant against the real stores --------------
+
+
+def test_a_mongo_outage_is_retried_nothing_is_committed_past_it_and_no_document_is_missing(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo
+) -> None:
+    """Exit criterion E4 for MongoDB: stop the container mid-run, then start it again."""
+    topic, group = "it.mongo-outage.v1", "it-mongo-outage"
+    _create_topic(bootstrap, topic)
+    robot = "rbt-it-mongo"
+    first = [
+        telemetry_event(robot_id=robot, sequence=n, envelope={"event_id": _event_id()})
+        for n in range(1, 11)
+    ]
+    second = [
+        telemetry_event(robot_id=robot, sequence=n, envelope={"event_id": _event_id()})
+        for n in range(11, 31)
+    ]
+    _produce(bootstrap, topic, first)
+    # Commit after every record, so "nothing committed past the failure" is visible while it lasts.
+    # A long retry budget (40 attempts, about 4 minutes) so the restart lands inside it.
+    options = WorkerOptions(
+        commit_every_records=1,
+        commit_interval_s=0.1,
+        retry_initial_delay_s=0.2,
+        retry_max_delay_s=1.0,
+        retry_max_attempts=40,
+    )
+    wrapped = mongo.container.get_wrapped_container()
+
+    async def scenario() -> tuple[TelemetryWorker, int, int]:
+        running = _RunningWorker(bootstrap, redis_url, topic=topic, group=group, options=options)
+        running.start()
+        try:
+            await running.wait_until(lambda: _processed(running.worker) == 10)
+            await asyncio.sleep(0.5)  # the commit cadence (0.1 s) has run
+            await asyncio.to_thread(wrapped.stop, timeout=10)
+            await asyncio.to_thread(_produce, bootstrap, topic, second)
+            await asyncio.sleep(10)  # the worker fetched the batch and keeps retrying its insert
+            processed_during = _processed(running.worker)
+            committed_during = await asyncio.to_thread(_committed, bootstrap, group, topic)
+            await asyncio.to_thread(wrapped.start)
+            await asyncio.to_thread(mongo.wait_until_up)
+            await running.wait_until(lambda: _processed(running.worker) == 30, timeout_s=180)
+        finally:
+            await running.stop()
+        return running.worker, processed_during, committed_during
+
+    worker, processed_during, committed_during = asyncio.run(
+        asyncio.wait_for(scenario(), timeout=360)
+    )
+
+    # During the outage: no live write without its document, no commit past the failure.
+    assert processed_during == 10
+    assert committed_during == 10
+    # After the restart: every record committed, every event in the history (duplicates allowed,
+    # never a gap), and the live state at the last sequence.
+    assert worker.counts == {Outcome.APPLIED: 30}
+    assert _committed(bootstrap, group, topic) == 30
+    stored = [d["event_id"] for d in mongo.samples() if d["meta"]["robot_id"] == robot]
+    expected = {json.loads(value)["event_id"] for value in first + second}
+    assert set(stored) == expected
+    assert len(stored) >= 30
+    assert sync_redis.hget(f"live:v1:robot:{robot}", "last_sequence") == "30"
+
+
+def _start_worker_process(env: dict[str, str], log_path: Path) -> "subprocess.Popen[bytes]":
+    new_group: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    with log_path.open("w", encoding="utf-8") as log_file:
+        return subprocess.Popen(
+            [sys.executable, "-m", "robofleet_telemetry_worker"],
+            env=env,
+            stderr=log_file,
+            creationflags=new_group if sys.platform == "win32" else 0,
+        )
+
+
+def _send_stop(process: "subprocess.Popen[bytes]") -> None:
+    if sys.platform == "win32":
+        os.kill(process.pid, getattr(signal, "CTRL_BREAK_EVENT"))  # noqa: B009
+    else:
+        process.send_signal(signal.SIGTERM)
+
+
+def test_a_stop_signal_mid_stream_commits_no_offset_without_its_document(
+    bootstrap: str, redis_url: str, mongo: Mongo, tmp_path: Path
+) -> None:
+    """SIGTERM (CTRL_BREAK_EVENT on Windows) while the worker works through a backlog of 3,000
+    records in batches of 500: exit 0, and every record below each committed offset has its
+    document in telemetry.samples."""
+    # The process reads the real topic name (TELEMETRY_TOPIC); its own group keeps it apart from the
+    # other test that uses that topic.
+    topic, group = TELEMETRY_TOPIC, "it-signal-mid"
+    _ensure_topic(bootstrap, topic)
+    robots = [f"rbt-it-mid{n}" for n in range(6)]
+    events = [
+        telemetry_event(robot_id=robots[n % 6], sequence=n, envelope={"event_id": _event_id()})
+        for n in range(3000)
+    ]
+    _produce(bootstrap, topic, events)
+    health = tmp_path / "worker.health"
+    log_path = tmp_path / "worker.log"
+    env = {
+        **os.environ,
+        "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
+        "REDIS_URL": redis_url,
+        "REDIS_PASSWORD": REDIS_PASSWORD,
+        "TELEMETRY_GROUP_ID": group,
+        "WORKER_HEALTH_FILE": str(health),
+        "TELEMETRY_COMMIT_EVERY_RECORDS": "100",
+        "TELEMETRY_COMMIT_INTERVAL_MS": "1000",
+        "TELEMETRY_BATCH_MAX_RECORDS": "500",
+        "TELEMETRY_BATCH_MAX_WAIT_MS": "200",
+        "TELEMETRY_MONGO_URL": mongo.url,
+        "TELEMETRY_MONGO_WRITER_PASSWORD": WRITER_PASSWORD,
+    }
+    process = _start_worker_process(env, log_path)
+    try:
+        _wait_for(lambda: len(mongo.samples()) > 0, "first documents", process, log_path)
+        _send_stop(process)
+        process.wait(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    stderr = log_path.read_text(encoding="utf-8")
+    assert process.returncode == 0, stderr[-2000:]
+
+    committed = _committed_by_partition(bootstrap, group, topic)
+    assert sum(committed.values()) > 0, "nothing was committed: the test proves nothing"
+    # The stop came while the backlog was still being consumed, not after it.
+    assert sum(committed.values()) < len(events), "the whole backlog was done: not mid-stream"
+    stored = {d["event_id"] for d in mongo.samples()}
+    below = _read_up_to(bootstrap, topic, committed)
+    assert len(below) == sum(committed.values())
+    missing = [(p, o) for p, o, value in below if json.loads(value)["event_id"] not in stored]
+    assert missing == []
+
+
+def test_a_wrong_writer_password_exits_1_without_printing_it(
+    bootstrap: str, redis_url: str, mongo: Mongo, tmp_path: Path
+) -> None:
+    wrong = "test-only-wrong-writer-password"
+    log_path = tmp_path / "worker.log"
+    env = {
+        **os.environ,
+        "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
+        "REDIS_URL": redis_url,
+        "REDIS_PASSWORD": REDIS_PASSWORD,
+        "TELEMETRY_GROUP_ID": "it-wrong-password",
+        "WORKER_HEALTH_FILE": str(tmp_path / "worker.health"),
+        "TELEMETRY_MONGO_URL": mongo.url,
+        "TELEMETRY_MONGO_WRITER_PASSWORD": wrong,
+    }
+    process = _start_worker_process(env, log_path)
+    try:
+        process.wait(timeout=60)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    stderr = log_path.read_text(encoding="utf-8")
+
+    assert process.returncode == 1, stderr[-2000:]
+    assert "MongoDB refused the writer" in stderr
+    assert wrong not in stderr
+    assert WRITER_PASSWORD not in stderr
+
+
+def test_a_real_partial_bulk_failure_reports_only_the_bad_document(mongo: Mongo) -> None:
+    """The partial-failure behaviour of insert_many(ordered=False) on the real time-series
+    collection (phase-2-plan.md §6, "to verify"): a document without the time field fails alone,
+    by its index, non-retryable; the others are stored."""
+    now = datetime.now(UTC)
+
+    def document(sequence: int) -> Document:
+        return {
+            "ingested_at": now,
+            "occurred_at": now,
+            "event_id": _event_id(),
+            "event_type": "robot.heartbeat.received",
+            "meta": {"robot_id": "rbt-it-partial", "schema_version": "1.0"},
+            "sequence": sequence,
+            "boot_epoch": 0,
+        }
+
+    bad = document(2)
+    del bad["ingested_at"]  # a time-series collection refuses a document without its time field
+
+    async def scenario() -> tuple[DocumentFailure, ...]:
+        store = MongoHistoryStore(create_mongo_client(mongo.url, WRITER_PASSWORD))
+        try:
+            return await store.insert([document(1), bad, document(3)])
+        finally:
+            await store.close()
+
+    failures = asyncio.run(scenario())
+
+    assert len(failures) == 1
+    assert failures[0].index == 1
+    # The server's code for it must be in the permanent allowlist (2 BadValue), or the inverted
+    # classification would retry it, then exit 1, instead of halting on it as a poison record.
+    assert failures[0].code == 2, failures[0].code  # measured on mongo:8.0.40: BadValue
+    assert failures[0].code in PERMANENT_DOCUMENT_CODES
+    assert failures[0].retryable is False
+    stored = sorted(
+        d["sequence"] for d in mongo.samples() if d["meta"]["robot_id"] == "rbt-it-partial"
+    )
+    assert stored == [1, 3]

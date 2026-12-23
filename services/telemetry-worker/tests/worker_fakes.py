@@ -16,13 +16,14 @@ from robofleet_telemetry_worker.application import (
     AssignHandler,
     CommitError,
     ConsumedRecord,
+    DocumentFailure,
     PartitionKey,
     RevokeHandler,
     StoreRejectedError,
     StoreUnavailableError,
     WriteResult,
 )
-from robofleet_telemetry_worker.domain import LiveUpdate, epoch_ms
+from robofleet_telemetry_worker.domain import HistoryDocument, LiveUpdate, epoch_ms
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "packages" / "event-contracts" / "examples"
 TOPIC = "robot.telemetry.v1"
@@ -79,6 +80,7 @@ class FakeStore:
         self.hashes: dict[str, dict[str, str]] = {}
         self.last_seen: dict[str, int] = {}
         self.applied: list[LiveUpdate] = []
+        self.seen: list[tuple[str, int]] = []  # (robot_id, sequence) of every successful call
         self.fail_next = 0  # number of upcoming apply() calls that raise
         self.fail_sequences: set[int] = set()  # updates with these sequences always raise
         self.reject_sequences: set[int] = set()  # these raise StoreRejectedError (poison)
@@ -97,6 +99,7 @@ class FakeStore:
         if self.fail_next or update.sequence in self.fail_sequences:
             self.fail_next = max(0, self.fail_next - 1)
             raise StoreUnavailableError("fake store down")
+        self.seen.append((update.robot_id, update.sequence))  # written or refused by the guard
         current = self.hashes.setdefault(update.robot_id, {})
         stored = current.get("last_sequence")
         result = WriteResult.APPLIED
@@ -130,6 +133,54 @@ class FakeStore:
         self.closed = True
 
 
+class FakeHistory:
+    """In-memory HistoryStore: keeps the documents it accepted; can fail the whole call, fail some
+    documents retryably a number of times, or reject some for good (by payload sequence)."""
+
+    def __init__(self) -> None:
+        self.documents: list[HistoryDocument] = []
+        self.batches: list[int] = []  # size of each insert() call
+        self.fail_next = 0  # upcoming insert() calls that raise StoreUnavailableError
+        self.fatal: Exception | None = None  # raised by every insert() call when set
+        self.flaky: dict[int, int] = {}  # sequence -> how many more times it fails (retryable)
+        self.reject_sequences: set[int] = set()  # never stored, non-retryable
+        self.on_insert: Callable[[Sequence[HistoryDocument]], None] | None = None
+        self.called = asyncio.Event()
+        self.closed = False
+
+    @property
+    def calls(self) -> int:
+        return len(self.batches)
+
+    def stored_keys(self) -> list[tuple[str, int]]:
+        return [(doc["meta"]["robot_id"], doc["sequence"]) for doc in self.documents]
+
+    async def insert(self, documents: Sequence[HistoryDocument]) -> tuple[DocumentFailure, ...]:
+        self.batches.append(len(documents))
+        self.called.set()
+        if self.on_insert is not None:
+            self.on_insert(documents)
+        if self.fatal is not None:
+            raise self.fatal
+        if self.fail_next:
+            self.fail_next -= 1
+            raise StoreUnavailableError("fake history store down")
+        failures: list[DocumentFailure] = []
+        for index, document in enumerate(documents):
+            sequence = document["sequence"]
+            if sequence in self.reject_sequences:
+                failures.append(DocumentFailure(index=index, code=121, retryable=False))
+            elif self.flaky.get(sequence, 0) > 0:
+                self.flaky[sequence] -= 1
+                failures.append(DocumentFailure(index=index, code=91, retryable=True))
+            else:
+                self.documents.append(dict(document))
+        return tuple(failures)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 class FakeConsumer:
     """ConsumerPort fake: serves scripted batches, records commits and rewinds, can trigger a
     revoke. At start it assigns every partition its batches use (or `assigned`, if given)."""
@@ -153,6 +204,8 @@ class FakeConsumer:
         # poll index -> async hook run before that poll is served (e.g. to fire a revoke)
         self.before_batch: dict[int, Callable[[], Awaitable[None]]] = {}
         self.revoke_handler: RevokeHandler | None = None
+        # Called with the offsets just before a commit is recorded (e.g. to check an invariant).
+        self.on_commit: Callable[[dict[PartitionKey, int]], None] | None = None
         self._served = 0
 
     async def start(self, on_assign: AssignHandler, on_revoke: RevokeHandler) -> None:
@@ -175,6 +228,8 @@ class FakeConsumer:
         if self.fail_commits:
             self.fail_commits -= 1
             raise CommitError("fake commit failure")
+        if self.on_commit is not None:
+            self.on_commit(dict(offsets))
         self.commits.append(dict(offsets))
 
     async def rewind(self, positions: dict[PartitionKey, int]) -> None:

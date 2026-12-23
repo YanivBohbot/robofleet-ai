@@ -479,6 +479,7 @@ ADR-0021 makes NetworkPolicies replace the loopback control, starting with a tes
 | simulator | kafka | 19092 | telemetry |
 | telemetry-worker | kafka | 19092 | consume telemetry |
 | telemetry-worker | redis | 6379 | write `live:v1` |
+| telemetry-worker (Phase 2 step H2) | mongo | 27017 | insert into `telemetry.samples` (as `telemetry_writer`) |
 | backend | postgres | 5432 | its store (Prisma) |
 | backend | redis | 6379 | read `live:v1` (no Kafka: its ConfigMap has none) |
 | fleet-agent | backend | 3000 | the fleet tools, with the caller's token |
@@ -583,6 +584,19 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 - **NetworkPolicies:** `robofleet-job-telemetry-mongo-db` (egress to `mongo:27017` only) and one more ingress peer in `robofleet-mongo`; 16 policies rendered (was 15), 20 allowed flows in the table (was 19). Not enforced on this laptop (see K6). **The K6 static flow check was not re-run** (its one-off script is not in the repository); instead the rendered output was read by hand: the Job's pod labels (`app.kubernetes.io/component: setup-job`, `robofleet.dev/job: telemetry-mongo-db`) match both the podSelector of `robofleet-job-telemetry-mongo-db` and the new `npJobPeer` in `robofleet-mongo`, on port 27017 / `mongo`. The hook-order limit of K6 applies: on an enforcing plugin, the first upgrade that adds this Job would run it before its allow rule exists.
 - **Chart version 0.8.0.** As noted in K5, `checksum/config` hashes each rendered ConfigMap, labels included, so this version bump **restarts every app** on the next `helm upgrade`.
 - **One mongod, two owners:** isolation is by database and user, not by process (a noisy writer can slow the fleet agent's reads); accepted on a laptop, noted for Phase 8.
+
+## Phase 2 step H2: the worker writes the telemetry history
+
+> **Status: Implemented in the chart (2026-12-17), NOT yet run in the cluster.** `helm lint` (kind and default values) and `helm template` pass; the worker code is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md)). No `helm upgrade` was done, the worker's memory was not re-measured, and no NetworkPolicy is enforced here (K6).
+
+- **ConfigMap `telemetry-worker-config`:** `TELEMETRY_MONGO_URL=mongodb://mongo:27017` (no credentials, from `connections:`), `TELEMETRY_BATCH_MAX_RECORDS` (`apps.telemetryWorker.batchMaxRecords`, 500) and `TELEMETRY_BATCH_MAX_WAIT_MS` (`batchMaxWaitMs`, 200) and `TELEMETRY_MAX_RECORD_BYTES` (`maxRecordBytes`, 65536: a larger record or encoded document is invalid).
+- **Deployment:** `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret key `telemetry-mongo-writer-password`, the one the H1 hook Job sets as `telemetry_writer`'s password. No new key: run `node scripts/k8s-secrets.mjs` only if H1's key is missing.
+- **First install:** the worker pod starts before the `post-install` Job `telemetry-mongo-db` has created its user, so its start-up check fails (exit 1) and the kubelet restarts it with back-off until the Job is done (the backend waits on its migrations in the same way). **Upgrades:** the hook is `pre-upgrade`, so the user exists before the new worker rolls out.
+- **NetworkPolicies:** worker egress to `mongo:27017` (`robofleet-telemetry-worker`) and the worker as one more ingress peer of `robofleet-mongo`. Still 16 policies; 21 allowed flows in the table (was 20). The K6 static flow check was not re-run (its one-off script is not in the repository); the rendered output was checked by a short script instead: the worker's pod labels match the new peer of `robofleet-mongo`, on the port name `mongo` (the StatefulSet's 27017), and the worker's egress lists Kafka 19092, Redis 6379 and MongoDB 27017.
+- **Liveness re-checked:** the batch deadline (150 s) is counted from the start of the batch, so it includes the MongoDB insert and its retries; the worst gap between two beats stays about 206 s (150 s plus one 56 s retry chain), so `healthMaxAgeSeconds.liveness` stays **240 s**.
+- **SIGTERM:** the worker goes on with the batch in hand (its documents are already written; the rest is Redis writes of about a millisecond each) for at most 10 s, or abandons it at once during a store backoff, then commits and closes. Worst case: 10 s + one store call in flight (5 s timeout) + the commit and the closes, inside `terminationGracePeriodSeconds: 30`, even with a slow but answering Redis (unit-tested with a fake clock; not run in the cluster).
+- **Chart version:** still 0.8.0 (H1's bump is not released yet). The changed ConfigMap restarts the worker on the next `helm upgrade` (`checksum/config`).
+- **Image:** rebuild and `kind load` the worker image before the next `helm upgrade`, as for H1.
 
 ## How the files fit
 
