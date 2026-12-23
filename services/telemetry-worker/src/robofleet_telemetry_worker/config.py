@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pymongo.errors import ConfigurationError, InvalidURI
 from pymongo.synchronous.uri_parser import parse_uri
@@ -61,6 +61,25 @@ class WorkerSettings(BaseSettings):
     telemetry_dlq_topic: str = Field(
         default="dlq.telemetry-ingest", max_length=249, pattern=r"^dlq\.[A-Za-z0-9._-]+$"
     )
+    # Phase 2 step H5 (decision D5, ADR-0022): a robot is STALE once the event-time watermark is
+    # this many seconds past its last heartbeat, OFFLINE at the second threshold (stale < offline).
+    # Lower bound 2 s: the simulator heartbeats at 1 Hz, so 1 s would flag a robot between two
+    # heartbeats. Upper bounds: 5 min and 1 h, past any sensible operator view of "silent".
+    liveness_stale_after_s: int = Field(default=3, ge=2, le=300)
+    liveness_offline_after_s: int = Field(default=10, ge=3, le=3_600)
+    # The wall-clock fallback for "every robot went silent" (the watermark stops): once the
+    # consumer is caught up and the watermark has stood still this long, the elapsed monotonic
+    # time is added to it. 0: at once (a stopped simulator turns its fleet STALE then OFFLINE in
+    # 3 s and 10 s). Set it long when a fast `--real-time-factor 0` run should stay ONLINE.
+    liveness_fallback_after_s: int = Field(default=0, ge=0, le=3_600)
+
+    @field_validator("liveness_offline_after_s")
+    @classmethod
+    def _offline_after_stale(cls, value: int, info: ValidationInfo) -> int:
+        stale = info.data.get("liveness_stale_after_s")  # absent when it failed its own check
+        if isinstance(stale, int) and value <= stale:
+            raise ValueError("must be greater than LIVENESS_STALE_AFTER_S")
+        return value
 
     @field_validator("redis_url")
     @classmethod
