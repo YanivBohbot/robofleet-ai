@@ -197,7 +197,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
   beforeAll(async () => {
     [postgres, redis] = await Promise.all([
       new PostgreSqlContainer('postgres:18.7-alpine').start(),
-      new RedisContainer('redis:8.12.0-alpine').withPassword(REDIS_PASSWORD).start(),
+      new RedisContainer('redis:8.12.2-alpine').withPassword(REDIS_PASSWORD).start(),
     ]);
     databaseUrl = `postgresql://${postgres.getUsername()}:${postgres.getPassword()}@${ipv4(postgres.getHost())}:${String(postgres.getPort())}/${postgres.getDatabase()}`;
 
