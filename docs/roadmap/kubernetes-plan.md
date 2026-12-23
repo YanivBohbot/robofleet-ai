@@ -80,7 +80,7 @@ For each phase: what it would add to the project, and how it would plug into wha
   - A liveness monitor that marks a robot **STALE** or **OFFLINE** when its telemetry stops.
 - **Why it matters:** today a robot that stops sending simply freezes on the map. Phase 2 turns that into a visible state, and an alert later.
 - **How to integrate:** all of it lives in the telemetry worker and in new Kafka topics that are already designed (`robot.lifecycle.v1`, the DLQ). The backend gets a consumer for lifecycle events.
-  - **In Kubernetes:** a new topic in the topics Job, and one more Deployment if the monitor is a separate process.
+  - **In Kubernetes:** a new topic in the topics Job. The monitor runs inside the telemetry worker (no new Deployment); the worker Deployment uses `strategy: Recreate` (step H5, implemented 2026-12-23, ADR-0022).
   - **Smallest useful slice (owner decision, 2026-12-17):** history, dedupe and DLQ first, then the STALE/OFFLINE monitor (steps H1 to H5 of the [Phase 2 plan](phase-2-plan.md)).
 
 ### Phase 3, the rest: real-time WebSocket

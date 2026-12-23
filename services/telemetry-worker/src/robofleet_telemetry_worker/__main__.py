@@ -6,7 +6,8 @@ Consumes robot.telemetry.v1, drops the events already done (Redis
 `dedupe:v1:{robot_id}:{event_id}`, Phase 2 step H3), writes each batch's history documents to
 MongoDB (`telemetry.samples`, step H2), sends invalid and store-rejected records to the DLQ
 (`dlq.telemetry-ingest`, step H4), then maintains the Redis live:v1 read model and marks the
-events done. Logs are JSON lines on stderr. Exit codes:
+events done. After each batch, the liveness monitor (step H5, ADR-0022) moves the robots that went
+silent on event time to STALE then OFFLINE. Logs are JSON lines on stderr. Exit codes:
 - 0: clean shutdown (SIGTERM/SIGINT, or Ctrl+C/Ctrl+Break on Windows);
 - 1: Redis or MongoDB unreachable at startup or for longer than the retry budget, MongoDB refusing
   the writer (credentials, rights), the DLQ topic missing at startup or the DLQ unavailable for
@@ -28,6 +29,7 @@ from pydantic import ValidationError
 
 from . import __version__
 from .application import (
+    LivenessMonitor,
     RecordProcessor,
     StoreFatalError,
     StoreUnavailableError,
@@ -39,6 +41,7 @@ from .config import WorkerSettings, describe_errors
 from .dlq_producer import DeadLetterTopicError, KafkaDeadLetterProducer, producer_config
 from .health import HealthFile
 from .kafka_consumer import KafkaConsumerError, KafkaTelemetryConsumer, consumer_config
+from .liveness import LivenessSettings, LivenessTracker
 from .logs import configure_logging, get_logger, set_run_id
 from .mongo_store import MongoHistoryStore, create_mongo_client
 from .redis_store import RedisLiveStateStore, create_redis_client
@@ -88,12 +91,25 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
                 "max_record_bytes": settings.telemetry_max_record_bytes,
                 "dedupe_ttl_s": settings.telemetry_dedupe_ttl_s,
                 "dlq_topic": settings.telemetry_dlq_topic,
+                "liveness_stale_after_s": settings.liveness_stale_after_s,
+                "liveness_offline_after_s": settings.liveness_offline_after_s,
+                "liveness_fallback_after_s": settings.liveness_fallback_after_s,
                 "health_file": str(settings.worker_health_file),
             }
         },
     )
     if "localhost" in settings.kafka_bootstrap_servers:
         _log.warning("KAFKA_BOOTSTRAP_SERVERS uses localhost; prefer 127.0.0.1 (ADR-0013)")
+    liveness = LivenessMonitor(
+        LivenessTracker(
+            LivenessSettings(
+                stale_after_s=settings.liveness_stale_after_s,
+                offline_after_s=settings.liveness_offline_after_s,
+                fallback_after_s=settings.liveness_fallback_after_s,
+            )
+        ),
+        store,
+    )
     worker = TelemetryWorker(
         consumer,
         RecordProcessor(store, max_record_bytes=settings.telemetry_max_record_bytes),
@@ -105,6 +121,7 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
             commit_interval_s=settings.telemetry_commit_interval_ms / 1000,
         ),
         health=HealthFile(settings.worker_health_file),
+        liveness=liveness,
     )
     try:
         await store.check()

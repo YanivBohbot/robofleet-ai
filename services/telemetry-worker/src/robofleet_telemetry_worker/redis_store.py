@@ -67,12 +67,22 @@ of H4). `classify_error` maps an error reply by its class and its leading code:
 A lost reply after a successful write is harmless: the retry finds the pair stored, "stale".
 The dedupe pre-check uses the same mapping, except that WRONGTYPE reads as "not done".
 
+Liveness (Phase 2 step H5, ADR-0022): `silent_robots` is one `ZRANGEBYSCORE live:v1:last_seen -inf
+<bound> WITHSCORES`; `set_connectivity` runs a second script (`SET_CONNECTIVITY_LUA`), a
+compare-and-set on the robot's score: it moves `connectivity` forward only (ONLINE or UNKNOWN ->
+STALE -> OFFLINE, never OFFLINE -> STALE) and only while the score is still the one the monitor
+judged, so a heartbeat applied in between wins. It never creates a hash. The live-update script
+above still sets ONLINE on every heartbeat, unchanged. The same `classify_error` mapping applies;
+the monitor turns those errors into skipped rounds, never DLQ records.
+
 Single Redis node only: the three keys do not share a hash slot, so this script would need hash tags
 before any move to Redis Cluster.
 """
 
+import math
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 from typing import Any, Protocol
 
 from redis.asyncio import Redis
@@ -88,14 +98,18 @@ from redis.exceptions import (
     TryAgainError,
 )
 
+from robofleet_contracts.common_v1_schema import ConnectivityState
+
 from .application import (
+    ConnectivityChange,
+    ConnectivityResult,
     MarkKey,
     StoreFatalError,
     StoreRejectedError,
     StoreUnavailableError,
     WriteResult,
 )
-from .domain import LiveUpdate, epoch_ms, event_digest
+from .domain import LiveUpdate, epoch_ms, event_digest, format_timestamp
 
 ROBOT_KEY_PREFIX = "live:v1:robot:"
 LAST_SEEN_KEY = "live:v1:last_seen"
@@ -210,6 +224,45 @@ end
 return {verdict, ''}
 """
 
+# Liveness compare-and-set (Phase 2 step H5, ADR-0022): move one robot's `connectivity` FORWARD
+# (ONLINE/UNKNOWN -> STALE -> OFFLINE) only if its `live:v1:last_seen` score is still the one the
+# monitor judged. A heartbeat applied after the monitor's ZRANGEBYSCORE has raised the score (or a
+# newer boot epoch has dropped it), so it always wins: `fresher`, nothing written. It never creates
+# a hash (a hash with only `connectivity` would break live.v1's required fields): `no_hash`. Key
+# types are checked before any read or write. Scores are compared with tonumber(): epoch
+# milliseconds stay below 2^53, exact in a double.
+# KEYS[1] live:v1:robot:{robot_id}   KEYS[2] live:v1:last_seen
+# ARGV[1] robot_id   ARGV[2] judged score (integer epoch ms)   ARGV[3] target (STALE or OFFLINE)
+# ARGV[4] updated_at (the worker's wall clock, RFC 3339 UTC)
+# Reply: {verdict, connectivity stored before ("" if none)}.
+SET_CONNECTIVITY_LUA = """
+local robot_type = redis.call('TYPE', KEYS[1])['ok']
+if robot_type ~= 'hash' and robot_type ~= 'none' then
+  return redis.error_reply('WRONGTYPE ' .. KEYS[1] .. ' holds a ' .. robot_type .. ', not a hash')
+end
+local seen_type = redis.call('TYPE', KEYS[2])['ok']
+if seen_type ~= 'zset' and seen_type ~= 'none' then
+  return redis.error_reply('WRONGTYPE ' .. KEYS[2] .. ' holds a ' .. seen_type .. ', not a zset')
+end
+local score = redis.call('ZSCORE', KEYS[2], ARGV[1])
+if not score or tonumber(score) ~= tonumber(ARGV[2]) then
+  return {'fresher', ''}
+end
+if redis.call('HEXISTS', KEYS[1], 'last_sequence') == 0 then
+  return {'no_hash', ''}
+end
+local rank = {UNKNOWN = 0, ONLINE = 0, STALE = 1, OFFLINE = 2}
+local current = redis.call('HGET', KEYS[1], 'connectivity') or ''
+if (rank[current] or 0) >= rank[ARGV[3]] then
+  return {'unchanged', current}
+end
+redis.call('HSET', KEYS[1], 'connectivity', ARGV[3], 'updated_at', ARGV[4])
+return {'moved', current}
+"""
+_FORWARD_TARGETS = frozenset({ConnectivityState.STALE, ConnectivityState.OFFLINE})
+_CONNECTIVITY_VALUES = frozenset(state.value for state in ConnectivityState)
+_MAX_SCORE_MS = 2**53 - 1
+
 ScriptCall = Callable[..., Awaitable[Any]]
 
 
@@ -227,6 +280,10 @@ class RedisClientPort(Protocol):
     def register_script(self, script: str) -> ScriptCall: ...
 
     def pipeline(self, transaction: bool = True) -> PipelinePort: ...
+
+    def zrangebyscore(
+        self, name: str, min: Any, max: Any, *, withscores: bool = False
+    ) -> Awaitable[Any]: ...
 
     def ping(self) -> Awaitable[Any]: ...
 
@@ -310,6 +367,7 @@ class RedisLiveStateStore:
             raise ValueError("the dedupe TTL must be at least 1 second")
         self._client = client
         self._script = client.register_script(APPLY_UPDATE_LUA)
+        self._connectivity_script = client.register_script(SET_CONNECTIVITY_LUA)
         self._dedupe_ttl_s = dedupe_ttl_s
 
     async def check(self) -> None:
@@ -345,6 +403,48 @@ class RedisLiveStateStore:
         except RedisError as error:  # connection, timeout, busy loading
             raise StoreUnavailableError(f"{type(error).__name__}: {error}") from error
         return _verdict(result, update.occurred_at_ms)
+
+    async def silent_robots(self, max_last_seen_ms: int) -> list[tuple[str, int]]:
+        """The liveness monitor's read (H5): `ZRANGEBYSCORE live:v1:last_seen -inf <bound>
+        WITHSCORES`, as (robot_id, score in whole epoch ms). A member or a score this worker never
+        writes (not a RobotId, not a whole non-negative number) is skipped, never judged."""
+        try:
+            replies = await self._client.zrangebyscore(
+                LAST_SEEN_KEY, "-inf", max_last_seen_ms, withscores=True
+            )
+        except ResponseError as error:
+            raise classify_error(error) from error
+        except RedisError as error:  # connection, timeout
+            raise StoreUnavailableError(f"{type(error).__name__}: {error}") from error
+        robots: list[tuple[str, int]] = []
+        for member, score in replies:
+            score_ms = _score_ms(score)
+            if isinstance(member, str) and _ROBOT_ID.fullmatch(member) and score_ms is not None:
+                robots.append((member, score_ms))
+        return robots
+
+    async def set_connectivity(
+        self,
+        robot_id: str,
+        last_seen_ms: int,
+        target: ConnectivityState,
+        updated_at: datetime,
+    ) -> ConnectivityChange:
+        """The liveness compare-and-set (H5, SET_CONNECTIVITY_LUA): forward only, to STALE or
+        OFFLINE; ONLINE stays the heartbeat script's job. Errors use `classify_error`."""
+        if target not in _FORWARD_TARGETS:
+            raise ValueError("the monitor only moves connectivity to STALE or OFFLINE")
+        if not 0 <= last_seen_ms <= _MAX_SCORE_MS:
+            raise ValueError("last_seen_ms must be a whole epoch-millisecond score")
+        keys = [robot_key(robot_id), LAST_SEEN_KEY]
+        args = [robot_id, str(last_seen_ms), target.value, format_timestamp(updated_at)]
+        try:
+            result = await self._connectivity_script(keys=keys, args=args)
+        except ResponseError as error:
+            raise classify_error(error) from error
+        except RedisError as error:  # connection, timeout
+            raise StoreUnavailableError(f"{type(error).__name__}: {error}") from error
+        return _connectivity_change(result)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -390,6 +490,29 @@ def _stored_digest(reply: Any) -> str | None:
         # worst a duplicate document), never skipped.
         return None
     return reply
+
+
+def _score_ms(score: Any) -> int | None:
+    """A ZSET score as whole epoch milliseconds, or None for one this worker never writes."""
+    if isinstance(score, bool) or not isinstance(score, int | float):
+        return None
+    if not math.isfinite(score) or score != int(score) or not 0 <= score <= _MAX_SCORE_MS:
+        return None
+    return int(score)
+
+
+def _connectivity_change(result: Any) -> ConnectivityChange:
+    """Map the compare-and-set script's {verdict, previous connectivity} reply. A previous value
+    outside the contract (written by someone else; the script ranks it as ONLINE) is reported as
+    "" (unknown), never echoed: it is only logged, and it is not this worker's value."""
+    if isinstance(result, list | tuple) and len(result) == 2:
+        verdict, previous = result
+        if isinstance(previous, str):
+            known = previous if previous in _CONNECTIVITY_VALUES else ""
+            for candidate in ConnectivityResult:
+                if verdict == candidate.value:
+                    return ConnectivityChange(candidate, known)
+    raise StoreRejectedError("unexpected connectivity script reply", reason="unexpected_reply")
 
 
 def _verdict(result: Any, occurred_at_ms: int) -> WriteResult:

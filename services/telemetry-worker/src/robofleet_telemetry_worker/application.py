@@ -16,7 +16,21 @@ Ports (implemented by the adapters, faked in the unit tests):
   for its delivery report. Returns the indices of the letters NOT confirmed (retryable), or raises
   `DeadLetterUnavailableError` (nothing confirmed, retryable) or `WorkerFatalError` (the producer
   cannot recover).
-- `ConsumerPort`: batches of records, explicit offset commits, rewind, rebalance hooks.
+- `ConsumerPort`: batches of records, explicit offset commits, rewind, rebalance hooks, and
+  (Phase 2 step H5) `caught_up()`: whether every owned partition is read to its high watermark.
+- `LivenessStore` (H5): `silent_robots(bound)` reads the `live:v1:last_seen` members whose score is
+  at most `bound`; `set_connectivity(...)` moves one robot forward (STALE, OFFLINE) only if its
+  score is still the one judged (a fresher heartbeat wins).
+
+Liveness monitor (H5, ADR-0022): `LivenessMonitor` judges, after each complete batch and on its own
+cadence, which robots are STALE or OFFLINE on EVENT time (`liveness.LivenessTracker`: the
+watermark, the boot-epoch reset, the lag gate, the owned-partition rule, the wall-clock fallback).
+The lag is measured right after the poll; the judgement runs after the batch's side effects and
+after the commit. It is skipped after a batch that ended early (stop, rewind, backoff): its
+records are not all applied. Its errors never reach the DLQ: a Redis outage or a refused read
+skips the round (one warning per outage), a refused robot hash skips that robot, and a store that
+refuses every call (`StoreFatalError`) stops the worker (exit 1). A lasting outage still halts the
+worker through the next batch's live writes (the retry budget below).
 
 The poll batch is the write batch (H2). Per batch, in this order:
 1. prepare every record of an owned partition: decode, validate, build the live update and the
@@ -118,6 +132,7 @@ from bson import encode as bson_encode
 from bson.errors import BSONError
 from pydantic import ValidationError
 
+from robofleet_contracts.common_v1_schema import ConnectivityState
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 
@@ -130,6 +145,7 @@ from .domain import (
     from_telemetry,
     history_document,
 )
+from .liveness import LivenessTracker
 from .logs import correlation_id_var, get_logger
 
 SUPPORTED_MAJOR = 1
@@ -303,10 +319,49 @@ class DeadLetterPort(Protocol):
     async def close(self) -> None: ...
 
 
+class ConnectivityResult(StrEnum):
+    """Verdict of the liveness compare-and-set script (Phase 2 step H5)."""
+
+    MOVED = "moved"  # connectivity moved forward to the target
+    UNCHANGED = "unchanged"  # already at the target or past it (never moved back)
+    FRESHER = "fresher"  # the last_seen score changed since it was read: a heartbeat won
+    NO_HASH = "no_hash"  # no live hash for the robot: nothing is created
+
+
+@dataclass(frozen=True)
+class ConnectivityChange:
+    result: ConnectivityResult
+    previous: str  # the stored connectivity before the call ("" when absent)
+
+
+class LivenessStore(Protocol):
+    """The liveness monitor's port (H5), implemented by the live-state store (single writer)."""
+
+    async def silent_robots(self, max_last_seen_ms: int) -> list[tuple[str, int]]:
+        """(robot_id, last_seen score) of every robot heard last at or before the bound. Raises
+        StoreUnavailableError, StoreRejectedError (WRONGTYPE) or StoreFatalError."""
+        ...
+
+    async def set_connectivity(
+        self,
+        robot_id: str,
+        last_seen_ms: int,
+        target: ConnectivityState,
+        updated_at: datetime,
+    ) -> ConnectivityChange:
+        """Move the robot's connectivity forward to `target` (STALE or OFFLINE) only if its
+        last_seen score is still `last_seen_ms` (compare-and-set, atomic)."""
+        ...
+
+
 class ConsumerPort(Protocol):
     async def start(self, on_assign: AssignHandler, on_revoke: RevokeHandler) -> None: ...
 
     async def poll_batch(self) -> list[ConsumedRecord]: ...
+
+    async def caught_up(self) -> bool:
+        """True when every owned partition was read up to its high watermark (lag 0, H5)."""
+        ...
 
     async def commit(self, offsets: dict[PartitionKey, int]) -> None:
         """Commit `offsets` (the NEXT offset to read, per partition). Raises CommitError."""
@@ -588,9 +643,15 @@ class WorkerOptions:
     # the rest of the batch is rewound and the loop goes back to consume(). Worst case between two
     # consume() calls (and two health beats): the deadline + one retry chain, the longest being the
     # DLQ's (150 + 67 = 217 s); the chains before the live writes (dedupe 60 + insert 60 + DLQ 67 =
-    # 187 s) end with an immediate rewind once past the deadline. Both stay under the consumer's
-    # max.poll.interval.ms (300 s), so the group never evicts a worker slowly working through an
-    # outage, and under the liveness probe's 240 s (Helm `healthMaxAgeSeconds.liveness`).
+    # 187 s) end with an immediate rewind once past the deadline. The liveness monitor (H5) adds,
+    # per iteration, the lag query `caught_up()` before the batch (local calls plus at most ONE
+    # OffsetFetch, `lag_query_timeout_s` = 5 s) and, only when the iteration so far took under
+    # `LivenessMonitor.stall_after_s` (1 s), one round after it (one ZRANGEBYSCORE, then moves
+    # until its 2 s budget, one call in flight: at most about 7 s with the 5 s Redis timeout).
+    # Worst case: max(0.2 s poll + 5 + 217, 1 + 7) = about 222 s, plus the commit. It stays under
+    # the consumer's max.poll.interval.ms (300 s), so the group never evicts a worker slowly
+    # working through an outage, and under the liveness probe's 240 s (Helm
+    # `healthMaxAgeSeconds.liveness`).
     batch_deadline_s: float = 150.0
     # After a stop request, how long the batch in hand may go on with its live writes (its
     # documents are already written, so finishing avoids duplicates on redelivery). Bounded, so a
@@ -611,6 +672,205 @@ def retry_delay(attempt: int, options: WorkerOptions, rand: Callable[[], float])
     return min(base * (1 + options.retry_jitter_ratio * rand()), options.retry_max_delay_s)
 
 
+class LivenessMonitor:
+    """Phase 2 step H5 (ADR-0012, ADR-0022): moves a silent robot's `connectivity` forward to
+    STALE, then OFFLINE, in its live hash, judged on event time by the `LivenessTracker`.
+
+    It runs in the worker's loop, after a batch's side effects (and after an empty poll, so the
+    wall-clock fallback can fire while the stream is silent), at most every `interval_s`. One round:
+    `ZRANGEBYSCORE live:v1:last_seen -inf <effective watermark - stale>`, then one compare-and-set
+    script per robot to move (owned partitions only): the state changes only if the robot's score
+    is still the one judged, so a heartbeat applied meanwhile always wins, and it never moves back
+    (STALE/OFFLINE -> ONLINE stays the heartbeat script's job).
+
+    Errors: the same classes as the live write, but no record is involved, so nothing ever goes to
+    the DLQ. Unavailable (connection, timeout, a transient reply): the round is skipped with one
+    warning until it works again; the state is derived and the next round redoes it, and a lasting
+    outage halts the worker through the next batch's live writes, as before (bounded backoff, then
+    exit 1). WRONGTYPE: that robot's hash (or the whole round, for the ZSET) is skipped and logged,
+    once per (robot, reason) until that robot moves or the error clears.
+    StoreFatalError (NOPERM, a script bug): propagates, the worker exits 1.
+
+    Stalls (security review M2): an iteration of the loop that waited a backoff or took
+    `stall_after_s` or more, from the end of the poll to the end of the round, was not reading the
+    stream. It is reported with `note_stall`: the gate closes until the next caught-up poll and the
+    fallback restarts its count, so a store backoff, a slow batch or a slow round never looks like
+    silence. A round stops trying moves after `round_budget_s` (the rest waits for the next round),
+    which bounds it to one read, the budget and one call in flight.
+    """
+
+    def __init__(
+        self,
+        tracker: LivenessTracker,
+        store: LivenessStore,
+        *,
+        clock: Clock = _utc_now,
+        interval_s: float = 0.5,
+        stall_after_s: float = 1.0,
+        round_budget_s: float = 2.0,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.tracker = tracker
+        self._store = store
+        self._clock = clock
+        self._interval_s = interval_s
+        self.stall_after_s = stall_after_s
+        self._round_budget_s = round_budget_s
+        self._monotonic = monotonic
+        self._last_measure: float | None = None
+        self._failing: str | None = None  # the error class of the failure being reported
+        # Robots whose hash refused the compare-and-set, with the reason already logged (L2).
+        self._refused: dict[str, str] = {}
+        self.checks = 0  # rounds run with the gate open
+        self.stalls = 0  # iterations reported as stalls (the gate closed, the fallback restarted)
+        self.transitions: Counter[ConnectivityState] = Counter()  # moves confirmed by Redis
+        # The effective watermark of the last round that COMPLETED (every move tried): what the
+        # integration tests wait for before reading the hashes.
+        self.last_watermark_ms: int | None = None
+
+    def due(self, now: float) -> bool:
+        return self._last_measure is None or now - self._last_measure >= self._interval_s
+
+    def note_poll(self, *, caught_up: bool, now: float) -> None:
+        """The lag measured after a poll, before its records are handled."""
+        self._last_measure = now
+        was_armed = self.tracker.armed
+        self.tracker.note_poll(caught_up=caught_up, now=now)
+        if was_armed and not self.tracker.armed:
+            _log.info(
+                "liveness gate open: consumer caught up",
+                extra={"fields": {"watermark_ms": self.tracker.watermark_ms}},
+            )
+
+    def note_stall(self, now: float) -> None:
+        """The loop was not reading the stream (a backoff, a slow batch or round): see the class
+        docstring. Never re-arms or disarms the gate."""
+        self.stalls += 1
+        self.tracker.note_stall(now)
+
+    def assign(self, partitions: list[PartitionKey]) -> None:
+        self.tracker.assign(partitions)
+
+    def revoke(self, partitions: list[PartitionKey]) -> None:
+        self.tracker.revoke(partitions)
+
+    def observe(self, record: ConsumedRecord, update: LiveUpdate, now: float) -> None:
+        previous_epoch, previous_ms = self.tracker.boot_epoch, self.tracker.watermark_ms
+        reset = self.tracker.observe(
+            update.robot_id,
+            (record.topic, record.partition),
+            update.boot_epoch,
+            update.occurred_at_ms,
+            now,
+        )
+        # WARNING, not INFO (security review M1): one record moves the watermark for the whole
+        # fleet, and Kafka has no authentication yet, so a forged epoch or event time shows here.
+        if reset:
+            _log.warning(
+                "newer producer boot epoch: liveness watermark reset, gate re-armed",
+                extra={
+                    "fields": {
+                        "robot_id": update.robot_id,
+                        "previous_boot_epoch": previous_epoch,
+                        "boot_epoch": update.boot_epoch,
+                        "previous_watermark_ms": previous_ms,
+                        "watermark_ms": update.occurred_at_ms,
+                    }
+                },
+            )
+            return
+        current_ms = self.tracker.watermark_ms
+        offline_ms = self.tracker.settings.offline_after_ms
+        if (
+            previous_ms is not None
+            and current_ms is not None
+            and current_ms - previous_ms > offline_ms
+        ):
+            _log.warning(
+                "liveness watermark jumped forward by more than the OFFLINE threshold",
+                extra={
+                    "fields": {
+                        "robot_id": update.robot_id,
+                        "previous_watermark_ms": previous_ms,
+                        "watermark_ms": current_ms,
+                        "jump_ms": current_ms - previous_ms,
+                    }
+                },
+            )
+
+    async def tick(self, now: float) -> None:
+        """One round. Raises StoreFatalError; every other store error skips the round."""
+        effective = self.tracker.effective_watermark(now)
+        bound = self.tracker.candidate_bound(now)
+        if effective is None or bound is None:
+            return
+        self.checks += 1
+        started = self._monotonic()
+        try:
+            candidates = await self._store.silent_robots(bound)
+        except (StoreUnavailableError, StoreRejectedError) as error:
+            self._report_failure(error)
+            return
+        self._recovered()  # the store answered: the next outage gets its own warning
+        transitions = self.tracker.judge(candidates, now)
+        # A refusal is logged again once that robot moved (no longer judged) or was accepted.
+        judged = {transition.robot_id for transition in transitions}
+        self._refused = {robot: why for robot, why in self._refused.items() if robot in judged}
+        for transition in transitions:
+            if self._monotonic() - started >= self._round_budget_s:
+                _log.debug("liveness round budget spent: the rest waits for the next round")
+                return
+            try:
+                change = await self._store.set_connectivity(
+                    transition.robot_id, transition.last_seen_ms, transition.target, self._clock()
+                )
+            except StoreUnavailableError as error:
+                self._report_failure(error)
+                return
+            except StoreRejectedError as error:
+                if self._refused.get(transition.robot_id) != error.reason:
+                    self._refused[transition.robot_id] = error.reason
+                    _log.error(
+                        "liveness: robot hash refused the connectivity change, skipped",
+                        extra={"fields": {"robot_id": transition.robot_id, "error": error.reason}},
+                    )
+                continue
+            self._refused.pop(transition.robot_id, None)
+            if change.result is ConnectivityResult.MOVED:
+                self.transitions[transition.target] += 1
+                _log.info(
+                    "robot connectivity changed",
+                    extra={
+                        "fields": {
+                            "robot_id": transition.robot_id,
+                            "from": change.previous or "UNKNOWN",
+                            "to": transition.target.value,
+                            "last_seen_ms": transition.last_seen_ms,
+                            "watermark_ms": transition.watermark_ms,
+                            "age_ms": transition.age_ms,
+                            "fallback_ms": transition.fallback_ms,
+                        }
+                    },
+                )
+        self.last_watermark_ms = effective[0]
+
+    def _recovered(self) -> None:
+        if self._failing is not None:
+            _log.info("liveness check works again", extra={"fields": {"after": self._failing}})
+            self._failing = None
+
+    def _report_failure(self, error: StoreUnavailableError | StoreRejectedError) -> None:
+        """One warning per outage, not one per round (a round runs every `interval_s`)."""
+        kind = type(error).__name__
+        if self._failing == kind:
+            return
+        self._failing = kind
+        _log.warning(
+            "liveness check skipped: live-state store error",
+            extra={"fields": {"error_type": kind, "error": _cap(str(error))}},
+        )
+
+
 class TelemetryWorker:
     """The consume loop. One task: a batch's documents are inserted first, then its invalid and
     rejected records are dead-lettered, then the live writes run in offset order, one at a time,
@@ -629,11 +889,16 @@ class TelemetryWorker:
         health: HealthSignal | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         rand: Callable[[], float] = random.random,
+        liveness: LivenessMonitor | None = None,
     ) -> None:
         self._consumer = consumer
         self._processor = processor
         self._history = history
         self._dead_letters = dead_letters
+        self._liveness = liveness
+        # Backoff waits so far (every store, dedupe and DLQ backoff): a batch that waited one is a
+        # liveness stall (H5, security review M2).
+        self._backoff_waits = 0
         self._rand = rand
         self._stop = stop
         self._options = options or WorkerOptions()
@@ -667,9 +932,35 @@ class TelemetryWorker:
         try:
             while not self._stop.is_set():
                 await self._beat()
-                await self._handle_batch(await self._consumer.poll_batch())
+                records = await self._consumer.poll_batch()
+                # H5: the lag is measured right after the poll, before its records are handled,
+                # so a boot-epoch reset found in them waits for the NEXT caught-up poll. No lag
+                # query once a stop is requested: the shutdown goes straight to the commit.
+                monitor = self._liveness
+                read_at, backoffs = self._monotonic(), self._backoff_waits
+                due = (
+                    monitor is not None
+                    and not self._stop.is_set()
+                    and monitor.due(self._monotonic())
+                )
+                if monitor is not None and due:
+                    caught_up = await self._consumer.caught_up()
+                    monitor.note_poll(caught_up=caught_up, now=self._monotonic())
+                complete = await self._handle_batch(records)
                 if self._commit_due():
                     await self._commit()
+                if monitor is not None and not self._stop.is_set():
+                    # Security review M2: the lag was measured BEFORE the batch. A batch that
+                    # waited a backoff or ran long was not reading the stream, so it is a stall
+                    # (gate closed until the next caught-up poll, fallback count restarted) and
+                    # gets no round. Otherwise one round, after the batch's side effects, and
+                    # after an empty poll too (the fallback); a slow round is a stall as well.
+                    if self._stalled(monitor, read_at, backoffs):
+                        monitor.note_stall(self._monotonic())
+                    elif due and complete:
+                        await monitor.tick(self._monotonic())
+                        if self._stalled(monitor, read_at, backoffs):
+                            monitor.note_stall(self._monotonic())
                 self._log_stats()
         finally:
             # Shutdown or crash: commit what was written (never more), then report.
@@ -680,18 +971,29 @@ class TelemetryWorker:
 
     # --- internals -----------------------------------------------------------------------------
 
-    async def _handle_batch(self, records: list[ConsumedRecord]) -> None:
-        if not records or self._stop.is_set():
-            return  # a stop that came during consume(): nothing of this batch is written
+    def _stalled(self, monitor: LivenessMonitor, read_at: float, backoffs: int) -> bool:
+        """Whether this iteration stopped reading long enough to matter for liveness (M2): a
+        backoff was waited, or `stall_after_s` passed since the end of the poll. Keyed on time
+        too, not only on errors: a slow but successful MongoDB flush holds the stream as well."""
+        waited = self._backoff_waits != backoffs
+        return waited or self._monotonic() - read_at >= monitor.stall_after_s
+
+    async def _handle_batch(self, records: list[ConsumedRecord]) -> bool:
+        """Handle one poll batch. True when every record of it was handled (or it was empty);
+        False when it ended early (stop, deadline rewind), its rest left uncommitted."""
+        if self._stop.is_set():
+            return False  # a stop that came during consume(): nothing of this batch is written
+        if not records:
+            return True
         started = self._monotonic()
         prepared = [self._processor.prepare(record) for record in self._owned_records(records)]
         deduped = await self._drop_duplicates(prepared)
         if deduped is None:
-            return  # stop requested during a dedupe backoff: nothing of the batch is written
+            return False  # stop requested during a dedupe backoff: nothing of the batch is written
         prepared = deduped
         rejected = await self._write_history(prepared)
         if rejected is None:
-            return  # stop requested during a history backoff: the batch is not committed
+            return False  # stop requested during a history backoff: the batch is not committed
         for index, failure in rejected.items():
             prepared[index] = _rejected(
                 prepared[index],
@@ -700,7 +1002,7 @@ class TelemetryWorker:
             )
         letters = [item.dead_letter for item in prepared if item.dead_letter is not None]
         if letters and not await self._dead_letter_with_retry(letters):
-            return  # stop requested during a DLQ backoff: the batch is not committed
+            return False  # stop requested during a DLQ backoff: the batch is not committed
         # A stop from here on lets the batch finish (no new poll) for at most stop_finish_budget_s:
         # its documents are written, so finishing its live writes avoids duplicate documents on
         # redelivery. A live-store backoff still ends at once on a stop. Whatever is left is not
@@ -710,7 +1012,7 @@ class TelemetryWorker:
             now = self._monotonic()
             if now - started >= self._options.batch_deadline_s:
                 await self._rewind([p.record for p in prepared[index:]])
-                return
+                return False
             if self._stop.is_set():
                 stop_seen = now if stop_seen is None else stop_seen
                 if now - stop_seen >= self._options.stop_finish_budget_s:
@@ -718,19 +1020,28 @@ class TelemetryWorker:
                         "stop: finish budget spent, the rest of the batch is left uncommitted",
                         extra={"fields": {"records_left": len(prepared) - index}},
                     )
-                    return
+                    return False
             outcome = await self._apply_with_retry(item, started)
             if outcome is None:
-                return  # stop requested during a store or DLQ backoff
+                return False  # stop requested during a store or DLQ backoff
             if outcome is _Rewind.REWIND:
                 await self._rewind([p.record for p in prepared[index:]])
-                return
+                return False
             record = item.record
             self.counts[outcome] += 1
+            if (
+                self._liveness is not None
+                and item.update is not None
+                and outcome in (Outcome.APPLIED, Outcome.STALE)
+            ):
+                # The record reached the live write: it feeds the watermark and maps its robot to
+                # this partition (H5). A refused older-epoch record is ignored by the tracker.
+                self._liveness.observe(record, item.update, self._monotonic())
             self._pending[(record.topic, record.partition)] = record.offset + 1
             self._since_commit += 1
             if self._commit_due():
                 await self._commit()
+        return True
 
     def _owned_records(self, records: list[ConsumedRecord]) -> list[ConsumedRecord]:
         owned = []
@@ -1034,6 +1345,8 @@ class TelemetryWorker:
         raise AssertionError("unreachable")  # pragma: no cover
 
     async def _stopped_within(self, delay_s: float) -> bool:
+        """Wait out one backoff delay; True when a stop came during it."""
+        self._backoff_waits += 1
         try:
             await asyncio.wait_for(self._stop.wait(), timeout=delay_s)
         except TimeoutError:
@@ -1070,6 +1383,8 @@ class TelemetryWorker:
 
     async def _on_assign(self, partitions: list[PartitionKey]) -> None:
         self._owned.update(partitions)
+        if self._liveness is not None:
+            self._liveness.assign(partitions)  # re-arms the lag gate (D6)
 
     async def _on_revoke(self, partitions: list[PartitionKey], lost: bool) -> None:
         """Rebalance hook. It runs while the loop waits in poll_batch, so no record is in flight.
@@ -1082,18 +1397,27 @@ class TelemetryWorker:
             self._owned.difference_update(partitions)
         for key in partitions:
             self._pending.pop(key, None)
+        if self._liveness is not None:
+            self._liveness.revoke(partitions)  # their robots are no longer judged here (D6)
         _log.info(
             "partitions lost" if lost else "partitions revoked",
             extra={"fields": {"partitions": [f"{t}[{p}]" for t, p in partitions]}},
         )
 
     def _stats_fields(self) -> dict[str, int]:
-        return {
+        fields = {
             **{f"records_{o.value}": self.counts[o] for o in Outcome},
             "history_documents": self.history_documents,
             "records_id_collision": self.id_collisions,
             "records_dlq": self.dead_letters,
         }
+        if self._liveness is not None:
+            # H5: connectivity moves confirmed by Redis since the start (not the current counts).
+            transitions = self._liveness.transitions
+            fields["liveness_checks"] = self._liveness.checks
+            fields["transitions_to_stale"] = transitions[ConnectivityState.STALE]
+            fields["transitions_to_offline"] = transitions[ConnectivityState.OFFLINE]
+        return fields
 
     def _log_stats(self) -> None:
         now = self._monotonic()

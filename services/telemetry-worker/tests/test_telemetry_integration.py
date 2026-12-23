@@ -41,8 +41,15 @@ from referencing import Registry, Resource
 from testcontainers.core.container import DockerContainer
 from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
 
+from robofleet_contracts.common_v1_schema import ConnectivityState
+from robofleet_simulator.engine import Simulation
+from robofleet_simulator.scenario import load_scenario
+from robofleet_simulator.sinks import InMemorySink
 from robofleet_telemetry_worker.application import (
+    ConnectivityChange,
+    ConnectivityResult,
     DocumentFailure,
+    LivenessMonitor,
     Outcome,
     RecordProcessor,
     StoreRejectedError,
@@ -58,12 +65,13 @@ from robofleet_telemetry_worker.dlq_producer import (
     KafkaDeadLetterProducer,
     producer_config,
 )
-from robofleet_telemetry_worker.domain import LiveUpdate, event_digest
+from robofleet_telemetry_worker.domain import LiveUpdate, epoch_ms, event_digest
 from robofleet_telemetry_worker.kafka_consumer import (
     TELEMETRY_TOPIC,
     KafkaTelemetryConsumer,
     consumer_config,
 )
+from robofleet_telemetry_worker.liveness import LivenessSettings, LivenessTracker
 from robofleet_telemetry_worker.mongo_setup import DEFAULT_HISTORY_TTL_S, apply_all
 from robofleet_telemetry_worker.mongo_store import (
     PERMANENT_DOCUMENT_CODES,
@@ -289,6 +297,8 @@ class _RunningWorker:
         dlq_topic: str | None = None,
         create_dlq_topic: bool = True,
         dlq_delivery_timeout_ms: int = 5_000,
+        liveness: LivenessSettings | None = None,
+        batch_size: int = 100,
     ) -> None:
         self.dlq_topic = dlq_topic or f"{topic}.dlq"
         if create_dlq_topic:
@@ -309,9 +319,16 @@ class _RunningWorker:
         self.consumer = consumer_class(
             consumer_config(bootstrap, group, f"it-{uuid.uuid4().hex[:8]}"),
             topic=topic,
+            batch_size=batch_size,
             poll_timeout_s=0.2,
         )
         self.stop_event = asyncio.Event()
+        # H5: a monitor measured on every poll (interval 0), so a test waits less.
+        self.monitor = (
+            None
+            if liveness is None
+            else LivenessMonitor(LivenessTracker(liveness), self.store, interval_s=0.0)
+        )
         # Large thresholds: the only commits are the shutdown and revoke ones, so counts are exact.
         options = options or WorkerOptions(commit_every_records=10_000, commit_interval_s=3600.0)
         self.worker = TelemetryWorker(
@@ -321,6 +338,7 @@ class _RunningWorker:
             dead_letters=self.dead_letters,
             stop=self.stop_event,
             options=options,
+            liveness=self.monitor,
         )
         self.task: asyncio.Task[None] | None = None
 
@@ -1762,3 +1780,406 @@ def test_the_worker_keeps_going_after_1000_poison_records(
     dead = _read_dlq(bootstrap, f"{topic}.dlq", 1000)
     assert [d.value for d in dead] == [value for _key, value, _headers in poison]
     print(f"1,000 poison records dead-lettered and 1 applied in {elapsed:.1f} s (measured)")
+
+
+# --- liveness monitor (Phase 2 step H5, ADR-0022) ----------------------------------------------
+
+STALE, OFFLINE = ConnectivityState.STALE, ConnectivityState.OFFLINE
+_CAS_NOW = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
+
+
+def test_silent_robots_reads_exact_integer_scores_up_to_the_bound(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    t0 = 1_767_254_400_000
+    sync_redis.zadd(LAST_SEEN_KEY, {"rbt-a": t0 + 59_000, "rbt-b": t0 + 60_000, "rbt-c": t0 + 61})
+
+    async def scenario() -> list[tuple[str, int]]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            return await store.silent_robots(t0 + 60_000)  # the bound is inclusive
+        finally:
+            await store.close()
+
+    assert asyncio.run(scenario()) == [
+        ("rbt-c", t0 + 61),
+        ("rbt-a", t0 + 59_000),
+        ("rbt-b", t0 + 60_000),
+    ]
+
+
+def test_connectivity_script_moves_forward_only_and_a_fresher_heartbeat_wins(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    online = {"connectivity": "ONLINE"}
+    _apply_all(redis_url, [_update(1, robot_id="rbt-cas", set=online, score=59_000, at_ms=59_000)])
+
+    async def scenario() -> list[ConnectivityChange]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        try:
+            changes = [
+                await store.set_connectivity("rbt-cas", 58_000, STALE, _CAS_NOW),  # not its score
+                await store.set_connectivity("rbt-cas", 59_000, STALE, _CAS_NOW),
+                await store.set_connectivity("rbt-cas", 59_000, STALE, _CAS_NOW),
+                await store.set_connectivity("rbt-cas", 59_000, OFFLINE, _CAS_NOW),
+                await store.set_connectivity("rbt-cas", 59_000, STALE, _CAS_NOW),  # never back
+            ]
+            # A heartbeat lands between the monitor's read and its compare-and-set: it wins.
+            fresh = _update(2, robot_id="rbt-cas", set=online, score=60_000, at_ms=60_000)
+            await store.apply(fresh, _event_id())
+            changes.append(await store.set_connectivity("rbt-cas", 59_000, OFFLINE, _CAS_NOW))
+            changes.append(await store.set_connectivity("rbt-nobody", 1, STALE, _CAS_NOW))
+            return changes
+        finally:
+            await store.close()
+
+    changes = asyncio.run(scenario())
+    moved, unchanged = ConnectivityResult.MOVED, ConnectivityResult.UNCHANGED
+    fresher = ConnectivityChange(ConnectivityResult.FRESHER, "")
+    assert changes == [
+        fresher,
+        ConnectivityChange(moved, "ONLINE"),
+        ConnectivityChange(unchanged, "STALE"),
+        ConnectivityChange(moved, "STALE"),
+        ConnectivityChange(unchanged, "OFFLINE"),
+        fresher,
+        fresher,
+    ]
+    state = sync_redis.hgetall("live:v1:robot:rbt-cas")
+    assert state["connectivity"] == "ONLINE"  # the heartbeat script's job, unchanged
+    assert state["updated_at"] == "2026-12-23T10:00:00.000Z"  # set by the last move
+    assert sync_redis.exists("live:v1:robot:rbt-nobody") == 0
+
+
+def test_connectivity_script_never_creates_a_hash_and_checks_key_types_first(
+    redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    sync_redis.zadd(LAST_SEEN_KEY, {"rbt-orphan": 5, "rbt-wrong": 5})
+    sync_redis.set("live:v1:robot:rbt-wrong", "not a hash")
+
+    async def scenario() -> tuple[ConnectivityChange, list[str]]:
+        store = RedisLiveStateStore(create_redis_client(redis_url, REDIS_PASSWORD))
+        errors: list[str] = []
+        try:
+            orphan = await store.set_connectivity("rbt-orphan", 5, STALE, _CAS_NOW)
+            calls: list[Callable[[], Any]] = [
+                lambda: store.set_connectivity("rbt-wrong", 5, STALE, _CAS_NOW),
+                lambda: _replace_zset_with_a_string(sync_redis),
+                lambda: store.set_connectivity("rbt-orphan", 5, STALE, _CAS_NOW),
+                lambda: store.silent_robots(10),
+            ]
+            for call in calls:
+                try:
+                    await call()
+                except StoreRejectedError as error:
+                    errors.append(error.reason)
+            return orphan, errors
+        finally:
+            await store.close()
+
+    orphan, errors = asyncio.run(scenario())
+    assert orphan == ConnectivityChange(ConnectivityResult.NO_HASH, "")
+    assert errors == ["WRONGTYPE", "WRONGTYPE", "WRONGTYPE"]
+    assert sync_redis.exists("live:v1:robot:rbt-orphan") == 0  # no hash with only connectivity
+    assert sync_redis.get("live:v1:robot:rbt-wrong") == "not a hash"
+
+
+async def _replace_zset_with_a_string(client: "redis.Redis") -> None:
+    client.delete(LAST_SEEN_KEY)
+    client.set(LAST_SEEN_KEY, "not a zset")
+
+
+def test_caught_up_compares_each_owned_partition_with_its_high_watermark(bootstrap: str) -> None:
+    """The lag gate's measure (H5) on a real broker: behind while a backlog is read, caught up
+    once every partition is read to its high watermark, and caught up again after a restart with
+    nothing new (no record consumed: the committed offset stands in for the position)."""
+    topic, group = "it.lag.v1", "it-lag"
+    _create_topic(bootstrap, topic)
+    _produce(
+        bootstrap,
+        topic,
+        [telemetry_event(robot_id=f"rbt-lag-{n % 5}", sequence=n) for n in range(1, 61)],
+    )
+
+    async def no_revoke(_partitions: list[tuple[str, int]], _lost: bool) -> None:
+        return None
+
+    async def no_assign(_partitions: list[tuple[str, int]]) -> None:
+        return None
+
+    def new_consumer() -> KafkaTelemetryConsumer:
+        return KafkaTelemetryConsumer(
+            consumer_config(bootstrap, group, f"it-{uuid.uuid4().hex[:8]}"),
+            topic=topic,
+            batch_size=5,
+            poll_timeout_s=0.5,
+        )
+
+    async def scenario() -> tuple[bool, bool, bool, bool, int]:
+        consumer = new_consumer()
+        await consumer.start(no_assign, no_revoke)
+        nexts: dict[tuple[str, int], int] = {}
+        try:
+            before_any_poll = await consumer.caught_up()
+            first: list[Any] = []
+            for _ in range(60):
+                first = await consumer.poll_batch()
+                if first:
+                    break
+            behind = await consumer.caught_up()
+            seen = list(first)
+            for _ in range(200):
+                if len(seen) >= 60:
+                    break
+                seen += await consumer.poll_batch()
+            for item in seen:
+                nexts[(item.topic, item.partition)] = item.offset + 1
+            drained = await consumer.caught_up()
+            await consumer.commit(nexts)
+        finally:
+            await consumer.close()
+
+        restarted = new_consumer()
+        await restarted.start(no_assign, no_revoke)
+        extra = 0
+        try:
+            after_restart = False
+            for _ in range(60):
+                extra += len(await restarted.poll_batch())
+                after_restart = await restarted.caught_up()
+                if after_restart:
+                    break
+        finally:
+            await restarted.close()
+        return before_any_poll, behind, drained, after_restart, extra
+
+    before_any_poll, behind, drained, after_restart, extra = asyncio.run(scenario())
+    assert (before_any_poll, behind, drained, after_restart) == (False, False, True, True)
+    assert extra == 0
+
+
+# The simulator's own events: warehouse-1 (fixed seed), --real-time-factor 0, boot epoch set.
+SCENARIO = (
+    Path(__file__).resolve().parents[3]
+    / "robotics"
+    / "python-simulator"
+    / "scenarios"
+    / "warehouse-1.yaml"
+)
+SIM_T0_MS = 1_767_254_400_000  # the scenario epoch, 2026-01-01T08:00:00Z, in Unix ms
+SIM_ROBOTS = tuple(f"rbt-sim-amr-000{n}" for n in range(1, 6))
+DROPPED = "rbt-sim-amr-0003"  # network_drop at 60 s for 30 s: last heartbeat at 59.0 s
+# A long fallback: the test feeds the stream in steps and waits between them, and those waits
+# must never look like silence (phase-2-plan.md E5).
+PACED = LivenessSettings(stale_after_s=3, offline_after_s=10, fallback_after_s=600)
+SimEvent = tuple[int, bytes]  # (occurred_at - SIM_T0_MS, record value)
+
+
+def _simulate(duration_s: float, boot_epoch: int) -> list[SimEvent]:
+    sink = InMemorySink()
+    simulation = Simulation(
+        load_scenario(SCENARIO), sink, real_time_factor=0, boot_epoch=boot_epoch
+    )
+    asyncio.run(simulation.run(duration_s))
+    return [
+        (epoch_ms(json.loads(value)["occurred_at"]) - SIM_T0_MS, value)
+        for _key, value in sink.messages
+    ]
+
+
+def _between(events: list[SimEvent], start_s: int, end_s: int) -> list[SimEvent]:
+    return [event for event in events if start_s * 1000 <= event[0] < end_s * 1000]
+
+
+class _Feeder:
+    """One idempotent producer, flushed in a thread so the worker's event loop keeps running."""
+
+    def __init__(self, bootstrap: str, topic: str) -> None:
+        self._topic = topic
+        self._producer = Producer(
+            {"bootstrap.servers": bootstrap, "acks": "all", "enable.idempotence": True}
+        )
+
+    def _send(self, events: list[SimEvent]) -> None:
+        for _at, value in events:
+            self._producer.produce(self._topic, value, json.loads(value)["aggregate_id"])
+        assert self._producer.flush(30) == 0
+
+    async def send(self, events: list[SimEvent]) -> None:
+        await asyncio.to_thread(self._send, events)
+
+
+class _LivenessRun:
+    """Feeds one worker step by step. After each step it waits until the worker has processed
+    every record AND a liveness round completed at the step's newest event time, then records
+    each robot's stored connectivity. Event-driven waits only: no wall-clock assertion."""
+
+    def __init__(self, running: _RunningWorker, feeder: _Feeder, client: "redis.Redis") -> None:
+        self.running = running
+        self._feeder = feeder
+        self._redis = client
+        self.produced = 0
+        self.judged_at: list[int] = []  # event time (ms after SIM_T0_MS) of each snapshot
+        self.timeline: dict[str, list[str]] = {robot: [] for robot in SIM_ROBOTS}
+
+    async def feed(self, events: list[SimEvent], *, judged: bool = True) -> None:
+        await self._feeder.send(events)
+        self.produced += len(events)
+        if judged:
+            await self.settle(max(at for at, _ in events))
+
+    async def settle(self, newest_at: int) -> None:
+        monitor = self.running.monitor
+        assert monitor is not None
+        target = SIM_T0_MS + newest_at
+        await self.running.wait_until(
+            lambda: (
+                _processed(self.running.worker) == self.produced
+                and monitor.last_watermark_ms == target
+            ),
+            timeout_s=120,
+        )
+        states = await asyncio.to_thread(self._states)
+        self.judged_at.append(newest_at)
+        for robot, state in states.items():
+            self.timeline[robot].append(state)
+
+    async def feed_each_second(self, events: list[SimEvent], start_s: int, end_s: int) -> None:
+        for second in range(start_s, end_s):
+            await self.feed(_between(events, second, second + 1))
+
+    def _states(self) -> dict[str, str]:
+        # decode_responses=True: str values (redis-py types them as bytes | str).
+        return {
+            robot: cast(str | None, self._redis.hget(f"live:v1:robot:{robot}", "connectivity"))
+            or ""
+            for robot in SIM_ROBOTS
+        }
+
+
+def _changes(states: list[str]) -> list[str]:
+    """The states with consecutive repeats collapsed."""
+    return [state for index, state in enumerate(states) if index == 0 or states[index - 1] != state]
+
+
+def test_a_network_drop_turns_one_robot_stale_offline_then_online_and_no_other(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """Phase 2 plan E5 with the simulator's own events: rbt-sim-amr-0003 loses its network from
+    60 s to 90 s. Judged on event time, it is STALE 3 s after its last heartbeat (59.0 s) and
+    OFFLINE after 10 s; its first heartbeat back sets ONLINE. The four others never leave ONLINE."""
+    topic, group = "it.liveness-drop.v1", "it-liveness-drop"
+    _create_topic(bootstrap, topic)
+    events = _simulate(95, BOOT_1)
+
+    async def scenario() -> tuple[_LivenessRun, LivenessMonitor]:
+        running = _RunningWorker(bootstrap, redis_url, topic=topic, group=group, liveness=PACED)
+        run = _LivenessRun(running, _Feeder(bootstrap, topic), sync_redis)
+        running.start()
+        try:
+            await run.feed(_between(events, 0, 55))  # the quiet first part, at once
+            await run.feed_each_second(events, 55, 95)
+        finally:
+            await running.stop()
+        assert running.monitor is not None
+        return run, running.monitor
+
+    run, monitor = asyncio.run(scenario())
+    dropped = run.timeline[DROPPED]
+    assert _changes(dropped) == ["ONLINE", "STALE", "OFFLINE", "ONLINE"]
+    first_at = {
+        "STALE": run.judged_at[dropped.index("STALE")],
+        "OFFLINE": run.judged_at[dropped.index("OFFLINE")],
+        "ONLINE again": run.judged_at[dropped.index("ONLINE", dropped.index("OFFLINE"))],
+    }
+    # Each step ends at second k + 0.5 (the last telemetry of the second).
+    assert first_at == {"STALE": 62_500, "OFFLINE": 69_500, "ONLINE again": 90_500}
+    for robot in SIM_ROBOTS:
+        if robot != DROPPED:
+            assert set(run.timeline[robot]) == {"ONLINE"}, robot
+    assert monitor.transitions == {STALE: 1, OFFLINE: 1}
+    assert _live_validator().is_valid(sync_redis.hgetall(f"live:v1:robot:{DROPPED}"))
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["graceful-stop", "crash-no-commit"])
+def test_a_worker_restart_mid_run_moves_no_robot(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis", crash: bool
+) -> None:
+    """Phase 2 plan E6: worker A stops (gracefully, or as a crash that never committed); 20 s of
+    events pile up; worker B starts and reads that backlog 20 records per poll, one partition
+    ahead of another (after a crash, A's records come first again, dropped as duplicates). The
+    lag gate keeps B from judging until it is caught up, so no robot leaves ONLINE."""
+    topic, group = f"it.liveness-restart-{int(crash)}.v1", f"it-liveness-restart-{int(crash)}"
+    _create_topic(bootstrap, topic)
+    events = _simulate(50, BOOT_1)
+    feeder = _Feeder(bootstrap, topic)
+
+    async def scenario() -> tuple[_LivenessRun, _LivenessRun, LivenessMonitor, LivenessMonitor]:
+        first = _RunningWorker(
+            bootstrap, redis_url, topic=topic, group=group, liveness=PACED, commit_fails=crash
+        )
+        run_a = _LivenessRun(first, feeder, sync_redis)
+        first.start()
+        try:
+            await run_a.feed(_between(events, 0, 15))
+            await run_a.feed_each_second(events, 15, 20)
+        finally:
+            await first.stop()
+
+        second = _RunningWorker(
+            bootstrap, redis_url, topic=topic, group=group, liveness=PACED, batch_size=20
+        )
+        run_b = _LivenessRun(second, feeder, sync_redis)
+        if crash:
+            run_b.produced = run_a.produced  # nothing committed: B reads A's records again
+        backlog = _between(events, 20, 40)
+        await run_b.feed(backlog, judged=False)  # produced while no worker runs
+        second.start()
+        try:
+            await run_b.settle(max(at for at, _ in backlog))
+            await run_b.feed_each_second(events, 40, 50)
+        finally:
+            await second.stop()
+        assert first.monitor is not None
+        assert second.monitor is not None
+        return run_a, run_b, first.monitor, second.monitor
+
+    run_a, run_b, monitor_a, monitor_b = asyncio.run(scenario())
+    for robot in SIM_ROBOTS:
+        assert set(run_a.timeline[robot] + run_b.timeline[robot]) == {"ONLINE"}, robot
+    assert monitor_a.transitions == {}
+    assert monitor_b.transitions == {}
+    assert monitor_b.checks > 0  # B did judge, once caught up
+    if crash:  # A's records were redelivered to B, and dropped as already done
+        assert run_b.running.worker.counts[Outcome.DUPLICATE] == run_a.produced
+
+
+def test_a_simulator_restart_with_older_event_times_moves_no_robot(
+    bootstrap: str, redis_url: str, sync_redis: "redis.Redis"
+) -> None:
+    """Phase 2 plan E6b (ADR-0018): the simulator restarts with a newer boot epoch; its scenario
+    clock starts again at 2026-01-01T08:00:00, 50 s BEFORE the watermark. The watermark resets to
+    the new run and the gate re-arms, so no robot leaves ONLINE."""
+    topic, group = "it.liveness-sim-restart.v1", "it-liveness-sim-restart"
+    _create_topic(bootstrap, topic)
+    first_run, second_run = _simulate(50, BOOT_1), _simulate(20, BOOT_2)
+
+    async def scenario() -> tuple[_LivenessRun, LivenessMonitor]:
+        running = _RunningWorker(bootstrap, redis_url, topic=topic, group=group, liveness=PACED)
+        run = _LivenessRun(running, _Feeder(bootstrap, topic), sync_redis)
+        running.start()
+        try:
+            await run.feed(_between(first_run, 0, 45))
+            await run.feed_each_second(first_run, 45, 50)
+            await run.feed_each_second(second_run, 0, 20)
+        finally:
+            await running.stop()
+        assert running.monitor is not None
+        return run, running.monitor
+
+    run, monitor = asyncio.run(scenario())
+    for robot in SIM_ROBOTS:
+        assert set(run.timeline[robot]) == {"ONLINE"}, robot
+    assert monitor.transitions == {}
+    assert monitor.tracker.boot_epoch == BOOT_2
+    assert run.judged_at[-1] == 19_500  # judged on the new run's clock

@@ -11,13 +11,23 @@
   `on_assign` and `error_cb` must be coroutines. A commit made from `on_revoke` is a re-entrant
   call that AIOConsumer admits (see `_common.ReentryContext`).
 - Bootstrap with 127.0.0.1, never localhost (ADR-0013).
+- Lag (`caught_up`, the liveness monitor's gate, Phase 2 step H5): AIOConsumer 2.16.2 exposes
+  `position()` and `get_watermark_offsets()`, each run in its executor (never blocking the loop).
+  Lag per owned partition = cached high watermark - position. The CACHED watermarks come from the
+  fetch responses, empty ones included (measured on apache/kafka:4.4.0), so no broker round trip
+  per poll; they read -1001 until the first fetch (not caught up). librdkafka reports position
+  -1001 until a record of the partition is consumed (also after a seek, and after a restart with
+  nothing new to read), so such a partition is compared from where its fetch started: the committed
+  offset (one OffsetFetch per partition and assignment, cached until a rewind or a rebalance), or
+  with no commit, the cached low watermark (auto.offset.reset=earliest). Any error reads as "not
+  caught up". The poll-count fallback of the plan is not needed.
 """
 
 import logging
 from collections.abc import Callable
 from typing import Any
 
-from confluent_kafka import KafkaError, KafkaException, TopicPartition
+from confluent_kafka import OFFSET_INVALID, KafkaError, KafkaException, TopicPartition
 from confluent_kafka.aio import AIOConsumer
 
 from .application import (
@@ -118,18 +128,24 @@ class KafkaTelemetryConsumer:
         topic: str = TELEMETRY_TOPIC,
         batch_size: int = 100,
         poll_timeout_s: float = 0.5,
+        lag_query_timeout_s: float = 5.0,
         factory: AIOConsumerFactory = AIOConsumer,
     ) -> None:
         self._config = {**config, "error_cb": self._on_error}
         self._topic = topic
         self._batch_size = batch_size
         self._poll_timeout_s = poll_timeout_s
+        self._lag_query_timeout_s = lag_query_timeout_s
         self._factory = factory
         self._consumer: Any = None
         self._closing = False
         self._on_assign: AssignHandler | None = None
         self._on_revoke: RevokeHandler | None = None
         self._fatal: KafkaError | None = None
+        # H5: the partitions this member owns, and where the fetch of a partition with nothing
+        # consumed yet started (committed offset, or the low watermark): see `caught_up`.
+        self._owned_partitions: set[PartitionKey] = set()
+        self._starts: dict[PartitionKey, int] = {}
 
     async def start(self, on_assign: AssignHandler, on_revoke: RevokeHandler) -> None:
         # AIOConsumer needs the running loop, so it is created here and not in __init__.
@@ -200,10 +216,68 @@ class KafkaTelemetryConsumer:
         consume() starts there, so nothing is skipped."""
         for (topic, partition), offset in positions.items():
             await self._consumer.seek(TopicPartition(topic, partition, offset))
+            self._starts.pop((topic, partition), None)  # position reads -1001 again after a seek
         _log.info(
             "partitions rewound",
             extra={"fields": {"positions": {f"{t}[{p}]": o for (t, p), o in positions.items()}}},
         )
+
+    async def caught_up(self) -> bool:
+        """True when every owned partition has been read up to its high watermark as known from
+        the last fetch response (lag 0). False with no partition, before the first fetch, while a
+        partition lags, or when a query fails. Local calls only, except ONE OffsetFetch (bounded by
+        `lag_query_timeout_s`) for the partitions nothing was consumed from since their
+        assignment, whose starts are then cached."""
+        if self._consumer is None or not self._owned_partitions:
+            return False
+        owned = sorted(self._owned_partitions)
+        try:
+            positions: list[TopicPartition] = await self._consumer.position(
+                [TopicPartition(topic, partition) for topic, partition in owned]
+            )
+            unread: dict[PartitionKey, tuple[int, int]] = {}  # key -> (low, high)
+            for tp in positions:
+                if tp.error is not None:
+                    return False
+                marks = await self._consumer.get_watermark_offsets(
+                    TopicPartition(tp.topic, tp.partition), cached=True
+                )
+                if marks is None:
+                    return False
+                low, high = marks
+                if high < 0 or low < 0:
+                    return False  # no fetch response yet
+                if tp.offset >= 0:
+                    if high > tp.offset:
+                        return False
+                else:
+                    unread[(tp.topic, tp.partition)] = (low, high)
+            if not await self._load_starts({key: low for key, (low, _high) in unread.items()}):
+                return False
+            return all(high <= self._starts[key] for key, (_low, high) in unread.items())
+        except (KafkaException, RuntimeError) as error:
+            # RuntimeError: the consumer closed meanwhile. Both mean "not known to be caught up".
+            _log.debug("lag check failed", extra={"fields": {"error_type": type(error).__name__}})
+            return False
+
+    async def _load_starts(self, lows: dict[PartitionKey, int]) -> bool:
+        """Cache where the fetch of each partition with nothing consumed yet started: its
+        committed offset, or (never committed, auto.offset.reset=earliest) its low watermark. One
+        OffsetFetch for all the partitions not cached yet. False when it failed (nothing cached
+        from it)."""
+        missing = sorted(key for key in lows if key not in self._starts)
+        if not missing:
+            return True
+        committed: list[TopicPartition] = await self._consumer.committed(
+            [TopicPartition(*key) for key in missing], timeout=self._lag_query_timeout_s
+        )
+        found = {(tp.topic, tp.partition): tp for tp in committed or []}
+        if any(key not in found or found[key].error is not None for key in missing):
+            return False
+        for key in missing:
+            offset = found[key].offset
+            self._starts[key] = offset if offset != OFFSET_INVALID and offset >= 0 else lows[key]
+        return True
 
     async def close(self) -> None:
         """Leave the group and free the pool. Idempotent. The reference is kept until close()
@@ -221,6 +295,8 @@ class KafkaTelemetryConsumer:
     # --- callbacks (coroutines, run on the event loop by AIOConsumer) ----------------------------
 
     async def _assigned(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        self._forget(_keys(partitions))
+        self._owned_partitions.update(_keys(partitions))
         if self._on_assign is not None:
             await self._on_assign(_keys(partitions))
         _log.info(
@@ -229,12 +305,19 @@ class KafkaTelemetryConsumer:
         )
 
     async def _revoked(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        self._forget(_keys(partitions))
         if self._on_revoke is not None:
             await self._on_revoke(_keys(partitions), False)
 
     async def _lost(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        self._forget(_keys(partitions))
         if self._on_revoke is not None:
             await self._on_revoke(_keys(partitions), True)
+
+    def _forget(self, keys: list[PartitionKey]) -> None:
+        self._owned_partitions.difference_update(keys)
+        for key in keys:
+            self._starts.pop(key, None)
 
     async def _on_error(self, error: KafkaError) -> None:
         # Mostly transient (broker down, all brokers down): librdkafka reconnects by itself.

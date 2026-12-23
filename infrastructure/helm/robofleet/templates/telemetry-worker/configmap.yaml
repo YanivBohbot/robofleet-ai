@@ -31,4 +31,8 @@ data:
   TELEMETRY_DEDUPE_TTL_S: {{ $app.dedupeTtlSeconds | quote }}
   # Phase 2 step H4: the dead-letter topic (created by the kafka-topics hook Job).
   TELEMETRY_DLQ_TOPIC: {{ $app.dlqTopic | quote }}
+  # Phase 2 step H5 (ADR-0022): the liveness monitor's thresholds, on event time, in seconds.
+  LIVENESS_STALE_AFTER_S: {{ $app.liveness.staleAfterSeconds | quote }}
+  LIVENESS_OFFLINE_AFTER_S: {{ $app.liveness.offlineAfterSeconds | quote }}
+  LIVENESS_FALLBACK_AFTER_S: {{ $app.liveness.fallbackAfterSeconds | quote }}
 {{- end }}
