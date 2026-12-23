@@ -21,11 +21,11 @@ reply, and a bulk reply carries each failed document under `op`, i.e. the untrus
 the error class and code are passed on):
 - `BulkWriteError` (some documents failed): one DocumentFailure per failed document, by index.
   Code 11000 (duplicate key) means the document is already stored, so it is durable. Only the
-  codes of PERMANENT_DOCUMENT_CODES reject the document for good (a poison record); every other
-  code, or none, is retryable, so an unknown or transient error costs the bounded retry budget and
-  then exit 1, never a record wrongly treated as poison. A write concern error (the batch is
-  written but its durability is not confirmed) makes every other document retryable: a duplicate
-  on retry, never a gap.
+  codes of PERMANENT_DOCUMENT_CODES reject the document for good (its record goes to the DLQ,
+  Phase 2 step H4); every other code, or none, is retryable, so an unknown or transient error
+  costs the bounded retry budget and then exit 1, never a record wrongly dead-lettered. A write
+  concern error (the batch is written but its durability is not confirmed) makes every other
+  document retryable: a duplicate on retry, never a gap.
 - connection errors, timeouts, "not primary" and shutdown codes: StoreUnavailableError (retryable).
 - authentication or authorization refused (codes 18, 13), or any other server refusal of the whole
   call: StoreFatalError. None of these is the fault of one record that a retry or a DLQ could
