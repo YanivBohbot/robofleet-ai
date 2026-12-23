@@ -126,8 +126,12 @@ services:
     mem_limit: 192m
     restart: unless-stopped
 
-  # Fleet agent's document store, read by the official MongoDB MCP server (ADR-0019). Only the
-  # fleet agent's seed command writes it (single writer); the agent reads it through a read-only user.
+  # One MongoDB server, two databases, two owners (single writer per store, ADR-0007):
+  # - `fleet_agent`: the fleet agent's document store, read by the official MongoDB MCP server
+  #   (ADR-0019). Only the fleet agent's seed command writes it; the agent reads it through a
+  #   read-only user.
+  # - `telemetry` (Phase 2): the telemetry history, time-series `samples`. Created by
+  #   `robofleet-telemetry-worker-db`; written only by the telemetry worker as `telemetry_writer`.
   mongo:
     profiles: [infra]
     image: mongo:8.0.40 # 8.0 LTS line; the entrypoint drops to the `mongodb` user

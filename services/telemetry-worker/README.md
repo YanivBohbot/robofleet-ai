@@ -1,6 +1,6 @@
 # Telemetry worker (`services/telemetry-worker`)
 
-> **Status:** Implemented in Phase 1 (backlog P1-10). Phase 2 hardening is **Proposed**: MongoDB history, `dedupe:v1:{event_id}`, the DLQ, STALE/OFFLINE liveness, backpressure.
+> **Status:** Implemented in Phase 1 (backlog P1-10). Phase 2: the MongoDB history **store** (step H1, `robofleet-telemetry-worker-db`) is **Implemented** (2026-12-17), but nothing writes to it yet. Still **Proposed**: the batched history writes (H2), `dedupe:v1:{event_id}`, the DLQ, STALE/OFFLINE liveness, backpressure.
 
 The worker consumes `robot.telemetry.v1` (consumer group `telemetry-ingest`) and keeps the Redis read model `live:v1` up to date. It is the **only writer** of `live:v1:*` (ADR-0007). The backend reads those keys and never writes them. The worker has no HTTP server.
 
@@ -72,6 +72,37 @@ Exit codes:
 - `3`: poison record.
 
 
+### History store setup (Phase 2 step H1)
+
+A one-off, idempotent command creates the worker's MongoDB store. Run it once after `pnpm infra:up` (the compose `mongo` service), and again whenever you like: a re-run changes nothing.
+
+```bash
+uv run --env-file .env robofleet-telemetry-worker-db
+```
+
+It logs in as an administrator (`TELEMETRY_MONGO_ADMIN_URL`, the compose root account) and:
+
+1. creates the time-series collection `telemetry.samples` if it is missing: `timeField: ingested_at`, `metaField: meta`, `granularity: seconds`, `expireAfterSeconds: TELEMETRY_HISTORY_TTL_S` (30 days). If the collection exists, only its TTL is realigned (`collMod`). A `samples` collection of another shape (not time-series, another time or meta field, another granularity) cannot be converted in place: the command stops with exit code 1 and changes nothing.
+   - **Why `ingested_at` and not `occurred_at`** (decision D3 of the [Phase 2 plan](../../docs/roadmap/phase-2-plan.md)): MongoDB's TTL counts from the time field. The simulator's clock starts on 2026-01-01, so a TTL on the event time would delete every simulated document within a minute. `occurred_at` stays a normal field.
+2. creates the index `meta_robot_id_occurred_at` = `{ meta.robot_id: 1, occurred_at: -1 }` (a robot's history by event time). It is not unique: time-series collections do not support unique indexes, so dedupe stays in Redis (H3). MongoDB adds its own `{ meta: 1, ingested_at: 1 }` index to a new time-series collection.
+3. creates the custom role `telemetry_samples_writer` in the `telemetry` database, or resets its privileges: `insert` on `telemetry.samples`, nothing else (no find, update, remove, drop, index or collection creation, no other collection or database). The time-series buckets need no privilege of their own (tested on 8.0.40).
+4. creates the user `telemetry_writer` in the `telemetry` database, or resets its password and roles: that single role, SCRAM-SHA-256.
+
+The order (collection, role, user) is deliberate: the writer never exists before the time-series collection. **Measured limit:** the `insert` action alone lets an insert into a *missing* `samples` create it as a plain collection (no TTL), and no privilege forbids that. If an administrator drops `samples` while the worker runs, the next run of this command sees the plain collection and stops (exit 1).
+
+Exit codes: `0` done; `2` a variable is missing or invalid (named, never echoed); `1` MongoDB refused a step (only the error class is printed) or `samples` has another shape. The published example passwords of `.env.example` (`mongo-dev-only` in the admin URL, `telemetry-mongo-writer-dev-only`) are refused unless `TELEMETRY_ALLOW_DEV_SECRETS=true`. If your local `.env` publishes MongoDB on another port (`MONGO_HOST_PORT`, for example 27018), use that port in `TELEMETRY_MONGO_ADMIN_URL`.
+
+In the kind cluster the Helm hook Job `telemetry-mongo-db` runs the same command (hook weight 40, after the fleet agent's MongoDB setup), with the worker image. **Rebuild and `kind load` the worker image before the next `helm upgrade`**: the command is new, and the hook runs before the upgrade.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TELEMETRY_MONGO_ADMIN_URL` | none (required) | An administrator's `mongodb://` URL (not `+srv`, not `localhost`, not `telemetry_writer`) |
+| `TELEMETRY_MONGO_WRITER_PASSWORD` | none (required) | The password given to `telemetry_writer`, at least 12 characters |
+| `TELEMETRY_HISTORY_TTL_S` | `2592000` | TTL of the samples in seconds (60 to 31,622,400) |
+| `TELEMETRY_ALLOW_DEV_SECRETS` | `false` | `true` only on a dev machine: accept the published example passwords |
+
+The running worker does not read these: it writes nothing to MongoDB until step H2.
+
 ### Container image (Kubernetes step K1, ADR-0021)
 
 ```bash
@@ -111,13 +142,16 @@ While the loop is healthy, the worker rewrites `WORKER_HEALTH_FILE` with the cur
   - `health.py`;
   - `shutdown.py`.
 - `config.py` (pydantic-settings), `logs.py`, `__main__.py`.
+- `mongo_setup.py`: the `robofleet-telemetry-worker-db` setup command (sync `pymongo`, run once as an administrator; never imported by the running worker).
 
 ## Tests
 
 ```bash
 uv run pytest services/telemetry-worker/tests                 # unit + contract
-uv run pytest -m integration -k telemetry                     # Kafka 4.4.0 + Redis 8.12 (Docker)
+uv run pytest -m integration -k telemetry                     # Kafka 4.4.0 + Redis 8.12 + MongoDB 8.0.40 (Docker)
 ```
+
+The history store setup (`test_telemetry_mongo_setup_integration.py`, `mongo:8.0.40 --noscripting`) checks: `samples` is time-series (`ingested_at`, `meta`, `seconds`) with a 2,592,000 s TTL and the robot history index; a second run changes nothing (options, indexes, the role's privileges, the user's roles); a new TTL is applied in place; a new password replaces the old one; `telemetry_writer` can `insert_many` into `telemetry.samples` and gets "unauthorized" (code 13) for find, update, delete, drop, create_index, create_collection, another collection, and on `fleet_agent`, `admin` and any other database; after a drop, a writer insert re-creates a plain `samples` that the next setup run refuses (exit 1); a `samples` collection of another shape stops the command (exit 1) and is left as it was.
 
 The integration suite checks:
 - the Lua script against a real Redis: sequences beyond 2^53, `ZADD GT`, wrong key types refused before any write, and the "stale but newer event time" result;

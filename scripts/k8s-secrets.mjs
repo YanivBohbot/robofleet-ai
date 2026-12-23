@@ -16,6 +16,7 @@
 //   fleet-agent-db-reader-password      PostgreSQL role fleet_agent_reader
 //   fleet-agent-db-writer-password      PostgreSQL role fleet_agent_work_order_writer (INSERT-only)
 //   fleet-agent-mongo-reader-password   MongoDB user fleet_agent_mcp_reader
+//   telemetry-mongo-writer-password     MongoDB user telemetry_writer (Phase 2 step H1)
 // and, since step K4, the backend's own secret:
 //   backend-jwt-secret                  JWT_SECRET, the HS256 signing key of the access tokens
 //                                       (48 random bytes, 64 characters: above HS256's 256 bits)
@@ -32,7 +33,7 @@
 // password only when their volume is first initialised, and Kafka refuses a CLUSTER_ID that differs
 // from the one formatted on its volume. New values over existing volumes would lock the stores out.
 // For the same reason --rotate refuses to run while the namespace has PersistentVolumeClaims.
-// A key that is missing (a Secret made before step K3 or K4) is generated and added; the others are kept.
+// A key that is missing (a Secret made before step K3, K4 or H1) is generated and added; the others are kept.
 //
 // Options: --namespace <name> (default robofleet), --name <secret> (default robofleet-stores),
 //          --rotate, --allow-any-context (default: only kind-* contexts), --help. KUBECTL=<path> picks the kubectl binary (default: kubectl on PATH).
@@ -64,6 +65,9 @@ const GENERATORS = {
   'fleet-agent-db-reader-password': password,
   'fleet-agent-db-writer-password': password,
   'fleet-agent-mongo-reader-password': password,
+  // Phase 2 step H1: read by the telemetry-mongo-db Job, which resets the user's password from it on
+  // every run. Not a store key (see STORE_KEYS): it may be added while volumes exist.
+  'telemetry-mongo-writer-password': password,
   // Step K4: the backend's JWT_SECRET. Not a store key: a new value only logs every user out (the
   // tokens signed with the old one are refused), so it may be added while volumes exist.
   'backend-jwt-secret': () => randomBytes(48).toString('base64url'),
