@@ -28,5 +28,8 @@ export default defineConfig({
     setupFiles: ['./src/test/setup.ts'],
     // Unit and component tests only; e2e/ is Playwright's (`pnpm test:e2e`).
     include: ['src/**/*.test.{ts,tsx}'],
+    // The map and dashboard tests render many components in jsdom. The pre-push hook runs them
+    // next to Jest and pytest, and on a loaded laptop they exceeded vitest's 5 s default.
+    testTimeout: 20_000,
   },
 });
