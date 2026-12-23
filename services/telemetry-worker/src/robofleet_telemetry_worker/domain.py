@@ -87,7 +87,8 @@ def epoch_ms(timestamp: str) -> int:
     try:
         moment = datetime.fromisoformat(timestamp)
     except ValueError as error:
-        raise ValueError(f"occurred_at is not a valid date: {error}") from error
+        # Never quote the parser's text: it repeats the untrusted value (it goes to the DLQ header).
+        raise ValueError("occurred_at is not a valid date") from error
     return (moment.astimezone(UTC) - _EPOCH) // timedelta(milliseconds=1)
 
 
@@ -162,7 +163,8 @@ def _parse_occurred_at(timestamp: str) -> datetime:
     try:
         moment = datetime.fromisoformat(timestamp)
     except ValueError as error:
-        raise ValueError(f"occurred_at is not a valid date: {error}") from error
+        # Never quote the parser's text: it repeats the untrusted value (it goes to the DLQ header).
+        raise ValueError("occurred_at is not a valid date") from error
     return moment.astimezone(UTC)
 
 

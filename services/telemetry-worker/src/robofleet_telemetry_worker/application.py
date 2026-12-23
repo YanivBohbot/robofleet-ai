@@ -4,18 +4,23 @@ Ports (implemented by the adapters, faked in the unit tests):
 - `LiveStateStore.apply(update, event_id)`: atomic sequence-guarded write of the live:v1 hash
   that also marks the event done (`dedupe:v1:{robot_id}:{event_id}` = the event's digest, Phase 2
   step H3), in the same atomic step, whatever the guard's verdict. Raises `StoreUnavailableError`
-  (retryable) or `StoreRejectedError` (deterministic, not retryable).
+  (retryable), `StoreRejectedError` (caused by the record or its keys: DLQ) or `StoreFatalError`
+  (refuses every write: missing rights, a script bug; exit 1).
 - `LiveStateStore.stored_digests(marks)` (H3): one pipelined round trip; for each
   (robot_id, event_id), the digest stored by an earlier delivery, or None.
 - `HistoryStore.insert(documents)` (Phase 2 step H2): one unordered bulk insert into
   `telemetry.samples`. Returns the documents it did NOT store, each retryable or not; raises
   `StoreUnavailableError` when the whole call failed transiently (nothing is known), or
   `StoreFatalError` when the store refuses every write (credentials, rights): not retryable.
+- `DeadLetterPort.send(letters)` (Phase 2 step H4): produce each letter to the DLQ topic and wait
+  for its delivery report. Returns the indices of the letters NOT confirmed (retryable), or raises
+  `DeadLetterUnavailableError` (nothing confirmed, retryable) or `WorkerFatalError` (the producer
+  cannot recover).
 - `ConsumerPort`: batches of records, explicit offset commits, rewind, rebalance hooks.
 
 The poll batch is the write batch (H2). Per batch, in this order:
 1. prepare every record of an owned partition: decode, validate, build the live update and the
-   history document (invalid and ignored records end here);
+   history document (invalid and ignored records end here; an invalid one keeps its reason);
 1b. dedupe (H3): a record whose (robot_id, event_id) is already marked done with the SAME digest
    (`domain.event_digest`: robot_id, boot_epoch, sequence, occurred_at), or that repeats an earlier
    copy of the same batch with the same digest (the first copy wins), becomes DUPLICATE: no
@@ -26,13 +31,28 @@ The poll batch is the write batch (H2). Per batch, in this order:
    key), a copy can be committed as DUPLICATE while the first copy, on another partition, is not
    yet committed: nothing is lost, the first copy's own offset is redelivered if it fails;
 2. ONE `insert` of all the documents, retried with the bounded backoff below; a partial failure
-   retries only the documents that failed;
-3. the live-state write, record by record, in offset order;
+   retries only the documents that failed. A document the store rejects for good makes its record
+   REJECTED (H4): no live write for it;
+2b. ONE DLQ send (H4) of the batch's INVALID and REJECTED records, retried with the same backoff;
+   only the letters not confirmed are sent again;
+3. the live-state write, record by record, in offset order. A write the store rejects for good
+   (WRONGTYPE, a reply outside the protocol) sends that record to the DLQ at once (REJECTED);
 4. the offset becomes pending, and is committed on the usual cadence.
-Commit invariant: an offset is pending only when every side effect of its record is durable (its
-document stored AND its live-state write done). A record whose document was stored but whose live
-write did not happen (stop, deadline rewind, halt, lost partition) is redelivered and stored again:
-a duplicate document, never a gap. Dedupe by event_id (H3) removes most other duplicates.
+Commit invariant: an offset is pending only when every side effect of its record is durable: its
+document stored AND its live-state write done, or its DLQ delivery confirmed (acks=all). A record
+whose document was stored but whose live write did not happen (stop, deadline rewind, halt, lost
+partition) is redelivered and stored again: a duplicate document, never a gap. Dedupe by event_id
+(H3) removes most other duplicates. A DLQ'd record whose offset was not committed yet (crash, halt,
+stop) is dead-lettered again on redelivery: a duplicate DLQ record, never a lost one.
+
+No dedupe mark for a DLQ'd record (H4). The mark means "document stored and live write done", and a
+DLQ'd record has neither: an invalid one has no trustworthy (robot_id, event_id) at all, a REJECTED
+one never reaches the Lua script (history rejection) or is refused by it before any write
+(WRONGTYPE). So a replay of the DLQ record after the fix (step H8, original bytes, same event_id) is
+processed once: it stores the document and marks the event done, and a second replay within the
+TTL is a DUPLICATE. Marking it would make the first replay a "duplicate" and lose it for good.
+Cost: a record refused by the live write already had its document stored, so its replay adds one
+duplicate document (ADR-0006: a duplicate, never a gap).
 
 Why the dedupe mark is set LAST, by the live write, after the insert: a mark set first, followed
 by a crash before the insert, would make the redelivered record a "duplicate" and lose its
@@ -42,30 +62,40 @@ redelivery writes it again (one duplicate document, never a gap). Other residual
 replay later than TELEMETRY_DEDUPE_TTL_S, and any replay after a Redis restart (no persistence,
 ADR-0007).
 
-Error classification (ADR-0006):
-- invalid record (larger than TELEMETRY_MAX_RECORD_BYTES, undecodable, unsupported MAJOR,
-  schema-invalid, non-finite number, a history document BSON cannot encode or larger than the same
-  cap): logged with the error, never the payload, and SKIPPED. Its offset advances like any other
-  terminal outcome.
-  Phase 1 limitation: there is no DLQ yet (Phase 2), so the record is only in the logs.
-- unknown event type: ignored (the topic may carry future event types).
-- dedupe pre-check (H3): connection errors, timeouts, READONLY and OOM are retryable with the same
+Error classification (ADR-0006 as amended by decision D4: the DLQ is only for errors CAUSED BY THE
+RECORD; an outage is never the record's fault, so it halts after the retry budget, never a DLQ):
+- invalid record (larger than TELEMETRY_MAX_RECORD_BYTES, empty, undecodable, not an object,
+  unsupported MAJOR, schema-invalid, non-finite number, aggregate_id != payload.robot_id, a history
+  document BSON cannot encode or larger than the same cap): logged with the error, never the
+  payload, and sent to the DLQ (`invalid_record`). Its offset advances once the DLQ confirms it.
+- unknown event type: ignored (the topic may carry future event types). Not an error, no DLQ.
+- dedupe pre-check (H3): connection errors, timeouts and the server's transient replies (READONLY,
+  OOM, BUSY, LOADING, MASTERDOWN, CLUSTERDOWN, TRYAGAIN) are retryable with the same
   bounded backoff, then a halt (exit 1); a stop during its backoff leaves the batch unwritten and
   uncommitted. A refusal of the whole check (e.g. NOPERM) is `StoreFatalError`. A wrong-type
-  `dedupe:v1:*` key is not "done": the live write refuses it (WRONGTYPE), a POISON record.
-  INVALID and IGNORED records are neither checked nor marked (nothing is written for them).
+  `dedupe:v1:*` key is not "done": the live write refuses it (WRONGTYPE), a REJECTED record.
+  INVALID, IGNORED and REJECTED records are neither checked nor marked.
 - history store: connection errors and timeouts are retryable, with the same bounded backoff as
   the live store, then a halt (exit 1, decision D4: an outage is never the record's fault, so it
-  never goes to a DLQ). A document the history store rejects for good (e.g. a validation error) is
-  a POISON record (below): Phase 2 step H4 routes it to the DLQ; until then the worker halts on it.
+  never goes to a DLQ). A document the history store rejects for good (codes 2, 121, 10334) makes
+  the record REJECTED: DLQ (`history_document_rejected`), no live write.
   A whole-call refusal (authentication, rights) is `StoreFatalError`: exit 1, no retry.
-- store unavailable: retryable. The record is retried with a bounded exponential backoff and is
-  never skipped. When the budget is spent the worker stops with `WorkerFatalError` and exits
-  non-zero; its offset was never committed, so the restarted worker reprocesses it.
-- anything else while processing a record (the store rejects the write, a bug in the mapping): a
-  POISON record. Retrying cannot help and skipping would hide a bug, so the worker logs it (no
-  payload), commits what was written before it, and stops with `PoisonRecordError`. Phase 2 routes
-  such records to the DLQ instead.
+- live store unavailable (connection, timeout, the transient replies above): retryable. The record
+  is retried with the bounded backoff and is never skipped. When the budget is spent the worker
+  stops with `WorkerFatalError` (exit 1); its offset was never committed, so the restarted worker
+  reprocesses it.
+- the live store rejects the write for good (`StoreRejectedError`: WRONGTYPE, a reply outside the
+  protocol): REJECTED, DLQ (`live_write_rejected`). Note: a wrong-type key sends EVERY later record
+  of that robot to the DLQ until the key is fixed; they are replayed with H8.
+- the live store refuses every write (`StoreFatalError`: NOPERM, a Lua runtime error, NOSCRIPT,
+  an unknown error code; security review S1 of H4): exit 1 after committing what came before,
+  never the DLQ, or a broken environment would drain the whole stream into it.
+- any other exception while applying a record (a bug): `WorkerFatalError`, exit 1, after
+  committing what came before. Not the record's fault, so never dead-lettered: a bug would
+  otherwise empty the whole stream into the DLQ.
+- DLQ produce fails (no delivery report within the delivery timeout, broker error): retryable, the
+  same backoff; then `WorkerFatalError` (exit 1) WITHOUT committing that offset.
+Backoff: `retry_delay`, 200 ms x 2^n, plus up to 50 % jitter, capped at 5 s (ADR-0006).
 
 Delivery is at-least-once: a crash between the Redis write and the commit replays records, and the
 (boot_epoch, sequence) guard turns the replays into no-ops (outcome `stale`). A producer restart
@@ -74,13 +104,14 @@ Delivery is at-least-once: a crash between the Redis write and the commit replay
 
 import asyncio
 import json
+import random
 import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from enum import StrEnum
+from enum import Enum, StrEnum
 from typing import Any, Protocol
 
 from bson import encode as bson_encode
@@ -107,7 +138,7 @@ SUPPORTED_MAJOR = 1
 DEFAULT_MAX_RECORD_BYTES = 64 * 1024
 _VERSION = re.compile(r"^([0-9]+)[.]([0-9]+)$")
 _MAX_ERROR_CHARS = 1000
-_MAX_NAMED_RECORDS = 5  # records named in the history-store exit message
+_MAX_NAMED_RECORDS = 5  # records named in the history-store and DLQ exit messages
 
 PartitionKey = tuple[str, int]
 MarkKey = tuple[str, str]
@@ -129,6 +160,8 @@ class Outcome(StrEnum):
     IGNORED = "ignored"
     # H3: event_id already marked done, or repeated within the batch: nothing written
     DUPLICATE = "duplicate"
+    # H4: a store refused one of its writes for good; the record went to the DLQ
+    REJECTED = "rejected"
 
 
 class WriteResult(StrEnum):
@@ -143,6 +176,12 @@ class WriteResult(StrEnum):
     STALE_NEWER_EVENT_TIME = "stale_newer_event_time"
     # Refused: an older boot epoch than the stored one (a record from before a producer restart).
     STALE_OLD_EPOCH = "stale_old_epoch"
+
+
+class _Rewind(Enum):
+    """`_apply_with_retry` result: the batch deadline passed before a DLQ send could start."""
+
+    REWIND = "rewind"
 
 
 _APPLIED = frozenset({WriteResult.APPLIED, WriteResult.APPLIED_NEW_EPOCH})
@@ -160,12 +199,18 @@ class StoreUnavailableError(Exception):
 
 
 class StoreRejectedError(Exception):
-    """The store refused the write for a reason a retry cannot fix (e.g. WRONGTYPE)."""
+    """The store refused the write for a reason a retry cannot fix (e.g. WRONGTYPE). `reason` is a
+    short code safe to put in a DLQ header (the error code of the reply, never the reply: it names
+    keys); the message itself is only logged."""
+
+    def __init__(self, message: str, *, reason: str = "rejected") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class StoreFatalError(Exception):
     """A store refuses every write for a reason no retry fixes (authentication, missing rights,
-    configuration). Not the record's fault, so never a poison record: the worker exits 1."""
+    configuration). Not the record's fault, so never dead-lettered: the worker exits 1."""
 
 
 class CommitError(Exception):
@@ -176,8 +221,11 @@ class WorkerFatalError(Exception):
     """The worker cannot go on (retry budget spent); the process exits non-zero and restarts."""
 
 
-class PoisonRecordError(WorkerFatalError):
-    """A record failed with a non-retryable error. The worker halts on it (no DLQ in Phase 1)."""
+class DeadLetterUnavailableError(Exception):
+    """The DLQ cannot take a record right now (retryable, like a store outage)."""
+
+
+Header = tuple[str, bytes | None]
 
 
 @dataclass(frozen=True)
@@ -186,6 +234,31 @@ class ConsumedRecord:
     partition: int
     offset: int
     value: bytes | None
+    # H4: carried unchanged to the DLQ record.
+    key: bytes | None = None
+    headers: tuple[Header, ...] = ()
+    # True when the consumer could not convert the original headers (e.g. a name that is not
+    # UTF-8): `headers` is then empty, and the DLQ record says so (`original.headers.dropped`).
+    headers_dropped: bool = False
+
+
+class DeadLetterClass(StrEnum):
+    """The `error.class` header of a DLQ record. Every class is non-retryable and caused by the
+    record (decision D4): an outage never reaches the DLQ."""
+
+    INVALID_RECORD = "invalid_record"
+    HISTORY_DOCUMENT_REJECTED = "history_document_rejected"
+    LIVE_WRITE_REJECTED = "live_write_rejected"
+
+
+@dataclass(frozen=True)
+class DeadLetter:
+    """A record for the DLQ. `error_message` is built by the worker from safe parts only (its own
+    validation reason, a store error code): never the payload, never a server reply."""
+
+    record: ConsumedRecord
+    error_class: DeadLetterClass
+    error_message: str
 
 
 @dataclass(frozen=True)
@@ -216,6 +289,15 @@ class LiveStateStore(Protocol):
     async def apply(self, update: LiveUpdate, event_id: str) -> WriteResult:
         """APPLIED if written; a STALE* result if the sequence guard refused it. Either way the
         event is marked done, in the same atomic step."""
+        ...
+
+    async def close(self) -> None: ...
+
+
+class DeadLetterPort(Protocol):
+    async def send(self, letters: Sequence[DeadLetter]) -> tuple[int, ...]:
+        """Produce every letter and wait for its delivery report. Returns the indices of the
+        letters NOT confirmed (empty: all are durable in the DLQ topic)."""
         ...
 
     async def close(self) -> None: ...
@@ -281,6 +363,8 @@ class PreparedRecord:
     correlation_id: str | None = None
     event_type: str = ""
     event_id: str | None = None
+    # H4: why the record goes to the DLQ (INVALID or REJECTED), safe to put in a header.
+    dead_letter: DeadLetter | None = None
 
 
 def _mark_key(item: PreparedRecord) -> MarkKey | None:
@@ -293,6 +377,17 @@ def _mark_key(item: PreparedRecord) -> MarkKey | None:
 def _duplicate(item: PreparedRecord) -> PreparedRecord:
     """A record already done: terminal, nothing to write (no document, no live update)."""
     return replace(item, outcome=Outcome.DUPLICATE, update=None, document=None)
+
+
+def _invalid(record: ConsumedRecord, reason: str) -> PreparedRecord:
+    letter = DeadLetter(record, DeadLetterClass.INVALID_RECORD, reason)
+    return PreparedRecord(record, outcome=Outcome.INVALID, dead_letter=letter)
+
+
+def _rejected(item: PreparedRecord, error_class: DeadLetterClass, reason: str) -> PreparedRecord:
+    """A record a store refused for good: terminal, DLQ, no further write."""
+    letter = DeadLetter(item.record, error_class, reason)
+    return replace(item, outcome=Outcome.REJECTED, update=None, document=None, dead_letter=letter)
 
 
 def _where(record: ConsumedRecord) -> dict[str, Any]:
@@ -330,10 +425,9 @@ class RecordProcessor:
         try:
             event = self._decode(record.value, self._max_record_bytes)
         except _Invalid as error:
-            _log.warning(
-                "invalid record skipped", extra={"fields": {**where, "error": _cap(str(error))}}
-            )
-            return PreparedRecord(record, outcome=Outcome.INVALID)
+            reason = _cap(str(error))
+            _log.warning("invalid record", extra={"fields": {**where, "error": reason}})
+            return _invalid(record, reason)
         if event is None:
             _log.debug("record ignored: event type not handled", extra={"fields": where})
             return PreparedRecord(record, outcome=Outcome.IGNORED)
@@ -362,13 +456,13 @@ class RecordProcessor:
                 if type(error) in (ValueError, NonFiniteNumberError)
                 else f"history document not encodable: {type(error).__name__}"
             )
-            _log.warning("invalid record skipped", extra={"fields": {**where, "error": reason}})
-            return PreparedRecord(record, outcome=Outcome.INVALID)
+            _log.warning("invalid record", extra={"fields": {**where, "error": reason}})
+            return _invalid(record, reason)
         finally:
             correlation_id_var.reset(token)
         if document_bytes > self._max_record_bytes:
             _log.warning(
-                "invalid record skipped",
+                "invalid record",
                 extra={
                     "fields": {
                         **where,
@@ -378,7 +472,11 @@ class RecordProcessor:
                     }
                 },
             )
-            return PreparedRecord(record, outcome=Outcome.INVALID)
+            return _invalid(
+                record,
+                f"history document of {document_bytes} bytes exceeds the"
+                f" {self._max_record_bytes}-byte limit",
+            )
         return PreparedRecord(
             record,
             update=update,
@@ -390,7 +488,7 @@ class RecordProcessor:
 
     async def apply(self, prepared: PreparedRecord) -> Outcome:
         """The live-state write of a prepared record (a terminal record returns its outcome).
-        StoreUnavailableError (retryable) and StoreRejectedError (poison) propagate."""
+        StoreUnavailableError (retryable) and StoreRejectedError (DLQ) propagate."""
         if prepared.outcome is not None or prepared.update is None or prepared.event_id is None:
             return prepared.outcome or Outcome.IGNORED
         update = prepared.update
@@ -474,21 +572,25 @@ class WorkerOptions:
     # shutdown and on partition revoke.
     commit_every_records: int = 100
     commit_interval_s: float = 1.0
-    # Store outage: exponential backoff, bounded, the same for the history insert of a batch and
-    # for the live write of one record. The default budget is 7 waits
-    # (0.2 + 0.4 + 0.8 + 1.6 + 3.2 + 5 + 5 = 16.2 s) plus up to 8 timeouts of 5 s (Redis socket
-    # timeout; MongoDB server selection, connect and socket timeouts), so about 56 s at worst. A
-    # batch can hold many slow records, so it is bounded by `batch_deadline_s` instead (below).
+    # Store or DLQ outage: exponential backoff, bounded, the same for the dedupe check and the
+    # history insert of a batch, the DLQ send, and the live write of one record (`retry_delay`).
+    # Each wait is 200 ms x 2^n plus up to `retry_jitter_ratio` of itself (H4, ADR-0006: spreads
+    # the retries of several workers), capped at 5 s. The default budget is 7 waits (at most
+    # 0.3 + 0.6 + 1.2 + 2.4 + 4.8 + 5 + 5 = 19.3 s) plus up to 8 timeouts (5 s for Redis and
+    # MongoDB; 5 s delivery timeout + 1 s margin for the DLQ), so about 60 s, or 67 s for the DLQ,
+    # at worst. A batch can hold many slow records, so it is bounded by `batch_deadline_s` instead.
     retry_initial_delay_s: float = 0.2
     retry_max_delay_s: float = 5.0
     retry_max_attempts: int = 8
+    retry_jitter_ratio: float = 0.5
     # Per-batch deadline, counted from the start of the batch (so the history insert is inside it)
-    # and checked between live writes: past it, the rest of the batch is rewound and the loop goes
-    # back to consume(). Worst case between two consume() calls: deadline + one retry chain
-    # (150 + 56 s = 206 s; the dedupe check's and the insert's own chains, at most 56 s each, so
-    # 112 s together, end before the deadline), under
-    # the consumer's max.poll.interval.ms (300 s, default = half of it), so the group never evicts
-    # a worker that is slowly working through a store outage.
+    # and checked between live writes, and again before a rejected live write's DLQ send: past it,
+    # the rest of the batch is rewound and the loop goes back to consume(). Worst case between two
+    # consume() calls (and two health beats): the deadline + one retry chain, the longest being the
+    # DLQ's (150 + 67 = 217 s); the chains before the live writes (dedupe 60 + insert 60 + DLQ 67 =
+    # 187 s) end with an immediate rewind once past the deadline. Both stay under the consumer's
+    # max.poll.interval.ms (300 s), so the group never evicts a worker slowly working through an
+    # outage, and under the liveness probe's 240 s (Helm `healthMaxAgeSeconds.liveness`).
     batch_deadline_s: float = 150.0
     # After a stop request, how long the batch in hand may go on with its live writes (its
     # documents are already written, so finishing avoids duplicates on redelivery). Bounded, so a
@@ -501,10 +603,19 @@ class WorkerOptions:
     stats_interval_s: float = 60.0
 
 
+def retry_delay(attempt: int, options: WorkerOptions, rand: Callable[[], float]) -> float:
+    """The wait after failed attempt `attempt` (1-based): 200 ms x 2^(attempt-1) by default, plus
+    up to `retry_jitter_ratio` of itself (`rand()` in [0, 1)), never above `retry_max_delay_s`."""
+    exponent = min(attempt - 1, 32)  # past the cap anyway; keeps the float small
+    base = min(options.retry_initial_delay_s * 2.0**exponent, options.retry_max_delay_s)
+    return min(base * (1 + options.retry_jitter_ratio * rand()), options.retry_max_delay_s)
+
+
 class TelemetryWorker:
-    """The consume loop. One task: a batch's documents are inserted first, then the live writes run
-    in offset order, one at a time, so every offset in `_pending` belongs to a record whose
-    document and live write are both done (the commit invariant)."""
+    """The consume loop. One task: a batch's documents are inserted first, then its invalid and
+    rejected records are dead-lettered, then the live writes run in offset order, one at a time,
+    so every offset in `_pending` belongs to a record whose document and live write are both done,
+    or whose DLQ delivery is confirmed (the commit invariant)."""
 
     def __init__(
         self,
@@ -512,14 +623,18 @@ class TelemetryWorker:
         processor: RecordProcessor,
         *,
         history: HistoryStore,
+        dead_letters: DeadLetterPort,
         stop: asyncio.Event,
         options: WorkerOptions | None = None,
         health: HealthSignal | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        rand: Callable[[], float] = random.random,
     ) -> None:
         self._consumer = consumer
         self._processor = processor
         self._history = history
+        self._dead_letters = dead_letters
+        self._rand = rand
         self._stop = stop
         self._options = options or WorkerOptions()
         self._health = health
@@ -533,6 +648,7 @@ class TelemetryWorker:
         self.counts: Counter[Outcome] = Counter()
         self.history_documents = 0  # documents the history store confirmed
         self.id_collisions = 0  # records reusing a marked event_id with other content (H3)
+        self.dead_letters = 0  # DLQ deliveries confirmed (H4); a re-sent record counts again
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -543,9 +659,9 @@ class TelemetryWorker:
         return frozenset(self._owned)
 
     async def run(self) -> None:
-        """Consume until a stop is requested. Raises WorkerFatalError on a lasting store outage,
-        PoisonRecordError on a non-retryable record error (both after committing what was
-        written), StoreFatalError when a store refuses every write, or the consumer's error."""
+        """Consume until a stop is requested. Raises WorkerFatalError on a lasting store or DLQ
+        outage or a bug (after committing what was written), StoreFatalError when a store refuses
+        every write, or the consumer's error."""
         await self._consumer.start(self._on_assign, self._on_revoke)
         _log.info("worker started")
         try:
@@ -573,9 +689,18 @@ class TelemetryWorker:
         if deduped is None:
             return  # stop requested during a dedupe backoff: nothing of the batch is written
         prepared = deduped
-        poisoned = await self._write_history(prepared)
-        if poisoned is None:
+        rejected = await self._write_history(prepared)
+        if rejected is None:
             return  # stop requested during a history backoff: the batch is not committed
+        for index, failure in rejected.items():
+            prepared[index] = _rejected(
+                prepared[index],
+                DeadLetterClass.HISTORY_DOCUMENT_REJECTED,
+                f"history document rejected (code {failure.code})",
+            )
+        letters = [item.dead_letter for item in prepared if item.dead_letter is not None]
+        if letters and not await self._dead_letter_with_retry(letters):
+            return  # stop requested during a DLQ backoff: the batch is not committed
         # A stop from here on lets the batch finish (no new poll) for at most stop_finish_budget_s:
         # its documents are written, so finishing its live writes avoids duplicate documents on
         # redelivery. A live-store backoff still ends at once on a stop. Whatever is left is not
@@ -594,12 +719,12 @@ class TelemetryWorker:
                         extra={"fields": {"records_left": len(prepared) - index}},
                     )
                     return
-            failure = poisoned.get(index)
-            if failure is not None:
-                self._halt_on_rejected_document(item.record, failure)
-            outcome = await self._apply_with_retry(item)
+            outcome = await self._apply_with_retry(item, started)
             if outcome is None:
-                return  # stop requested during a store backoff
+                return  # stop requested during a store or DLQ backoff
+            if outcome is _Rewind.REWIND:
+                await self._rewind([p.record for p in prepared[index:]])
+                return
             record = item.record
             self.counts[outcome] += 1
             self._pending[(record.topic, record.partition)] = record.offset + 1
@@ -626,7 +751,7 @@ class TelemetryWorker:
         stored one or, with no stored mark, the one of an earlier copy in this batch (the first
         copy wins). Another digest is an id collision: counted, logged, processed normally. A
         wrong-type mark reads as None: the record goes on, and the live write refuses it
-        (WRONGTYPE: a poison record). Returns None when a stop came during a backoff."""
+        (WRONGTYPE: a REJECTED record, DLQ). Returns None when a stop came during a backoff."""
         result = list(prepared)
         # The distinct scopes of the batch, in order (dict: insertion-ordered, O(1) membership).
         keys = list(dict.fromkeys(k for k in map(_mark_key, prepared) if k is not None))
@@ -661,7 +786,6 @@ class TelemetryWorker:
         return result
 
     async def _stored_digests_with_retry(self, keys: list[MarkKey]) -> list[str | None] | None:
-        delay = self._options.retry_initial_delay_s
         attempts = self._options.retry_max_attempts
         for attempt in range(1, attempts + 1):
             try:
@@ -671,20 +795,20 @@ class TelemetryWorker:
                     raise WorkerFatalError(
                         f"dedupe check unavailable after {attempts} attempts: {_cap(str(error))}"
                     ) from error
+                delay = retry_delay(attempt, self._options, self._rand)
                 _log.warning(
                     "dedupe check unavailable, retrying",
                     extra={
                         "fields": {
                             "attempt": attempt,
                             "max_attempts": attempts,
-                            "retry_in_s": delay,
+                            "retry_in_s": round(delay, 3),
                             "error": _cap(str(error)),
                         }
                     },
                 )
                 if await self._stopped_within(delay):
                     return None
-                delay = min(delay * 2, self._options.retry_max_delay_s)
                 continue
             if len(digests) != len(keys):
                 raise StoreFatalError("dedupe check returned a wrong number of replies")
@@ -701,7 +825,6 @@ class TelemetryWorker:
         documents = [item.document for item in prepared if item.document is not None]
         rejected: dict[int, DocumentFailure] = {}
         todo = list(range(len(documents)))
-        delay = self._options.retry_initial_delay_s
         attempts = self._options.retry_max_attempts
         for attempt in range(1, attempts + 1):
             if not todo:
@@ -737,13 +860,14 @@ class TelemetryWorker:
                     f"{'; codes ' + ', '.join(map(str, sorted(codes))) if codes else ''};"
                     f" first: {where})"
                 )
+            delay = retry_delay(attempt, self._options, self._rand)
             _log.warning(
                 "history store unavailable, retrying",
                 extra={
                     "fields": {
                         "attempt": attempt,
                         "max_attempts": attempts,
-                        "retry_in_s": delay,
+                        "retry_in_s": round(delay, 3),
                         "documents_left": len(todo),
                         "error_codes": sorted(codes),
                         "error": error_text or "some documents failed with a retryable error",
@@ -752,26 +876,61 @@ class TelemetryWorker:
             )
             if await self._stopped_within(delay):
                 return None
-            delay = min(delay * 2, self._options.retry_max_delay_s)
         return rejected
 
-    def _halt_on_rejected_document(self, record: ConsumedRecord, failure: DocumentFailure) -> None:
-        """A document the history store refuses for good: a poison record (no DLQ until H4). The
-        offsets before it are pending and committed by run(); this one and the rest are not."""
-        _log.error(
-            "poison record: halting the worker",
-            extra={
-                "fields": {
-                    **_where(record),
-                    "error_type": "HistoryDocumentRejected",
-                    "error_code": failure.code,
-                }
-            },
-        )
-        raise PoisonRecordError(
-            f"{record.topic}[{record.partition}]@{record.offset}: "
-            f"history document rejected (code {failure.code})"
-        )
+    async def _dead_letter_with_retry(self, letters: list[DeadLetter]) -> bool:
+        """Send `letters` to the DLQ and wait until each delivery is confirmed, retrying only the
+        letters not confirmed. Returns False when a stop came during a backoff (nothing of it is
+        pending). Raises WorkerFatalError when the budget is spent: the offsets of these records
+        are not pending, so the halt commits nothing at or past them (decision D4)."""
+        todo = list(letters)
+        attempts = self._options.retry_max_attempts
+        for attempt in range(1, attempts + 1):
+            error_text = ""
+            try:
+                failed = await self._dead_letters.send(todo)
+            except DeadLetterUnavailableError as error:
+                failed = tuple(range(len(todo)))
+                error_text = _cap(str(error))
+            failed_set = set(failed)
+            for index, letter in enumerate(todo):
+                if index not in failed_set:
+                    self.dead_letters += 1
+                    _log.info(
+                        "record sent to the DLQ",
+                        extra={
+                            "fields": {
+                                **_where(letter.record),
+                                "error_class": letter.error_class.value,
+                            }
+                        },
+                    )
+            todo = [todo[i] for i in sorted(failed_set)]
+            if not todo:
+                return True
+            if attempt == attempts:
+                first = [letter.record for letter in todo[:_MAX_NAMED_RECORDS]]
+                where = ", ".join(f"{r.topic}[{r.partition}]@{r.offset}" for r in first)
+                raise WorkerFatalError(
+                    f"DLQ unavailable after {attempts} attempts"
+                    f" ({len(todo)} records not dead-lettered; first: {where})"
+                )
+            delay = retry_delay(attempt, self._options, self._rand)
+            _log.warning(
+                "DLQ unavailable, retrying",
+                extra={
+                    "fields": {
+                        "attempt": attempt,
+                        "max_attempts": attempts,
+                        "retry_in_s": round(delay, 3),
+                        "records_left": len(todo),
+                        "error": error_text or "some deliveries were not confirmed",
+                    }
+                },
+            )
+            if await self._stopped_within(delay):
+                return False
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def _rewind(self, rest: list[ConsumedRecord]) -> None:
         """The batch ran past its deadline: seek each partition back to its first unhandled
@@ -793,9 +952,15 @@ class TelemetryWorker:
         if positions:
             await self._consumer.rewind(positions)
 
-    async def _apply_with_retry(self, prepared: PreparedRecord) -> Outcome | None:
+    async def _apply_with_retry(
+        self, prepared: PreparedRecord, started: float
+    ) -> Outcome | _Rewind | None:
+        """The live write of one record, retried while the store is unavailable. A write the store
+        rejects for good sends the record to the DLQ (REJECTED), unless the batch deadline (counted
+        from `started`) has passed: then REWIND, so a live-store chain followed by a DLQ chain
+        never adds up past the deadline (the record is redelivered and refused again). None: a
+        stop came during a backoff (the record is not pending)."""
         record = prepared.record
-        delay = self._options.retry_initial_delay_s
         attempts = self._options.retry_max_attempts
         for attempt in range(1, attempts + 1):
             try:
@@ -805,13 +970,14 @@ class TelemetryWorker:
                     raise WorkerFatalError(
                         f"live-state store unavailable after {attempts} attempts: {error}"
                     ) from error
+                delay = retry_delay(attempt, self._options, self._rand)
                 _log.warning(
                     "live-state store unavailable, retrying",
                     extra={
                         "fields": {
                             "attempt": attempt,
                             "max_attempts": attempts,
-                            "retry_in_s": delay,
+                            "retry_in_s": round(delay, 3),
                             "error": _cap(str(error)),
                             "partition": record.partition,
                             "offset": record.offset,
@@ -820,24 +986,50 @@ class TelemetryWorker:
                 )
                 if await self._stopped_within(delay):
                     return None
-                delay = min(delay * 2, self._options.retry_max_delay_s)
-            except Exception as error:
-                # Non-retryable: StoreRejectedError, a ValueError from the store arguments, a bug.
+            except StoreRejectedError as error:
+                # Record-caused (or a key someone else broke): DLQ, then go on (H4). The log has
+                # the store's capped text; the DLQ header only its error code.
                 _log.error(
-                    "poison record: halting the worker",
+                    "live write rejected: record goes to the DLQ",
                     extra={
                         "fields": {
-                            "topic": record.topic,
-                            "partition": record.partition,
-                            "offset": record.offset,
+                            **_where(record),
                             "error_type": type(error).__name__,
                             "error": _cap(str(error)),
                         }
                     },
                 )
-                raise PoisonRecordError(
-                    f"{record.topic}[{record.partition}]@{record.offset}: "
-                    f"{type(error).__name__}: {_cap(str(error))}"
+                if self._monotonic() - started >= self._options.batch_deadline_s:
+                    return _Rewind.REWIND
+                letter = DeadLetter(
+                    record,
+                    DeadLetterClass.LIVE_WRITE_REJECTED,
+                    f"live-state store rejected the write: {error.reason}",
+                )
+                if not await self._dead_letter_with_retry([letter]):
+                    return None
+                return Outcome.REJECTED
+            except StoreFatalError as error:
+                # The store refuses every write (missing rights, a script bug): not the record's
+                # fault, so never dead-lettered, or the whole stream would drain into the DLQ
+                # (D4). Halt with exit 1; run() commits what came before. The message carries the
+                # error class and code only.
+                _log.error(
+                    "live-state store refuses every write: halting the worker",
+                    extra={"fields": {**_where(record), "error": _cap(str(error))}},
+                )
+                raise
+            except Exception as error:
+                # A bug (an argument check, an unexpected exception): not the record's fault, so
+                # never dead-lettered. Halt; run() commits what came before. The class only: the
+                # text could quote a server reply or a payload.
+                _log.error(
+                    "unexpected error while applying a record: halting the worker",
+                    extra={"fields": {**_where(record), "error_type": type(error).__name__}},
+                )
+                raise WorkerFatalError(
+                    f"{record.topic}[{record.partition}]@{record.offset}: unexpected"
+                    f" {type(error).__name__} while applying the record"
                 ) from error
         raise AssertionError("unreachable")  # pragma: no cover
 
@@ -900,6 +1092,7 @@ class TelemetryWorker:
             **{f"records_{o.value}": self.counts[o] for o in Outcome},
             "history_documents": self.history_documents,
             "records_id_collision": self.id_collisions,
+            "records_dlq": self.dead_letters,
         }
 
     def _log_stats(self) -> None:

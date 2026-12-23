@@ -47,17 +47,25 @@ The dedupe pre-check (`stored_digests`) is one pipelined `GET` per mark, not `EX
 for a key of any type, so a wrong-type `dedupe:v1:*` key would silently drop the record as a
 "duplicate". GET returns the stored digest, or None when there is none; a wrong-type key answers
 WRONGTYPE for that key alone, read as None ("not done"): the record goes on, and the script above
-refuses it (WRONGTYPE, a poison record, like the other wrong-type keys).
+refuses it (WRONGTYPE: the record goes to the DLQ, like the other wrong-type keys).
 
 Retries and errors: redis-py's own retry is switched off (`Retry(NoBackoff(), 0)`), so the worker's
 bounded backoff is the only retry layer.
-- Connection errors, timeouts, `READONLY` (replica failover) and `OOM` are transient:
-  `StoreUnavailableError`, retried.
-- Any other server error (`WRONGTYPE`, a script error) or a reply outside the protocol is
-  deterministic: `StoreRejectedError`, which the worker treats as a poison record.
+Only a refusal caused by the record (or by its keys) may send it to the DLQ: an error that refuses
+EVERY record would otherwise drain the whole stream into the DLQ (decision D4, security review S1
+of H4). `classify_error` maps an error reply by its class and its leading code:
+- Connection errors, timeouts and the server-side transient replies (`READONLY` replica failover,
+  `OOM`, `BUSY` script running, `LOADING`, `MASTERDOWN`, `CLUSTERDOWN`, `TRYAGAIN`):
+  `StoreUnavailableError`, retried, then a halt (exit 1).
+- `WRONGTYPE` (the script's own type checks: a key of this robot holds another type) and a reply
+  outside the script's protocol: `StoreRejectedError`, which sends the record to the DLQ (Phase 2
+  step H4). Its `reason` is the error code only (`WRONGTYPE`, `unexpected_reply`), the one part
+  that goes into the DLQ header: the reply itself names keys and is only logged.
+- Anything else (`NOPERM` missing rights, `ERR Error running script` a Lua bug, `NOSCRIPT`, an
+  unknown code): `StoreFatalError`, exit 1 without committing that record. Its message is the
+  class and code only.
 A lost reply after a successful write is harmless: the retry finds the pair stored, "stale".
-A server error on the dedupe pre-check (e.g. NOPERM) is `StoreFatalError`: it refuses the whole
-check, which is not the fault of one record.
+The dedupe pre-check uses the same mapping, except that WRONGTYPE reads as "not done".
 
 Single Redis node only: the three keys do not share a hash slot, so this script would need hash tags
 before any move to Redis Cluster.
@@ -70,7 +78,15 @@ from typing import Any, Protocol
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from redis.exceptions import OutOfMemoryError, ReadOnlyError, RedisError, ResponseError
+from redis.exceptions import (
+    ClusterDownError,
+    NoPermissionError,
+    OutOfMemoryError,
+    ReadOnlyError,
+    RedisError,
+    ResponseError,
+    TryAgainError,
+)
 
 from .application import (
     MarkKey,
@@ -91,6 +107,14 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 # Same pattern as common.v1 RobotId: checked again here, before a key is built from it.
 _ROBOT_ID = re.compile(r"^rbt-[a-z0-9-]{1,40}$")
 _CANONICAL_SEQUENCE = re.compile(r"^(0|[1-9][0-9]*)$")
+# The error code a Redis error reply starts with (WRONGTYPE, ERR, NOSCRIPT, BUSY...).
+_ERROR_CODE = re.compile(r"^[A-Z][A-Z_]{1,31}$")
+# Error replies of a server that cannot serve right now (retryable). The classes are those redis-py
+# 8.2 maps these codes to (MasterDownError is a ClusterDownError); BUSY has no class of its own.
+_TRANSIENT_CODES = frozenset(
+    {"READONLY", "OOM", "BUSY", "LOADING", "MASTERDOWN", "CLUSTERDOWN", "TRYAGAIN"}
+)
+_TRANSIENT_CLASSES = (ReadOnlyError, OutOfMemoryError, ClusterDownError, TryAgainError)
 MAX_BOOT_EPOCH = 2**53 - 1  # the contract's maximum (exact in every language)
 _SCRIPT_FIELDS = ("last_sequence", "last_boot_epoch")  # written by the script, from ARGV
 
@@ -298,7 +322,7 @@ class RedisLiveStateStore:
     async def stored_digests(self, marks: Sequence[MarkKey]) -> list[str | None]:
         """One pipelined GET per (robot_id, event_id) (reads only, one round trip): the stored
         digest, or None. A WRONGTYPE reply concerns its key alone and reads as None ("not done"),
-        so the script refuses that record later (poison). A transient error is retryable; any
+        so the script refuses that record later (DLQ). A transient error is retryable; any
         other refusal (NOPERM) is fatal for the whole check."""
         if not marks:
             return []
@@ -316,10 +340,8 @@ class RedisLiveStateStore:
         keys, args = script_arguments(update, event_id, self._dedupe_ttl_s)
         try:
             result = await self._script(keys=keys, args=args)
-        except (ReadOnlyError, OutOfMemoryError) as error:  # ResponseError subclasses, transient
-            raise StoreUnavailableError(f"{type(error).__name__}: {error}") from error
-        except ResponseError as error:  # WRONGTYPE, script error: a retry cannot fix it
-            raise StoreRejectedError(f"{type(error).__name__}: {error}") from error
+        except ResponseError as error:
+            raise classify_error(error) from error
         except RedisError as error:  # connection, timeout, busy loading
             raise StoreUnavailableError(f"{type(error).__name__}: {error}") from error
         return _verdict(result, update.occurred_at_ms)
@@ -328,13 +350,37 @@ class RedisLiveStateStore:
         await self._client.aclose()
 
 
+def error_code(error: ResponseError) -> str:
+    """The leading error code of a Redis error reply, or `ERR` when it has none: the only part of
+    the reply that is safe to copy into a DLQ header."""
+    words = str(error).split(maxsplit=1)
+    return words[0] if words and _ERROR_CODE.fullmatch(words[0]) else "ERR"
+
+
+def classify_error(
+    error: ResponseError,
+) -> StoreUnavailableError | StoreRejectedError | StoreFatalError:
+    """Map an error reply of the live write (see the module docstring). Only WRONGTYPE is the
+    record's fault; the messages carry the class and code, never the reply (it names keys)."""
+    code = error_code(error)
+    label = f"{type(error).__name__} {code}"
+    if isinstance(error, _TRANSIENT_CLASSES) or code in _TRANSIENT_CODES:
+        return StoreUnavailableError(f"{label}: the server cannot serve right now")
+    if code == "WRONGTYPE":
+        return StoreRejectedError(f"{type(error).__name__}: {error}", reason=code)
+    if isinstance(error, NoPermissionError) or code == "NOPERM":
+        return StoreFatalError(f"{label}: the worker's Redis user lacks a right")
+    return StoreFatalError(f"{label}: unexpected error reply (a script or worker bug?)")
+
+
 def _stored_digest(reply: Any) -> str | None:
-    if isinstance(reply, ReadOnlyError | OutOfMemoryError):  # ResponseError subclasses, transient
-        raise StoreUnavailableError(f"{type(reply).__name__}: {reply}")
     if isinstance(reply, ResponseError):
-        if str(reply).startswith("WRONGTYPE"):
-            return None  # not done: the script refuses this record (a poison record)
-        raise StoreFatalError(f"dedupe check refused: {type(reply).__name__}")
+        classified = classify_error(reply)
+        if isinstance(classified, StoreRejectedError):
+            return None  # WRONGTYPE: not done; the script refuses this record (DLQ)
+        if isinstance(classified, StoreFatalError):
+            raise StoreFatalError(f"dedupe check refused: {classified}")
+        raise classified
     if isinstance(reply, Exception):
         raise StoreUnavailableError(f"{type(reply).__name__}: {reply}")
     if reply is None:
@@ -349,7 +395,9 @@ def _stored_digest(reply: Any) -> str | None:
 def _verdict(result: Any, occurred_at_ms: int) -> WriteResult:
     """Map the script's {verdict, stored last_seen_at} reply to a WriteResult."""
     if not isinstance(result, list | tuple) or len(result) != 2:
-        raise StoreRejectedError(f"unexpected script reply: {type(result).__name__}")
+        raise StoreRejectedError(
+            f"unexpected script reply: {type(result).__name__}", reason="unexpected_reply"
+        )
     verdict, stored_last_seen_at = result
     if verdict == "applied":
         return WriteResult.APPLIED
@@ -359,7 +407,7 @@ def _verdict(result: Any, occurred_at_ms: int) -> WriteResult:
         return WriteResult.STALE_OLD_EPOCH
     if verdict == "stale":
         return _stale_result(stored_last_seen_at, occurred_at_ms)
-    raise StoreRejectedError("unexpected script verdict")
+    raise StoreRejectedError("unexpected script verdict", reason="unexpected_reply")
 
 
 def _stale_result(stored_last_seen_at: Any, occurred_at_ms: int) -> WriteResult:

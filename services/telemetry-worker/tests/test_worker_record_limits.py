@@ -32,7 +32,7 @@ def _prepare(value: bytes, max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES) -> 
 
 def _invalid_logs(stream: io.StringIO) -> list[dict[str, Any]]:
     lines = [json.loads(line) for line in stream.getvalue().splitlines()]
-    return [line for line in lines if line["msg"] == "invalid record skipped"]
+    return [line for line in lines if line["msg"] == "invalid record"]
 
 
 def test_the_default_cap_is_64_kib() -> None:

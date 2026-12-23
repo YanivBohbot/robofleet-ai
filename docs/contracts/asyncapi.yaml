@@ -95,14 +95,30 @@ channels:
         bindingVersion: 0.5.0
   dlqTelemetryIngest:
     address: dlq.telemetry-ingest
-    description: Records the telemetry-ingest group could not process. Original key; error details in headers. Phase 2.
+    description: |
+      **Implemented (Phase 2 step H4, 2026-12-22).** Records the telemetry-ingest group could not
+      process because of the record itself (invalid, or refused for good by a store). Original key,
+      original value byte for byte, original headers, plus the error headers of `DeadLetter`.
+      A Redis or MongoDB outage never sends a record here: the worker halts after its retry budget
+      instead (decision D4, ADR-0006). The values are NOT schema-validated, on purpose: they are
+      the bad records. Delivery is at-least-once: a record whose offset was not committed yet is
+      dead-lettered again after a restart, so consumers of this topic must tolerate duplicates
+      (dedupe on original.topic, original.partition, original.offset). Records are zstd-compressed.
+      The topic is capped at 512 MiB (retention.bytes): a flood of bad records deletes the oldest
+      letters before 14 days.
     messages:
       deadLetter: { $ref: '#/components/messages/DeadLetter' }
     bindings:
       kafka:
         partitions: 1
         replicas: 1
-        topicConfiguration: { cleanup.policy: [delete], retention.ms: 1209600000 }
+        topicConfiguration:
+          cleanup.policy: [delete]
+          retention.ms: 1209600000
+          # Room for a 1 MiB original record plus the DLQ headers (a larger one goes as a stub).
+          max.message.bytes: 1100000
+          retention.bytes: 536870912
+          segment.bytes: 67108864
         bindingVersion: 0.5.0
 
 operations:
@@ -141,7 +157,11 @@ operations:
   publishDeadLetter:
     action: send
     channel: { $ref: '#/channels/dlqTelemetryIngest' }
-    summary: telemetry-worker routes non-retryable or exhausted records here.
+    summary: |
+      telemetry-worker routes record-caused, non-retryable failures here (invalid records, documents
+      MongoDB rejects for good, live writes Redis rejects for good), with acks=all and idempotence.
+      It waits for the delivery report before committing the record's offset. Retries exhausted on
+      an outage are never routed here (decision D4).
 
 components:
   messageTraits:
@@ -204,16 +224,48 @@ components:
     DeadLetter:
       name: dead-letter
       title: Dead-lettered record
-      contentType: application/json
+      description: |
+        Header contract checked by `services/telemetry-worker/tests/test_worker_dlq_producer.py`.
+        Every header value is UTF-8 (ASCII) bytes on the wire; integers are decimal strings. The
+        original record's headers come first, unchanged, except any whose name is one of the
+        headers below (dropped, so each appears exactly once and cannot be planted by a producer).
+        STUB: a letter that cannot fit in the DLQ (key + value + headers over about 1.08 MB, e.g. a
+        compressed input record that decompresses to more, or refused with MSG_SIZE_TOO_LARGE) is
+        sent as a stub: no value (null), no original headers, the key only if at most 1024 bytes,
+        `original.truncated=true`, `original.value.bytes`, and `error.message` ending with
+        "[original too large for the DLQ: stub]". The original bytes are then only in the input
+        topic, until its retention ends.
       headers:
         type: object
-        required: [error.class, error.message, original.topic, original.partition, original.offset, failed_at]
+        required:
+          [error.class, error.message, original.topic, original.partition, original.offset, failed_at, consumer.group]
         properties:
-          error.class: { type: string, enum: [non_retryable, retries_exhausted] }
-          error.message: { type: string }
+          error.class:
+            type: string
+            description: Why the record was dead-lettered. All three are non-retryable and caused by the record.
+            enum: [invalid_record, history_document_rejected, live_write_rejected]
+          error.message:
+            type: string
+            maxLength: 512
+            description: |
+              The worker's own reason, printable ASCII: a validation summary without input values,
+              "history document rejected (code N)", or "live-state store rejected the write: CODE"
+              (the Redis error code only). Never the payload, never a server reply.
           original.topic: { type: string }
-          original.partition: { type: integer }
-          original.offset: { type: integer }
-          failed_at: { type: string, format: date-time }
+          original.partition: { type: string, pattern: '^[0-9]+$' }
+          original.offset: { type: string, pattern: '^[0-9]+$' }
+          failed_at: { type: string, description: 'UTC, ISO 8601 with milliseconds, e.g. 2026-12-22T10:15:30.123Z' }
+          consumer.group: { type: string, description: The consumer group that failed the record (telemetry-ingest) }
+          original.truncated: { type: string, const: 'true', description: Present only on a stub (see above) }
+          original.value.bytes: { type: string, pattern: '^[0-9]+$', description: 'Stub only: the original value size in bytes' }
+          original.key.bytes: { type: string, pattern: '^[0-9]+$', description: 'Stub only, when the key (over 1024 bytes) was dropped: its size' }
+          original.headers.dropped:
+            type: string
+            const: 'true'
+            description: Present when the worker could not read the original headers (e.g. a name that is not UTF-8); they are not copied
+      bindings:
+        kafka:
+          key: { type: string, description: The original record key (robot_id for telemetry), unchanged }
+          bindingVersion: 0.5.0
       payload:
-        description: Original record value, byte-for-byte (may be invalid JSON).
+        description: Original record value, byte-for-byte (may be invalid JSON, may be empty; null on a stub). Not schema-validated.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for the local infrastructure (P1-03). Run after `pnpm infra:up`.
 # Checks the properties we rely on, so they are verified instead of assumed:
-#   - topics exist with the partitions and retention from ADR-0004
+#   - topics exist with the partitions and retention from ADR-0004 (and the telemetry DLQ, H4)
 #   - Redis refuses unauthenticated clients and answers authenticated ones
 #   - Postgres accepts queries as the application user
 #   - MongoDB refuses unauthenticated reads (fleet agent store, ADR-0019)
@@ -26,6 +26,18 @@ if grep -q 'PartitionCount: 3' <<<"$describe" && grep -q 'retention.ms=86400000'
   pass "kafka: robot.telemetry.v1 has 3 partitions and 24 h retention"
 else
   fail "kafka: robot.telemetry.v1 missing or misconfigured"
+fi
+
+describe_dlq="$("${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka:19092 --describe --topic dlq.telemetry-ingest 2>/dev/null || true)"
+if grep -q 'PartitionCount: 1' <<<"$describe_dlq" \
+  && grep -q 'retention.ms=1209600000' <<<"$describe_dlq" \
+  && grep -q 'cleanup.policy=delete' <<<"$describe_dlq" \
+  && grep -q 'max.message.bytes=1100000' <<<"$describe_dlq" \
+  && grep -q 'retention.bytes=536870912' <<<"$describe_dlq"; then
+  pass "kafka: dlq.telemetry-ingest has 1 partition, 14 d / 512 MiB retention, delete, 1.1 MB records"
+else
+  fail "kafka: dlq.telemetry-ingest missing or misconfigured"
 fi
 
 auto_create="$("${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-configs.sh \

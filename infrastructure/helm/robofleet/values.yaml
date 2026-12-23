@@ -153,6 +153,19 @@ jobs:
         config:
           retention.ms: '86400000'
           cleanup.policy: delete
+      # dlq.telemetry-ingest: the telemetry worker's dead letters (Phase 2 step H4), 14 d. Room for
+      # a 1 MiB original record plus the DLQ headers (a larger one goes as a stub). Capped at
+      # 512 MiB in 64 MiB segments (at most about 576 MiB of the 4Gi Kafka volume): a flood of
+      # bad records then deletes the oldest letters before 14 d, instead of filling the volume.
+      - name: dlq.telemetry-ingest
+        partitions: 1
+        replicationFactor: 1
+        config:
+          retention.ms: '1209600000'
+          cleanup.policy: delete
+          max.message.bytes: '1100000'
+          retention.bytes: '536870912'
+          segment.bytes: '67108864'
     # The Kafka CLI is a JVM: a small heap, and a limit that covers heap + metaspace.
     heapOpts: -Xmx128m
     resources:
@@ -223,11 +236,14 @@ apps:
     # Phase 2 step H2: the poll batch is the write batch (one MongoDB insert_many per batch).
     batchMaxRecords: 500
     batchMaxWaitMs: 200
-    # A record value, or its encoded history document, above this size is invalid (skipped).
+    # A record value, or its encoded history document, above this size is invalid (sent to the DLQ).
     maxRecordBytes: 65536
     # Phase 2 step H3: lifetime in seconds (300-3600) of a Redis `dedupe:v1:{robot_id}:{event_id}` mark. At
     # 15 events/s, 900 s is about 13,500 keys (about 2.5 MB at the measured ~185 bytes per key), inside Redis' 128 MB.
     dedupeTtlSeconds: 900
+    # Phase 2 step H4: where invalid and store-rejected records go. Created by the kafka-topics hook
+    # Job above (jobs.kafkaTopics.topics); the worker exits 1 at startup if it is missing.
+    dlqTopic: dlq.telemetry-ingest
     # The worker rewrites its heartbeat file every 5 s between batches, and stops beating while it
     # waits out a store outage. Worst case between two beats (re-checked in step H2): the 150 s
     # batch deadline, which is counted from the start of the batch and so includes the MongoDB
@@ -240,9 +256,11 @@ apps:
       liveness: 240
       readiness: 30
     # Not re-measured with the MongoDB client and 500-record batches (step H2: the kind cluster was
-    # not started); unchanged until a measurement says otherwise. Bounded by design: records of at
-    # most maxRecordBytes, and a librdkafka pre-fetch queue of 16 MiB (queued.max.messages.kbytes,
-    # fetch.max.bytes in the worker's consumer config).
+    # not started); unchanged until a measurement says otherwise. The librdkafka pre-fetch queue is
+    # bounded at 16 MiB (queued.max.messages.kbytes, fetch.max.bytes in the worker's consumer
+    # config), but that bound is on FETCHED bytes, which may be compressed: a batch of compressed
+    # records can take more memory once decompressed. maxRecordBytes only makes such a record
+    # invalid (DLQ, as a stub if too large), after it is in memory.
     resources:
       requests: { cpu: 50m, memory: 96Mi }
       limits: { cpu: 500m, memory: 256Mi }

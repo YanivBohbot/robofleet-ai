@@ -13,6 +13,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pymongo.errors import ConfigurationError, InvalidURI
 from pymongo.synchronous.uri_parser import parse_uri
 
+TELEMETRY_TOPIC = "robot.telemetry.v1"  # the topic the worker consumes
 DEFAULT_HEALTH_FILE = Path(tempfile.gettempdir()) / "robofleet-telemetry-worker.health"
 
 
@@ -53,6 +54,13 @@ class WorkerSettings(BaseSettings):
     # Redis' 128 MB noeviction limit, with room for a tenfold rate. A full Redis answers OOM,
     # which is retried and then halts the worker: it never drops events.
     telemetry_dedupe_ttl_s: int = Field(default=900, ge=300, le=3_600)
+    # Phase 2 step H4: where invalid and store-rejected records go (decision D4: never an outage).
+    # The topic must exist (auto-creation is off): the worker checks it at startup (exit 1).
+    # It must be a `dlq.` topic (security review N4): never the input topic (dead letters sent
+    # back to it would loop for ever) nor any other business topic.
+    telemetry_dlq_topic: str = Field(
+        default="dlq.telemetry-ingest", max_length=249, pattern=r"^dlq\.[A-Za-z0-9._-]+$"
+    )
 
     @field_validator("redis_url")
     @classmethod

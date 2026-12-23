@@ -17,6 +17,8 @@ from robofleet_telemetry_worker.application import (
     AssignHandler,
     CommitError,
     ConsumedRecord,
+    DeadLetter,
+    DeadLetterUnavailableError,
     DocumentFailure,
     MarkKey,
     PartitionKey,
@@ -88,7 +90,7 @@ class FakeStore:
         self.seen: list[tuple[str, int]] = []  # (robot_id, sequence) of every successful call
         self.fail_next = 0  # number of upcoming apply() calls that raise
         self.fail_sequences: set[int] = set()  # updates with these sequences always raise
-        self.reject_sequences: set[int] = set()  # these raise StoreRejectedError (poison)
+        self.reject_sequences: set[int] = set()  # these raise StoreRejectedError (DLQ)
         self.on_apply: Callable[[LiveUpdate], None] | None = None  # e.g. to advance a fake clock
         self.calls = 0
         self.called = asyncio.Event()  # set on the first apply() call
@@ -116,7 +118,7 @@ class FakeStore:
         if self.on_apply is not None:
             self.on_apply(update)
         if update.sequence in self.reject_sequences:
-            raise StoreRejectedError("WRONGTYPE fake")
+            raise StoreRejectedError("WRONGTYPE fake", reason="WRONGTYPE")
         if self.fail_next or update.sequence in self.fail_sequences:
             self.fail_next = max(0, self.fail_next - 1)
             raise StoreUnavailableError("fake store down")
@@ -265,5 +267,50 @@ class FakeConsumer:
         self.closed = True
 
 
-def record(value: bytes | None, offset: int, partition: int = 0) -> ConsumedRecord:
-    return ConsumedRecord(topic=TOPIC, partition=partition, offset=offset, value=value)
+class FakeDeadLetters:
+    """In-memory DeadLetterPort: keeps the letters it "delivered"; can fail whole calls, or leave
+    the letters of some offsets undelivered a number of times."""
+
+    def __init__(self) -> None:
+        self.letters: list[DeadLetter] = []
+        self.calls: list[int] = []  # size of each send() call
+        self.fail_next = 0  # upcoming send() calls that raise DeadLetterUnavailableError
+        self.undelivered: dict[int, int] = {}  # record offset -> how many more times it fails
+        self.on_send: Callable[[Sequence[DeadLetter]], None] | None = None
+        self.closed = False
+
+    def offsets(self) -> list[int]:
+        return [letter.record.offset for letter in self.letters]
+
+    async def send(self, letters: Sequence[DeadLetter]) -> tuple[int, ...]:
+        self.calls.append(len(letters))
+        if self.on_send is not None:
+            self.on_send(letters)
+        if self.fail_next:
+            self.fail_next -= 1
+            raise DeadLetterUnavailableError("fake dlq down")
+        failed: list[int] = []
+        for index, letter in enumerate(letters):
+            offset = letter.record.offset
+            if self.undelivered.get(offset, 0) > 0:
+                self.undelivered[offset] -= 1
+                failed.append(index)
+            else:
+                self.letters.append(letter)
+        return tuple(failed)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def record(
+    value: bytes | None,
+    offset: int,
+    partition: int = 0,
+    *,
+    key: bytes | None = None,
+    headers: tuple[tuple[str, bytes | None], ...] = (),
+) -> ConsumedRecord:
+    return ConsumedRecord(
+        topic=TOPIC, partition=partition, offset=offset, value=value, key=key, headers=headers
+    )

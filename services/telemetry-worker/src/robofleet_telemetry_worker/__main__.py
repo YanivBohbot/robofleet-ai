@@ -4,16 +4,18 @@
 
 Consumes robot.telemetry.v1, drops the events already done (Redis
 `dedupe:v1:{robot_id}:{event_id}`, Phase 2 step H3), writes each batch's history documents to
-MongoDB (`telemetry.samples`, step H2), then maintains the Redis live:v1 read model and marks the
+MongoDB (`telemetry.samples`, step H2), sends invalid and store-rejected records to the DLQ
+(`dlq.telemetry-ingest`, step H4), then maintains the Redis live:v1 read model and marks the
 events done. Logs are JSON lines on stderr. Exit codes:
 - 0: clean shutdown (SIGTERM/SIGINT, or Ctrl+C/Ctrl+Break on Windows);
 - 1: Redis or MongoDB unreachable at startup or for longer than the retry budget, MongoDB refusing
-  the writer (credentials, rights), an unexpected error (logged by its class only), or a fatal
-  Kafka client error (a broker outage is not one:
-  librdkafka keeps reconnecting and the worker keeps waiting);
-- 2: configuration error (TELEMETRY_MONGO_WRITER_PASSWORD missing included);
-- 3: poison record (a non-retryable error on one record, a rejected history document included;
-  Phase 2 step H4 sends it to the DLQ instead).
+  the writer (credentials, rights), the DLQ topic missing at startup or the DLQ unavailable for
+  longer than the retry budget, an unexpected error (logged by its class only), or a fatal Kafka
+  client error (a broker outage is not one: librdkafka keeps reconnecting and the worker keeps
+  waiting);
+- 2: configuration error (TELEMETRY_MONGO_WRITER_PASSWORD missing included).
+Exit code 3 (a poison record halted the worker) is gone since step H4: such a record now goes to
+the DLQ and the worker carries on.
 """
 
 import asyncio
@@ -26,7 +28,6 @@ from pydantic import ValidationError
 
 from . import __version__
 from .application import (
-    PoisonRecordError,
     RecordProcessor,
     StoreFatalError,
     StoreUnavailableError,
@@ -35,6 +36,7 @@ from .application import (
     WorkerOptions,
 )
 from .config import WorkerSettings, describe_errors
+from .dlq_producer import DeadLetterTopicError, KafkaDeadLetterProducer, producer_config
 from .health import HealthFile
 from .kafka_consumer import KafkaConsumerError, KafkaTelemetryConsumer, consumer_config
 from .logs import configure_logging, get_logger, set_run_id
@@ -45,7 +47,6 @@ from .shutdown import install_stop_handlers
 _PROG = "robofleet-telemetry-worker"
 EXIT_FAILURE = 1
 EXIT_CONFIG = 2
-EXIT_POISON_RECORD = 3
 _log = get_logger("main")
 
 
@@ -61,6 +62,11 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
     )
     history = MongoHistoryStore(
         create_mongo_client(settings.telemetry_mongo_url, mongo_writer_password)
+    )
+    dead_letters = KafkaDeadLetterProducer(
+        producer_config(settings.kafka_bootstrap_servers, f"{client_id}-dlq"),
+        topic=settings.telemetry_dlq_topic,
+        group_id=settings.telemetry_group_id,
     )
     consumer = KafkaTelemetryConsumer(
         consumer_config(settings.kafka_bootstrap_servers, settings.telemetry_group_id, client_id),
@@ -81,6 +87,7 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
                 "batch_max_wait_ms": settings.telemetry_batch_max_wait_ms,
                 "max_record_bytes": settings.telemetry_max_record_bytes,
                 "dedupe_ttl_s": settings.telemetry_dedupe_ttl_s,
+                "dlq_topic": settings.telemetry_dlq_topic,
                 "health_file": str(settings.worker_health_file),
             }
         },
@@ -91,6 +98,7 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
         consumer,
         RecordProcessor(store, max_record_bytes=settings.telemetry_max_record_bytes),
         history=history,
+        dead_letters=dead_letters,
         stop=stop,
         options=WorkerOptions(
             commit_every_records=settings.telemetry_commit_every_records,
@@ -101,15 +109,21 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
     try:
         await store.check()
         await history.check()
+        await dead_letters.ensure_topic()
+        dead_letters.start()  # the periodic poll(0) between dead letters
         await worker.run()
-    except PoisonRecordError as error:
-        _log.error("worker halted on a poison record", extra={"fields": {"error": str(error)}})
-        return EXIT_POISON_RECORD
-    except (StoreUnavailableError, StoreFatalError, WorkerFatalError, KafkaConsumerError) as error:
+    except (
+        StoreUnavailableError,
+        StoreFatalError,
+        WorkerFatalError,
+        KafkaConsumerError,
+        DeadLetterTopicError,
+    ) as error:
         _log.error("worker failed", extra={"fields": {"error": str(error)}})
         return EXIT_FAILURE
     finally:
         await consumer.close()
+        await dead_letters.close()  # flush (nothing is normally queued: each send waits)
         await store.close()
         await history.close()
         remove_handlers()
