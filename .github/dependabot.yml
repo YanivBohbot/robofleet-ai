@@ -50,3 +50,5 @@ updates:
         update-types: [version-update:semver-major]
       - dependency-name: apache/kafka
         update-types: [version-update:semver-major]
+      - dependency-name: mongo
+        update-types: [version-update:semver-major]
