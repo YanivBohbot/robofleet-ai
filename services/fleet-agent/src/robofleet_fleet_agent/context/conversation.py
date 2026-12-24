@@ -24,9 +24,11 @@ Why distrust it: the history is CLIENT-SUPPLIED. Anyone with a token can send a 
   cannot hide behind a blank item, a split over several user items, or extra assistant items.
 
 Strands concept shown here: a conversation manager decides what stays in the context window.
-`SlidingWindowConversationManager` (strands 1.69.0,
+`SlidingWindowConversationManager` (strands 1.69.0, still in 1.70.0,
 `strands/agent/conversation_manager/sliding_window_conversation_manager.py`) keeps the last
 `window_size` messages and can truncate oversized tool results when the context overflows.
+In 1.70.0 the `conversation_manager` parameter is deprecated (removed in 2.0.0); it is kept on
+purpose until the "Summarizing memory" step (ARCHITECTURE.md, section 2).
 """
 
 from collections.abc import Sequence

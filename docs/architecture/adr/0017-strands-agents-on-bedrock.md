@@ -31,7 +31,7 @@ Constraints:
 
 ## Decision
 
-- **Framework:** [Strands Agents](https://strandsagents.com) `strands-agents==1.69.0`, in a new service `services/fleet-agent` (package `robofleet_fleet_agent`). Other pins: `fastapi==0.168.0`, `uvicorn==0.56.0`, `httpx==0.29.0`, `pydantic==2.14.4`, `pydantic-settings==2.16.4`, `psycopg[binary]==3.3.10`, `aiokafka==0.15.0`. `boto3` and `mcp` come in transitively.
+- **Framework:** [Strands Agents](https://strandsagents.com) `strands-agents==1.69.0` (1.70.0 since 2026-12-24, PR #66), in a new service `services/fleet-agent` (package `robofleet_fleet_agent`). Other pins: `fastapi==0.168.0`, `uvicorn==0.56.0`, `httpx==0.29.0`, `pydantic==2.14.4`, `pydantic-settings==2.16.4`, `psycopg[binary]==3.3.10`, `aiokafka==0.15.0`. `boto3` and `mcp` come in transitively.
 - **Model:** Amazon Bedrock through `strands.models.BedrockModel`.
   - The default is **Amazon Nova Lite** (`us.amazon.nova-lite-v1:0`). The alternative is `us.amazon.nova-micro-v1:0`, chosen with `FLEET_AGENT_BEDROCK_MODEL_ID`. Any other id is refused at start.
   - The region is `us-east-1` (`FLEET_AGENT_AWS_REGION`).
