@@ -41,7 +41,7 @@ The browser only talks to the Vite server. Vite proxies two prefixes, so every c
 | Prefix | Target | Service |
 |---|---|---|
 | `/api` | `http://127.0.0.1:3000` | NestJS backend (`apps/backend`) |
-| `/assistant` | `http://127.0.0.1:8100` | AI assistant, the Strands fleet agent (`services/fleet-agent`). The path is forwarded unchanged: `/assistant/v1/chat` |
+| `/assistant` | `http://127.0.0.1:8100` | AI assistant, the Strands fleet agent (`services/fleet-agent`). The path is forwarded unchanged: `/assistant/v1/chat` and `/assistant/v1/chat/stream` (SSE, not buffered) |
 
 The proxy exists only in `vite dev`. A production deployment needs a reverse proxy with the same two routes (Phase 8).
 
@@ -115,7 +115,11 @@ The redesign of 2026-12-13 follows a reference the owner liked: colourful but ca
   - **Filter pills.** All, Moving, Charging and Attention, each with its count (`filterFleet` in `src/fleet/fleetFilter.ts`). They filter on the client only. Attention is exactly the maintenance watchlist.
   - **Details.** Each row has a "Details" button (named "Details of rbt-…"). For a role with Diagnostics it selects the robot, opens Diagnostics and focuses its tab. Otherwise it selects the robot, and the robot detail card below the table shows it.
 - **Robot detail.** The selected robot's full live state, read from the same snapshot. Units are labelled (m, rad, °C, %).
-- **Assistant.** `POST /assistant/v1/chat` with the same bearer token. The request and the response are unchanged.
+- **Assistant.** `POST /assistant/v1/chat/stream` (SSE, ADR-0023) with the same bearer token and body as `POST /assistant/v1/chat`.
+  - **Live progress.** While the agent works, the pending bubble shows one line built from its tool events ("Checking the fleet…", "Reading maintenance history…", "Working…" for an unknown tool; fixed labels, never a raw tool name). It is also announced in a polite live region. The final answer replaces it.
+  - **Errors.** A 401, before or during the stream, ends the session. A 503 or 504 shows the error with "Try again". A stream that ends without its `final` event is shown as unreachable and is never re-asked.
+  - **Fallback.** Only a 404 from the stream route (an older agent) falls back to `POST /assistant/v1/chat`, with a console warning; any other failure is never retried automatically, so a question never runs twice.
+  - Code: `src/assistant/` (`useAssistantChat.ts` the flow, `chatStream.ts` the stream client, `sse.ts` the parser, `toolProgress.ts` the labels, `chatErrors.ts` the messages).
   - **Conversation.** User messages appear as blue gradient bubbles on the right, answers as white bubbles on the left with a small robot mark, under a lavender header. Refusals keep their own red style.
     - The history lives in component state for the session only. It is never persisted.
     - The last 10 turns are sent as history.
