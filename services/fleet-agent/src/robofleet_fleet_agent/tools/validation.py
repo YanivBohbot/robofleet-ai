@@ -1,6 +1,6 @@
 """Argument checks shared by every tool: the robot id format, the same as the backend's.
 
-Role in the architecture: the model chooses tool arguments, so they are untrusted input. Each
+The model chooses tool arguments, so they are untrusted input. Each
 tool validates them here BEFORE any call to the backend, the database or Kafka. A bad value is
 answered to the model as a data error; it never reaches a query or a URL.
 """

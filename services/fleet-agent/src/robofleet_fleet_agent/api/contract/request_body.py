@@ -1,14 +1,9 @@
 """Read and validate a POST body: at most `MAX_BODY_BYTES`, then the route's Pydantic schema.
 
-Role in the architecture: step 3a of `pipeline/steps.py`, for both POST routes (called by
-`pipeline/chat.py` and `pipeline/approval.py`). The size is checked on the declared
+Step 3a of `pipeline/chat_pipeline.py`, for both POST routes. The size is checked on the declared
 `Content-Length` and again while streaming (a client can lie about it), so an oversized body is
-never held whole in memory: 413. A body that is not valid JSON or does not match the schema: 422
-with the field errors (`contract/problems.py`, no rejected input echoed).
-
-Contents:
-- `read_body`: the raw body, at most `MAX_BODY_BYTES`, else 413.
-- `parse_body`: `read_body`, then the route's schema, else 422 with the field errors.
+never held whole in memory: 413. Invalid JSON or fields: 422 with the field errors
+(`contract/problems.py`, no rejected input echoed).
 """
 
 from fastapi import Request

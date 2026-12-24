@@ -1,19 +1,15 @@
 """Exceptions of the backend, the memory and the model, mapped to their HTTP problem.
 
-Role in the architecture: the error table of `pipeline/steps.py` (step 3i, `agent_run_problem`)
-and `security/access_check.py` (step 3c, `backend_problem`). Each
-mapping keeps the caller-facing detail fixed and generic (never the exception text); the class
-name goes only to the log line (`Outcome.error_class`). A refused token is 401 with the RFC 6750
-challenge, a valid token whose role is refused is 403 (never reported as a bad token), and any
-other backend failure is 503.
+The error table of `pipeline/chat_pipeline.py` (step 3i, `agent_run_problem`) and of
+`security/access_check.py` (step 3c, `backend_problem`). The caller sees a fixed, generic detail,
+never the exception text; the class name goes only to the log line (`Outcome.error_class`).
 
-Contents:
-- `MODEL_ERRORS`: the Bedrock and Strands model failures (503).
-- `AGENT_RUN_ERRORS`: every exception `agent_run_problem` maps.
-- `INVALID_TOKEN_CHALLENGE`: the `WWW-Authenticate` header of a 401.
-- `too_many`: a 429 with `Retry-After`.
-- `backend_problem`: a backend error as 401, 403 or 503.
-- `agent_run_problem`: an error raised while the agent ran, as 409, 401, 503 or 504.
+Strands concept: the SDK's exception types (`strands/types/exceptions.py`), such as
+`ModelThrottledException` and `ContextWindowOverflowException`, are model failures here: 503.
+
+- A refused token is 401 with the RFC 6750 challenge; a valid token whose role is refused is 403
+  (never reported as a bad token); any other backend failure is 503.
+- A pending proposal is 409, the agent's deadline 504.
 """
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -28,8 +24,8 @@ from strands.types.exceptions import (
 )
 
 from ...agents.approval_state import ApprovalPendingError
-from ...agents.fleet_assistant import AgentDeadlineExceededError
-from ...tools.api.backend_client import BackendAuthError, BackendError, BackendForbiddenError
+from ...agents.run_agent import AgentDeadlineExceededError
+from ...tools.backend.backend_client import BackendAuthError, BackendError, BackendForbiddenError
 from ..security.rate_limits import retry_after_header
 from .problems import Problem
 from .responses import Outcome, needs_approval
@@ -105,7 +101,7 @@ def agent_run_problem(error: Exception, outcome: Outcome) -> Problem:
         return backend_problem(error, outcome, refused_outcome="token_refused_during_run")
     if isinstance(error, (StorageError, SnapshotException)):
         # The memory could not be read (while the agent was built) or saved (after the run).
-        # An unreadable snapshot at restore is already reset in `agents/builder.py`;
+        # An unreadable snapshot at restore is already reset in `agents/create_agent.py`;
         # what reaches here is a storage failure, or a snapshot that could not be written.
         outcome.error_class = type(error).__name__
         return Problem(503, "The assistant's memory is unavailable.", outcome="memory_unavailable")

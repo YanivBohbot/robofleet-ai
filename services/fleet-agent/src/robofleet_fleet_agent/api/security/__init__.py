@@ -5,5 +5,5 @@
 - `token_cache.py`: the tokens the backend accepted recently (they skip the pre-auth limit).
 - `rate_limits.py`: the sliding-window limiters and their keys.
 
-The whole flow, with the file that owns each step, is in `api/__init__.py`.
+The whole flow, with the file that owns each step, is in `ARCHITECTURE.md`, section 4.1.
 """

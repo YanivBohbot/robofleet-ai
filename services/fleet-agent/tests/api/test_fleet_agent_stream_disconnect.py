@@ -32,7 +32,7 @@ from strands.storage import LocalFileStorage
 from strands.types.exceptions import ModelThrottledException
 
 from robofleet_fleet_agent.api.app import CHAT_PATH, CHAT_STREAM_PATH
-from robofleet_fleet_agent.api.pipeline.steps import ChatPipeline
+from robofleet_fleet_agent.api.pipeline.chat_pipeline import ChatPipeline
 from robofleet_fleet_agent.config.json_logs import configure_logging
 
 ALICE = fake_jwt("alice")

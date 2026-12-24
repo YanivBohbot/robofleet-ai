@@ -1,27 +1,12 @@
-"""Request and response bodies of `POST /assistant/v1/chat` (the dashboard's chat contract).
+"""Request and response bodies of the chat routes (the dashboard's contract).
 
-Role in the architecture: the public contract with the React dashboard
-(`apps/frontend/src/assistant/chatApi.ts` is coded against it): `{message, history}` in,
-`{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused. The bodies are
-validated in step 3a (`contract/request_body.py`) and built by `contract/responses.py`.
-With the server-side memory on (the default, ADR-0019), `history` is still accepted (the current
-dashboard sends it) but ignored: the conversation comes from the caller's memory.
+`apps/frontend/src/assistant/chatApi.ts` is coded against them: `{message, history}` in,
+`{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused. Validated in
+step 3a (`contract/request_body.py`), built by `contract/responses.py`.
 
-Maintenance copilot (ADR-0020), additive so the current dashboard keeps working:
-- a chat answer may carry `needs_approval` (absent otherwise): a proposed work order waiting for
-  a human, with the opaque `interrupt_id` to send back;
-- `POST /assistant/v1/chat/approve` takes `ApprovalRequest {interrupt_id, decision}` and answers
-  a `ChatResponse` (the agent's answer after the decision).
-
-Contents:
-- `MAX_BODY_BYTES`, `MAX_MESSAGE_CHARS`, `MAX_HISTORY_ITEMS`, `MAX_HISTORY_CONTENT_CHARS`: the
-  input bounds.
-- `HistoryItem`: one client-supplied turn of the history.
-- `ChatRequest`: the chat body, `{message, history}`.
-- `NeedsApproval`: a pending proposal, as a chat answer shows it.
-- `DecisionOutcome`: what the approve route did, from the tool's own record.
-- `ChatResponse`: the 200 body of both routes.
-- `ApprovalRequest`: the approve body, `{interrupt_id, decision}`.
+- With the memory on (the default, ADR-0019), `history` is still accepted but ignored.
+- Maintenance copilot (ADR-0020), additive: a chat answer may carry `needs_approval` (with the
+  opaque `interrupt_id`), and `ApprovalRequest {interrupt_id, decision}` is the approve body.
 """
 
 from typing import Annotated, Literal

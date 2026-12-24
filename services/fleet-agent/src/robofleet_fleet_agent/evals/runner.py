@@ -3,22 +3,14 @@
     uv run --env-file .env python -m robofleet_fleet_agent.evals \
         --assistant-url http://127.0.0.1:8100 --agent-log <the agent's redirected stdout>
 
-Role in the architecture: the measuring half of the eval. It logs in as the seeded observer
-(password read from an environment variable, never printed), takes backend snapshots around
-each question, and grades with `graders.py`. Token usage is not in the HTTP response (the
-contract is the dashboard's); with `--agent-log` the runner joins each case to the agent's
-"chat request" log line by `correlation_id` and sums `input_tokens` / `output_tokens`.
+Logs in as the seeded observer (password from an environment variable, never printed), takes
+backend snapshots around each question and grades with `graders.py`. With `--agent-log`, each case
+is joined to the agent's log line by `correlation_id` to sum its tokens.
 
-Proposal cases (p*, ADR-0020) need the agent's memory ON and the work-order store configured
-(the proposal tool is offered only then); with the memory off they fail as "not proposed". The
-runner REJECTS every proposal it receives (`POST /assistant/v1/chat/approve`, `reject` needs no
-role), so the eval writes no work order and the eval user's memory is never left waiting on a
-proposal (which would answer 409 to the next case). A 409 found on a case is cleared the same way
-and the case asked again. Each reject resumes the agent once (one more model call).
-
-Not part of pytest: it needs the backend, the agent, AWS credentials and a seeded observer.
-It calls Bedrock (paid): one run of the 15 cases costs about 15 agent requests, plus one per
-proposal rejected.
+- Proposal cases (ADR-0020) need the memory ON and the work-order store; the runner REJECTS
+  every proposal it gets (also to clear a 409), so the eval writes no work order.
+- Not part of pytest; it calls Bedrock (paid): about one agent request per case, plus one per
+  rejected proposal.
 """
 
 import argparse

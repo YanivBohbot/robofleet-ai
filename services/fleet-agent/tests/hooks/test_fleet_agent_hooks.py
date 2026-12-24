@@ -15,12 +15,12 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.agents.fleet_assistant import run_fleet_agent
+from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
 from robofleet_fleet_agent.config.json_logs import configure_logging
 from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.context.tool_data import render_tool_data
 from robofleet_fleet_agent.hooks.tool_guard import BUDGET_SPENT, NOT_ALLOWED
-from robofleet_fleet_agent.tools.api.backend_client import BackendClient, create_http_client
+from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
 
 
 def _run(model: ScriptedModel, backend: FakeBackend) -> tuple[Any, FleetRequest]:

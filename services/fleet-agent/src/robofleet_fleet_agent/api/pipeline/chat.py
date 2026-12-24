@@ -1,24 +1,14 @@
 """`POST /assistant/v1/chat`: a question, answered by the agent after the shared checks.
 
-Role in the architecture: the chat-specific steps of `pipeline/steps.py` (3a, 3e, then f to i
-through the pipeline), called by `ChatPipeline.chat`. Step e is the deterministic control
-pre-check (`guardrails/refusal.py`): a clear control request gets a fixed refusal without the
-model. Client history: control turns dropped. Memory on (ADR-0019): the client history is
-ignored, the memory is keyed by the `sub` of the token the backend accepted in step c, and the
-caller's runs take turns (a per-user lock). A maintenance proposal (ADR-0020) comes back as
-`needs_approval`; one still pending: 409.
+The chat-specific steps of `pipeline/chat_pipeline.py` (3a, 3e, then f to i), called by
+`ChatPipeline.chat`. Step 3e is the deterministic control pre-check (`guardrails/refusal.py`).
 
-The streaming route (`pipeline/chat_stream.py`) runs these same steps: it only adds `on_event`
-and `cancel_signal`, which go to the agent run unchanged (`agents/fleet_assistant.py`), and
-`on_tools`, told the run's tool names once they are known (`run_tool_names`, the same rule as
-the agent's), so the progress events never show a tool this run was not given.
-
-Contents:
-- `answer`: steps 3a to 3i of a chat question (body, access, pre-check, budget, run, 200).
-- `_precheck_refusal`: the fixed 200 refusal of step 3e.
-- `_result_kind`: the `outcome` label of a finished run in the request log line
-  (`client_disconnected` when a streaming client left before the end).
-- `_conversation`: the history to send, the memory session (or None) and the per-user lock.
+- Memory off: the client history is used, its control turns dropped. Memory on (ADR-0019): the
+  client history is ignored, the memory is keyed by the `sub` of the token the backend accepted,
+  and one user's runs take turns (a per-user lock).
+- A maintenance proposal (ADR-0020) comes back as `needs_approval`; one still pending: 409.
+- The streaming route runs these same steps; it only adds `on_event`, `cancel_signal` and
+  `on_tools` (the run's tool names, so progress never shows a tool the run was not given).
 """
 
 import threading
@@ -31,7 +21,7 @@ from fastapi.responses import JSONResponse
 from strands.session import SnapshotSessionManager
 
 from ...agents.answer import AgentAnswer
-from ...agents.fleet_assistant import StreamEventHandler, run_fleet_agent, run_tool_names
+from ...agents.run_agent import StreamEventHandler, run_fleet_agent, run_tool_names
 from ...context.conversation import HistoryRole
 from ...guardrails.fixed_answers import refusal_answer
 from ...guardrails.refusal import drop_control_turns, is_control_request
@@ -42,7 +32,7 @@ from ..contract.schemas import ChatRequest, ChatResponse
 from ..security.rate_limits import jwt_subject
 
 if TYPE_CHECKING:  # type-only: `steps` imports this module at runtime
-    from .steps import Call, ChatPipeline
+    from .chat_pipeline import Call, ChatPipeline
 
 
 async def answer(
@@ -78,7 +68,7 @@ async def answer(
         on_tools(run_tool_names(fleet_request, session_manager, pipeline.mcp_tools))
 
     async def run(deadline_s: float) -> AgentAnswer:
-        """One agent run on this question; run by `ChatPipeline.run_agent` within the deadline."""
+        """One agent run on this question, within the deadline (`run_with_limits`)."""
         return await run_fleet_agent(
             model,
             message=message,
@@ -91,7 +81,7 @@ async def answer(
             cancel_signal=cancel_signal,
         )
 
-    result = await pipeline.run_agent(run, fleet_request, user_lock, call)
+    result = await pipeline.run_with_limits(run, fleet_request, user_lock, call)
     outcome.record_run(result)
     body = run_response(result, correlation_id)
     streamed = cancel_signal is not None
@@ -114,7 +104,7 @@ def _precheck_refusal(message: str, call: "Call") -> JSONResponse:
 def _result_kind(result: AgentAnswer, *, streamed: bool = False) -> str:
     """The `outcome` label of a finished run in the request log line."""
     if streamed and result.stop_reason == "cancelled":
-        # A deadline cancellation raised a 504 before this (`agents/fleet_assistant.py`), and
+        # A deadline cancellation raised a 504 before this (`agents/run_agent.py`), and
         # a timer that fires after a disconnect does not count (`resilience/limits.py`): what
         # is left is a client that left (strands 1.70.0 `StopReason` "cancelled"). A run cancelled
         # by `drain_streams` at shutdown gets the same label.

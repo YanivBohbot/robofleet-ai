@@ -14,7 +14,7 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.tools.api.backend_client import BackendUnavailableError
+from robofleet_fleet_agent.tools.backend.backend_client import BackendUnavailableError
 
 
 def _tool_result(model: ScriptedModel) -> str:

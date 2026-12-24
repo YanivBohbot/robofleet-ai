@@ -1,22 +1,17 @@
 """Per-request limits: model turns, tokens, structured-answer attempts, and the deadline.
 
-Role in the architecture: the cost and runaway guard of one question, applied by
-`agents/fleet_assistant.py`. The API adds the outer 30 s timeout and the rate limits.
+The cost and runaway guard of one question, applied by `agents/run_agent.py`; the API adds the
+outer 30 s timeout and the rate limits.
 
-Strands concepts shown here (verified in strands 1.70.0):
-- `Limits` (`strands/types/agent.py`), passed to `agent.stream_async(..., limits=...)`. When a
-  limit is reached the loop stops at the next turn boundary with `stop_reason="limit_turns"`,
-  `"limit_total_tokens"`... and no exception. Token limits are soft (checked between turns).
-  `structured_output_attempts` also turns a failed forced answer into a stop reason instead of a
-  `StructuredOutputException`.
-- `cancel_signal` (a `threading.Event`, `Agent.stream_async`): the agent checks it while the
-  model streams and between tools, then returns `stop_reason="cancelled"`. Bedrock calls run in
-  a worker thread (`asyncio.to_thread`), which asyncio cancellation alone cannot stop; the
-  signal can. `Deadline` sets it when the time is up. The streaming route (`ARCHITECTURE.md`
-  section 1c) gives `Deadline` its own event, which a client disconnect also sets (both
-  `invoke_async` and `stream_async` take ONE `cancel_signal`). `expired` is True only when the
-  timer fired FIRST: once a disconnect set the signal, a later timer does not turn that run into
-  a timeout.
+Strands concepts (strands 1.70.0): `Limits` (`strands/types/agent.py`) stops the loop at the next
+turn boundary with a `stop_reason` such as `"limit_turns"`, no exception (token limits are soft),
+and `structured_output_attempts` turns a failed forced answer into a stop reason instead of a
+`StructuredOutputException`. `cancel_signal` (a `threading.Event`, `Agent.stream_async`) is
+checked while the model streams and between tools; the run then returns `"cancelled"`.
+
+- Bedrock calls run in a worker thread that asyncio cancellation cannot stop; the signal can.
+- `Deadline` sets the signal when time is up; the streaming route shares it for a disconnect, and
+  `expired` is True only when the timer fired first (a disconnect is not logged as a timeout).
 """
 
 import asyncio

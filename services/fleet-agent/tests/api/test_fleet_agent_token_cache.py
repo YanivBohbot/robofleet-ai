@@ -21,13 +21,13 @@ from fleet_agent_fakes import (
 )
 from strands.types.exceptions import ModelThrottledException
 
-from robofleet_fleet_agent.agents.fleet_assistant import AgentDeadlineExceededError
+from robofleet_fleet_agent.agents.run_agent import AgentDeadlineExceededError
 from robofleet_fleet_agent.api.app import CHAT_PATH
 from robofleet_fleet_agent.api.pipeline import chat as chat_step
 from robofleet_fleet_agent.api.security.rate_limits import caller_key, jwt_expiry
 from robofleet_fleet_agent.api.security.token_cache import VerifiedTokenCache
 from robofleet_fleet_agent.context.request_context import FleetRequest
-from robofleet_fleet_agent.tools.api.backend_client import BackendAuthError
+from robofleet_fleet_agent.tools.backend.backend_client import BackendAuthError
 
 QUESTION = {"message": "Fleet state?"}
 

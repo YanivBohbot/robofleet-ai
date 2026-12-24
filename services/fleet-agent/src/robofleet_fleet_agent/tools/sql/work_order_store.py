@@ -1,21 +1,12 @@
 """INSERT-only adapter of `fleet_agent.maintenance_work_order`: the agent's only write (ADR-0020).
 
-Role in the architecture: the data sink behind `propose_maintenance`, called ONLY after a human
-approved the proposal through the API (the tool reaches this code on the resume of a Strands
-interrupt, never on a model decision). It writes the agent's OWN schema (single writer per store,
-CLAUDE.md constraint 4) and nothing else.
+The data sink behind `propose_maintenance`, reached ONLY on the resume of an approved proposal,
+never on a model decision. Same recipe as `maintenance_store.py`, read side by side:
 
-Same safety recipe as `maintenance_store.py` (the reader), read side by side:
-- ONE fixed, parameterized statement (`INSERT_QUERY`); the model never writes SQL.
-- It connects as `fleet_agent_work_order_writer` (`FLEET_AGENT_WORK_ORDER_DATABASE_URL`, enforced
-  by the settings), which may only INSERT into this table (`db/writer_role.py`). No `RETURNING`:
-  it would need SELECT, which the role does not have.
-- `ON CONFLICT DO NOTHING` makes a replayed approval a no-op (the table's UNIQUE key is the
-  proposer and the model's tool-use id), so a retry never creates a second work order.
-- Before the insert, each connection checks `current_user` and refuses to go on unless it is the
-  writer and not a superuser.
-- Any failure becomes `WorkOrderStoreUnavailableError` with the error class only (no host, no SQL).
-Sync psycopg in a thread, for the reason given in `maintenance_store.py` (Windows' Proactor loop).
+- ONE fixed statement (`INSERT_QUERY`), logged in as `fleet_agent_work_order_writer` (INSERT on
+  this table only), so no `RETURNING` (it would need SELECT).
+- `ON CONFLICT DO NOTHING` on (proposer, tool-use id): a replayed approval is a no-op.
+- `current_user` checked first; any failure becomes `WorkOrderStoreUnavailableError` (class only).
 """
 
 import asyncio
@@ -25,7 +16,7 @@ from typing import Protocol
 import psycopg
 
 from ...config.json_logs import get_logger
-from ...config.settings import WRITER_ROLE
+from ...config.store_roles import WRITER_ROLE
 from .maintenance_store import CONNECT_TIMEOUT_S, ROLE_QUERY, STATEMENT_TIMEOUT_MS
 
 INSERT_QUERY = (

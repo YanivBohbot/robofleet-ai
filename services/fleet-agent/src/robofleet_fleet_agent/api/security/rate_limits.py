@@ -1,40 +1,12 @@
 """In-memory sliding-window rate limits (one process; a restart resets them).
 
-Role in the architecture: the cost guard of the HTTP layer. `pipeline/steps.py` checks the
-per-token limit (step 2) and the model budget (step 3g); `security/access_check.py` the
-pre-auth (3b') and per-user (3d) limits. `jwt_subject` also tells `pipeline/chat.py` and
-`pipeline/approval.py` whose memory to load; `retry_after_header` serves
-`contract/error_mapping.py`.
-Four separate limiters (the first, third and fourth first written for
-the removed LangChain assistant (ADR-0016)):
-- per token, before anything else: key = SHA-256 of the bearer token (never the token itself).
-  Cheap, and slows one client that reuses one token. The token is NOT verified yet, so a client
-  that makes up a new token per request gets a new bucket each time; hence the next limiter;
-- pre-auth, process-wide, just before the backend checks the token: one shared key. It bounds the
-  backend token checks all callers together can cause, whatever tokens they invent. A token the
-  backend accepted in the last `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds skips it
-  (`security/token_cache.py`). That DELAYS a lockout, it does not prevent it: a local process
-  flooding invented tokens still drains this bucket, and a real user whose cache entry has
-  expired then gets 429 until the window frees up. Mitigation: the service listens on 127.0.0.1
-  only, so only a process on this machine can flood it (residual risk in ADR-0017);
-- per user, once the backend has accepted the token: key = SHA-256 of the JWT `sub` claim (the
-  user id), so logging in again for a fresh token does not reset the user's budget. If the token
-  is not a decodable JWT, the key falls back to the token hash;
-- process-wide, just before the model is called: one shared key, a cost ceiling for all callers.
+The cost guard of the HTTP layer, four separate limiters: per token (step 2), pre-auth for all
+callers (3b'), per user (3d) and the process-wide model budget (3g). Keys are SHA-256 hashes,
+never a token. Why four, and the residual lockout risk: `ARCHITECTURE.md`, section 4.4.
 
-Memory is bounded: idle keys are pruned, and past `MAX_KEYS` keys the oldest one is evicted.
-
-Contents:
-- `WINDOW_S`, `MAX_KEYS`: the window length and the bound on keys per limiter.
-- `GLOBAL_KEY`: the single key of the process-wide limiters.
-- `MAX_JWT_PAYLOAD_CHARS`, `MAX_SUBJECT_CHARS`: bounds on what is decoded from a JWT.
-- `caller_key`: the SHA-256 of a token (per-token key, token cache key, log caller hash).
-- `_jwt_claims`: the JWT payload, decoded WITHOUT checking the signature.
-- `jwt_expiry`: the `exp` claim, used only to shorten the token cache.
-- `jwt_subject`: the `sub` claim (per-user bucket, whose memory is loaded).
-- `user_key`: the per-user bucket key.
-- `RateLimiter`: one sliding-window limiter (`check` records a hit; `_prune` bounds memory).
-- `retry_after_header`: the `Retry-After` value of a 429.
+- `jwt_subject` decodes the JWT payload WITHOUT checking the signature: it is trusted only after
+  the backend accepted the token (per-user bucket, whose memory is loaded).
+- Memory is bounded: idle keys are pruned, and past `MAX_KEYS` the oldest key is evicted.
 """
 
 import base64

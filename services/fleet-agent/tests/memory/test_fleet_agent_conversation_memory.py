@@ -10,7 +10,7 @@ from typing import Any
 from botocore.exceptions import EndpointConnectionError
 from fleet_agent_fakes import FakeBackend, ScriptedModel, agent_client, fake_jwt, final_answer
 
-from robofleet_fleet_agent.agents.fleet_assistant import CURRENT_FACTS_NOTE
+from robofleet_fleet_agent.agents.run_agent import CURRENT_FACTS_NOTE
 from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
 from robofleet_fleet_agent.memory.session_ids import session_id
 from robofleet_fleet_agent.prompts.loader import load_prompt

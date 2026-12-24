@@ -4,7 +4,7 @@ Role in the test suite: every unit test builds the real app or the real agent wi
 - `ScriptedModel` is a real `strands.models.Model` subclass. Its `stream()` replays scripted
   responses as Bedrock-style stream events (messageStart, contentBlock*, messageStop, metadata),
   and records what the agent sent (messages, tool specs, system prompt, tool choice) so tests can
-  prove what the model saw and did not see. Checked against strands 1.69.0
+  prove what the model saw and did not see. Checked against strands 1.70.0
   `strands/models/model.py` (abstract methods) and `strands/event_loop/streaming.py` (events).
 - `FakeBackend` is an `httpx.MockTransport` handler that mimics the backend's GET endpoints
   (including `GET /api/v1/robots/{id}`, the access check of the SQL and Kafka tools), checks the
@@ -14,7 +14,7 @@ Role in the test suite: every unit test builds the real app or the real agent wi
   `FakeWorkOrderStore` replaces the INSERT-only work-order table (ADR-0020) and records the rows.
 - `FakeBackend` also serves the PROPOSED `GET /api/v1/auth/me` (`{sub, role}`, the role from
   `roles`, OBSERVER by default) that the approval route asks before an approval (ADR-0020).
-- `FakeMcpClient` stands in for Strands' `MCPClient` (strands 1.69.0,
+- `FakeMcpClient` stands in for Strands' `MCPClient` (strands 1.70.0,
   `strands/tools/mcp/mcp_client.py`: `start`, `list_tools_sync`, `stop`, `call_tool_async`): it
   lists MCP tools and answers calls with MCP-shaped results (`content`, `structuredContent`,
   `metadata`, `isError`), recording the arguments it received. Like the real client with
@@ -44,13 +44,18 @@ from strands.types.exceptions import MCPClientInitializationError
 from strands.types.tools import AgentTool
 
 from robofleet_fleet_agent.agents.answer import AgentAnswer
-from robofleet_fleet_agent.agents.fleet_assistant import run_fleet_agent
+from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
 from robofleet_fleet_agent.api.app import create_app
 from robofleet_fleet_agent.api.security.rate_limits import jwt_subject
 from robofleet_fleet_agent.config.json_logs import configure_logging
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
 from robofleet_fleet_agent.context.request_context import FleetRequest
-from robofleet_fleet_agent.tools.api.backend_client import BackendClient, create_http_client
+from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
+from robofleet_fleet_agent.tools.kafka.kafka_reader import (
+    TelemetrySample,
+    TelemetryUnavailableError,
+    TelemetryWindow,
+)
 from robofleet_fleet_agent.tools.sql.maintenance_store import (
     MaintenanceEvent,
     MaintenanceStoreUnavailableError,
@@ -58,11 +63,6 @@ from robofleet_fleet_agent.tools.sql.maintenance_store import (
 from robofleet_fleet_agent.tools.sql.work_order_store import (
     WorkOrder,
     WorkOrderStoreUnavailableError,
-)
-from robofleet_fleet_agent.tools.streaming.kafka_reader import (
-    TelemetrySample,
-    TelemetryUnavailableError,
-    TelemetryWindow,
 )
 
 GOOD_TOKEN = "test-only-good-token.abc123"

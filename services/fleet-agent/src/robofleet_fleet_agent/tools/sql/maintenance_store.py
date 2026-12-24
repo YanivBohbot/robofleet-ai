@@ -1,30 +1,14 @@
 """Read-only adapter of the agent's own PostgreSQL table `fleet_agent.maintenance_event`.
 
-Role in the architecture: the data source behind the `get_maintenance_history` tool. The agent is
-the single writer of the `fleet_agent` schema (CLAUDE.md constraint 4): only its migration and
-seed script (`db/apply.py`) write it. This module never touches the backend's schemas (`identity`,
-`fleet`): no shared tables, integration only through REST and Kafka (ADR-0003, ADR-0007).
+The data source behind `get_maintenance_history`. The agent is the single writer of the
+`fleet_agent` schema (CLAUDE.md constraint 4); this module never touches the backend's schemas.
 
-Safety of the query:
-- ONE fixed, parameterized query (`HISTORY_QUERY`). The model never writes SQL; it only picks a
-  robot id (validated before this call) and a bounded `limit`.
-- It connects as the role `fleet_agent_reader` (`FLEET_AGENT_DATABASE_URL`, enforced by the
-  settings), which may only SELECT this one table (`db/reader_role.py`): the privileges are the
-  boundary. The session is also read-only (`default_transaction_read_only=on`), with a 2 s
-  statement timeout and a 3 s connect timeout.
-- Defence in depth: before the query, each connection asks `SELECT current_user, rolsuper` and
-  refuses to go on unless it is `fleet_agent_reader` and not a superuser
-  (`UnexpectedDatabaseRoleError`). The settings already refuse any other user, but this check
-  holds even if a URL slips past them. Connections are short-lived (one per call), so it runs
-  once per call; a future connection pool would move it to the pool's `configure` hook.
-- Any failure, expected or not, becomes `MaintenanceStoreUnavailableError` carrying the error
-  class only, so no raw exception text (host, SQL) can reach Strands and the model. The class
-  name, and nothing else, is also logged.
-
-Why sync psycopg in a thread, not the async API: psycopg's async mode cannot run on Windows'
-default Proactor event loop, which uvicorn uses here. A short-lived connection per call, run with
-`asyncio.to_thread`, works on every loop and keeps the code simple. The volume is tiny (a few
-calls per chat request at most). A connection pool would need the extra `psycopg-pool` package.
+- ONE fixed, parameterized query (`HISTORY_QUERY`); the model never writes SQL.
+- It logs in as `fleet_agent_reader`, which may only SELECT the agent's own two tables
+  (`postgres_setup/reader_role.py`); the session is read-only, with a 2 s statement timeout and a
+  3 s connect timeout. Each connection checks `current_user` and `rolsuper` first.
+- Any failure becomes `MaintenanceStoreUnavailableError` with the error class only.
+- Sync psycopg in `asyncio.to_thread`: why, and the rest of the recipe, ARCHITECTURE.md 4.9.
 """
 
 import asyncio
@@ -35,7 +19,7 @@ from typing import Protocol
 import psycopg
 
 from ...config.json_logs import get_logger
-from ...config.settings import READER_ROLE
+from ...config.store_roles import READER_ROLE
 
 HISTORY_QUERY = (
     "SELECT robot_id, occurred_at, kind, summary, performed_by, demo_data "

@@ -1,40 +1,17 @@
 """The pending maintenance proposals of a restored agent, read through the public snapshot API.
 
-Role in the architecture: a helper of `agents/fleet_assistant.py` (the runs) and
-`agents/builder.py` (the restore) for the human approval of
-ADR-0020. Before a chat message or a decision is sent to the agent, the fleet assistant asks
-here whether a proposal is pending (a chat message then gets 409, a decision must name one of
-them, else 404) and whether the restored interrupt state is usable at all.
+Used by `agents/run_agent.py` before a chat message or a decision is sent to the agent: is a
+proposal pending (a chat message then gets 409; a decision must name one, else 404), and is the
+restored interrupt state usable at all (`agents/create_agent.py` resets it otherwise).
 
-The app glue around that core, which the docs do not cover, stays thin. The installed source
-imposes two rules on it, so they are checked BEFORE invoking:
-- while an interrupt is pending, a plain prompt raises `TypeError` (strands 1.69.0
-  `interrupt.py` `_InterruptState.resume`, lines 138-147): a chat message raises
-  `ApprovalPendingError` instead (the API answers 409);
-- a response must name a pending interrupt, else `KeyError` (same function, lines 154-155): an
-  unknown id, or another user's (their interrupts live in their own session), raises
-  `UnknownApprovalError` (404).
+Strands concept: the interrupt state of a snapshot. It is read with the PUBLIC
+`Agent.take_snapshot(preset="session")` and rebuilt as `Interrupt(**data)`, never through the
+private `agent._interrupt_state` (strands 1.70.0, `strands/interrupt.py`,
+`strands/types/_snapshot.py`).
 
-Strands concept shown here: the interrupt state of a snapshot. Pending interrupts are read with
-the PUBLIC `Agent.take_snapshot(preset="session")` (its `interrupt_state` is
-`_InterruptState.to_dict()`) and rebuilt as `Interrupt(**data)`, the way the source's
-`_InterruptState.from_dict` does; never through the private `agent._interrupt_state` (checked in
-strands 1.69.0 and again in 1.70.0, `strands/interrupt.py`, `strands/types/_snapshot.py`).
-
-Two source details the docs do not mention, found by the security review (ADR-0020):
-- a run CANCELLED by the deadline skips `end_tool_cycle` (strands 1.69.0 `event_loop.py`
-  1166-1171, unchanged in 1.70.0): the interrupt state stays activated, with the response the
-  resume set. So every approval interrupt of an activated state counts as pending, whatever its
-  `response`: the next decision overwrites it (`_InterruptState.resume`), `may_approve` still
-  gates the write, and `ON CONFLICT DO NOTHING` makes a second approval a no-op;
-- a restored state that is activated but holds no well-formed proposal (a tampered file, or a
-  shape this code no longer writes) would make every chat raise `TypeError`: `interrupt_state_ok`
-  reports it, and the fleet assistant resets it like an unreadable snapshot.
-
-Contents:
-- `ApprovalPendingError` (409), `UnknownApprovalError` (404): the two rules above.
-- `pending_approvals`: the undecided maintenance proposals of a restored agent.
-- `interrupt_state_ok`: False when Strands would refuse every chat (see above).
+- The 409 and 404 rules exist because Strands itself would raise `TypeError` / `KeyError`.
+- A cancelled run leaves the state activated; why every approval interrupt then counts as
+  pending: ARCHITECTURE.md 4.6 (ADR-0020 security review).
 """
 
 from typing import Any
@@ -65,7 +42,7 @@ def _interrupt_state(agent: Agent) -> dict[str, Any]:
 def pending_approvals(agent: Agent) -> list[Interrupt]:
     """The undecided maintenance proposals of a restored agent (public snapshot API).
 
-    `response` is ignored on purpose: a cancelled resume leaves it set (see the module header)."""
+    `response` is ignored on purpose: a cancelled resume leaves it set (ARCHITECTURE.md 4.6)."""
     state = _interrupt_state(agent)
     if not state.get("activated"):
         return []

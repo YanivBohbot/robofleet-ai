@@ -1,18 +1,13 @@
 """`POST /assistant/v1/chat/approve` (ADR-0020): a human's decision on a pending proposal.
 
-Role in the architecture: the ONLY place a human decision enters the agent, called by
-`ChatPipeline.decide`. It runs steps 1, 2, 3a to 3d and f to h of `pipeline/steps.py`, then,
-holding the user's lock: for `approve` only, the backend's role check
-(`security/access_check.py`, else 403); the proposal must be pending in the CALLER's memory,
-else 404 (another user's id is simply not there: nothing leaks); the agent resumes with the
-decision. `decision_outcome` comes from the tool's record, never the model's text. If the run
-fails AFTER the decision was applied, the answer is still 200 with it and a fixed text: a retry
-would find nothing pending (404) while the work order exists.
+The ONLY place a human decision enters the agent, called by `ChatPipeline.decide`. It runs the
+shared steps (1, 2, 3a to 3d, f to h), then, holding the user's lock: the approver role for
+`approve` only (else 403), the proposal pending in the CALLER's own memory (else 404, so another
+user's id leaks nothing), and the agent's resume with the decision.
 
-Contents:
-- `NOT_FOUND_DETAIL`: the 404 detail when no proposal with this id is pending.
-- `decide`: the steps of a decision (body, access, budget, role check, resume, 200).
-- `_decided_after_error`: the 200 answer when the decision was applied and the run then failed.
+- `decision_outcome` comes from the tool's own record, never from the model's text.
+- A run that fails AFTER the decision was applied still answers 200 with that outcome and a fixed
+  text: a retry would find nothing pending (404) while the work order exists.
 """
 
 from typing import TYPE_CHECKING
@@ -22,7 +17,7 @@ from fastapi.responses import JSONResponse
 
 from ...agents.answer import AgentAnswer
 from ...agents.approval_state import UnknownApprovalError
-from ...agents.fleet_assistant import resume_fleet_agent
+from ...agents.run_agent import resume_fleet_agent
 from ...context.request_context import Decision, FleetRequest
 from ...guardrails.fixed_answers import decision_answer
 from ...tools.registry import PROPOSAL_TOOL
@@ -33,7 +28,7 @@ from ..contract.schemas import ApprovalRequest, ChatResponse
 from ..security.rate_limits import jwt_subject
 
 if TYPE_CHECKING:  # type-only: `steps` imports this module at runtime
-    from .steps import Call, ChatPipeline
+    from .chat_pipeline import Call, ChatPipeline
 
 NOT_FOUND_DETAIL = "No pending maintenance proposal has this id."
 
@@ -61,7 +56,7 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
     fleet_request.may_approve = approve  # approve: `run` checks the role first, in the lock
 
     async def run(deadline_s: float) -> AgentAnswer:
-        """The approver check (approve only), then the resume; run by `ChatPipeline.run_agent`."""
+        """The approver check (approve only), then the resume (`ChatPipeline.run_with_limits`)."""
         if approve:  # inside the user's lock, right before the resume (`security/access_check.py`)
             await pipeline.access.check_approver(token, subject, correlation_id, outcome)
         return await resume_fleet_agent(
@@ -75,7 +70,7 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
         )
 
     try:
-        result = await pipeline.run_agent(run, fleet_request, memory.hold(subject), call)
+        result = await pipeline.run_with_limits(run, fleet_request, memory.hold(subject), call)
     except UnknownApprovalError as error:
         raise Problem(404, NOT_FOUND_DETAIL, outcome="approval_not_found") from error
     except Problem as problem:

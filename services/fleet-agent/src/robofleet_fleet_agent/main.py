@@ -2,19 +2,13 @@
 
     uv run --env-file .env robofleet-fleet-agent
 
-Role in the architecture: starts the process. In order:
-1. JSON logging (`config/json_logs.py`);
-2. **refuse to start if tracing would export data** (LangSmith flags, OpenTelemetry exporter
-   variables, Langfuse): prompts, robot data and answers must not leave for a third party
-   nobody approved. Strands creates spans through the OpenTelemetry API, but this service never
-   installs an SDK tracer provider or an exporter (`StrandsTelemetry` is never constructed, and
-   no OTLP exporter package is installed), so those spans are no-ops. `OTEL_SDK_DISABLED=true`
-   is also set for this process as a second guard;
-3. settings (`config/settings.py`); an invalid variable is named (never its value), exit 2;
-4. uvicorn on 127.0.0.1, `FLEET_AGENT_PORT` (default 8100); on 0.0.0.0 only in the in-cluster
-   mode (`FLEET_AGENT_IN_CLUSTER=true` inside a Kubernetes pod, ADR-0021, `config/settings.py`).
+Starts the process, in order: JSON logging; refuse to start if a tracing variable would export
+data (`config/tracing_guard.py`); settings, an invalid variable named (never its value); uvicorn
+on 127.0.0.1:`FLEET_AGENT_PORT` (0.0.0.0 only in the in-cluster mode, ADR-0021).
 
-Exit codes: 0 on a clean stop (Ctrl+C), 2 on a configuration error or enabled tracing.
+- Strands creates spans through the OpenTelemetry API, but no SDK tracer provider or exporter is
+  ever installed here, so they are no-ops; `OTEL_SDK_DISABLED=true` is a second guard.
+- Exit codes: 0 on a clean stop (Ctrl+C), 2 on a configuration error or enabled tracing.
 """
 
 import os
@@ -27,7 +21,8 @@ from pydantic import ValidationError
 from . import __version__
 from .api.app import create_app
 from .config.json_logs import configure_logging, get_logger, set_run_id
-from .config.settings import FleetAgentSettings, describe_errors, enabled_tracing_variables
+from .config.settings import FleetAgentSettings, describe_errors
+from .config.tracing_guard import enabled_tracing_variables
 
 PROG = "robofleet-fleet-agent"
 EXIT_CONFIG = 2

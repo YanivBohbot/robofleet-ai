@@ -1,7 +1,7 @@
 """The Bedrock model factory: prompt caching on, with the cache points Nova accepts.
 
 No network: building a `BedrockModel` only creates the boto3 client, and `format_request` builds
-the Converse request locally (strands 1.69.0, `strands/models/bedrock.py`).
+the Converse request locally (strands 1.70.0, `strands/models/bedrock.py`).
 """
 
 from typing import Any

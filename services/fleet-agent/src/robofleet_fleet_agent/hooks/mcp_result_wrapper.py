@@ -1,20 +1,15 @@
 """Hook: wrap every MCP tool result as untrusted, size-capped tool data (ADR-0019).
 
-Role in the architecture: our built-in tools wrap their own output (`context/tool_data.py`), but
-an MCP tool's result comes straight from a third-party server. This hook replaces it with the same
-`<tool_data>` block: the server's structured result when it has one (else its text), with `<`/`>`
-escaped so a stored `</tool_data>` cannot close the block, and the usual size caps.
+Our own tools wrap their output (`context/tool_data.py`), but an MCP result comes straight from
+a third-party server. This hook replaces it with the same `<tool_data>` block: the server's
+structured result when it has one (else its text), `<` `>` escaped, the usual caps.
 
-Why the structured result: mongodb-mcp-server 3.5.0 returns two copies of a `find` answer (and of
-`aggregate`'s, a tool disabled since 2026-12-16), a text one (already wrapped in the server's own
-`<untrusted-user-data-...>` markers) and a `structuredContent` one (EJSON documents, applied
-limits). Keeping only the structured copy halves the tokens and gives the model ONE kind of
-untrusted-data marker, the one the system prompt explains. Metadata the server adds is dropped.
+Strands concept: `AfterToolCallEvent.result` is writable; the value set here is what the model
+receives (strands 1.70.0, `strands/hooks/events.py`, `AfterToolCallEvent._can_write`).
 
-Strands concept: a hook (`HookProvider`) reacts to agent events. `AfterToolCallEvent.result` is
-writable (strands 1.69.0, `strands/hooks/events.py`, `AfterToolCallEvent._can_write`): the value
-set here is what the model receives. A cancelled call (`hooks/tool_guard.py` refused it) keeps
-its refusal message untouched.
+- mongodb-mcp-server 3.5.0 sends a text copy (with its own untrusted-data markers) and a
+  `structuredContent` copy: keeping only the second halves the tokens and leaves ONE marker kind.
+- A call cancelled by `hooks/tool_guard.py` keeps its refusal message untouched.
 """
 
 from typing import Any

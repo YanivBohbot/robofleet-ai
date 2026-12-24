@@ -1,19 +1,15 @@
-"""The conversation memory: one Strands snapshot session per user, in local files.
+"""The conversation memory: one Strands snapshot session per user, in local files (ADR-0019).
 
-Role in the architecture: how the agent remembers a user's conversation across requests
-(ADR-0019). It is the pattern of the Strands docs ("Session Management") as it is:
+How the agent remembers a user's conversation across requests: the pattern of the Strands docs
+("Session Management") as it is, plus a lock per user.
 
-    SnapshotSessionManager(session_id, storage=LocalFileStorage(directory))
+Strands concept: a session manager. `SnapshotSessionManager(session_id,
+storage=LocalFileStorage(directory))`, given to `Agent(session_manager=...)`, restores the user's
+latest snapshot when the agent is built and saves it after each run (strands 1.70.0,
+`strands/session/snapshot_session_manager.py`, `strands/storage/local_file_storage.py`).
 
-(strands 1.69.0, `strands/session/snapshot_session_manager.py` and
-`strands/storage/local_file_storage.py`). Given to `Agent(session_manager=...)`, the manager
-restores the user's latest snapshot when the agent is built and saves it after each run.
-
-The one thing added is a lock per user. The docs say session management is "designed around a
-single live writer per conversation" and that the built-in managers "take no distributed lock":
-two live agents on one session "overwrite each other's turns". The service builds a new agent
-per request, so two browser tabs of one user would be two live agents: `hold()` runs them one
-after the other. One small lock per user who chatted since the process started.
+- The docs: one live writer per conversation, no lock in the built-in managers. Two browser tabs
+  would be two live agents, so `hold()` runs one user's requests one after the other.
 """
 
 import asyncio

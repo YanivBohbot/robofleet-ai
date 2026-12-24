@@ -1,30 +1,17 @@
-"""Model factory: the Strands `BedrockModel` used by every request (Amazon Nova, ADR-0017).
+"""Model factory: the Strands `BedrockModel` shared by every request (Amazon Nova, ADR-0017).
 
-Role in the architecture: the only place that knows which LLM the agent talks to. One
-`BedrockModel` is built at startup and shared by all requests (it holds a boto3 client, which is
-thread-safe); each request builds its own `Agent` around it (`agents/builder.py`).
+The only place that knows which LLM the agent talks to. One model is built at startup (its boto3
+client is thread-safe); each request builds its own `Agent` around it.
 
-- **Model id:** `FLEET_AGENT_BEDROCK_MODEL_ID`, Nova Lite by default, Nova Micro allowed
-  (`config/settings.py` refuses anything else).
-- **Credentials:** the standard boto3 chain (env, shared profile, SSO). Never read or logged here.
-- **Settings:** temperature 0.1 (factual answers), at most 800 output tokens per call, the
-  timeouts and retries of `resilience/retry.py`.
-- **Structured answer on Nova:** Nova has no native structured output, so Strands registers the
-  `FleetAnswer` schema as a tool and forces it with `toolChoice` when the model ends with plain
-  text (strands 1.69.0, `strands/event_loop/event_loop.py` `_end_structured_output_turn`).
-  Checked live with Nova Lite on 2026-12-13.
+Strands concept: a model provider. `BedrockModel(model_id, region_name, boto_client_config,
+temperature, max_tokens, cache_config)` calls the Bedrock Converse API (strands 1.70.0,
+`strands/models/bedrock.py`; `CacheConfig` in `strands/models/model.py`).
 
-- **Prompt caching:** `cache_config=CacheConfig(strategy="auto")`, as in the docs (model
-  providers, prompt caching). On Nova Lite and Nova Micro, "auto" resolves to cache points
-  (`BedrockModel._cache_strategy`, `_NOVA_CACHE_POINT_MODELS`): one after the system prompt and
-  up to three after the text of recent user messages; none on the tool definitions and no TTL,
-  which Nova rejects. The cache token counts are logged per request (`api/app.py`).
-  Bedrock keeps cache entries per AWS account and matches only an exact prefix, so the shared
-  system prompt must stay free of per-user data (tokens travel in `invocation_state`).
-
-Verified BedrockModel parameters in strands 1.69.0 (`strands/models/bedrock.py`): `model_id`,
-`region_name`, `boto_client_config`, `temperature`, `max_tokens`, `cache_config` (`CacheConfig`
-from `strands.models`, defined in `strands/models/model.py`).
+- Nova Lite by default, Nova Micro allowed (`config/settings.py` refuses others); temperature
+  0.1, 800 output tokens per call, timeouts and retries from `resilience/retry.py`.
+- Nova has no native structured output: Strands forces the `FleetAnswer` tool (checked live).
+- `CacheConfig(strategy="auto")`: cache points after the system prompt and recent user text,
+  matched on an exact prefix, so the shared prompt holds no per-user data.
 """
 
 from strands.models import BedrockModel, CacheConfig

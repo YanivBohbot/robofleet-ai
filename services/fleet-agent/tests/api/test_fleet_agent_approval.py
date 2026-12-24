@@ -23,10 +23,10 @@ from fleet_agent_fakes import (
 from strands.session import SnapshotSessionManager
 from strands.storage import LocalFileStorage
 
-from robofleet_fleet_agent.agents.fleet_assistant import resume_fleet_agent, run_fleet_agent
+from robofleet_fleet_agent.agents.run_agent import resume_fleet_agent, run_fleet_agent
 from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.memory.session_ids import session_id, user_hash
-from robofleet_fleet_agent.tools.api.backend_client import BackendClient, create_http_client
+from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
 from robofleet_fleet_agent.tools.sql.propose_maintenance import clean_summary
 from robofleet_fleet_agent.tools.sql.work_order_store import WorkOrder
 

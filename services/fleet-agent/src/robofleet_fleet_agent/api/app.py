@@ -1,34 +1,14 @@
 """The FastAPI app: `GET /health`, `POST /assistant/v1/chat`, `.../chat/stream`, `.../approve`.
 
-Role in the architecture: the HTTP entry point (contract in the README), served by `main.py`.
-`create_app()` wires the long-lived objects once (in the app lifespan): the backend HTTP client,
-the shared Bedrock model, the SQL and Kafka data sources, the conversation memory and the MongoDB
-MCP client with its tools (both ADR-0019), the INSERT-only work-order store of the maintenance
-copilot (ADR-0020), the rate limiters, the cache of recently accepted token hashes and the agent
-slots. Each request then goes through `pipeline/steps.py` (the step order is in
-`api/__init__.py`). Tests call `create_app()` with fakes (a scripted model, an
-`httpx.MockTransport` backend, in-memory data sources, no MCP source), so no test needs the
-network or AWS.
+`create_app()` builds the long-lived objects once, in the app lifespan (backend client, shared
+Bedrock model, SQL and Kafka sources, memory, MongoDB MCP client, work-order store, limiters,
+token cache, agent slots), then each request goes through `pipeline/chat_pipeline.py`.
 
-Every POST route goes through `_serve` and writes ONE log line per request: status, outcome,
-refused, tool names, stop reason, token usage, the approval decision, duration, stage, a
-12-character caller hash and the error class. Never the message, the answer or the token. An
-unexpected error becomes a generic 500 here (not re-raised, so uvicorn never logs its traceback,
-which could echo request data). The streaming route runs `_serve` in a background task
-(`pipeline/chat_stream.py`), so its log line is written when the run ends, with the status and
-problem the JSON route would have had (the `final` event carries the same).
-
-Contents:
-- `CHAT_PATH`, `CHAT_STREAM_PATH`, `APPROVE_PATH`: the three POST paths.
-- `ModelFactory`: the model factory tests inject (a scripted model, or None).
-- `_production_model`: the Bedrock model, or None when no AWS credentials are found (503).
-- `create_app`: builds the app. Inside it:
-  - `lifespan`: creates the long-lived objects and the `ChatPipeline`, closes them at shutdown;
-  - `health`, `chat`, `chat_stream`, `approve`: the four routes;
-  - `_serve`: the correlation id, a `Problem` turned into problem details, the generic 500,
-    the one log line;
-  - `http_problem`, `validation_problem`, `unexpected_problem`: FastAPI's own errors (404,
-    405, 422, 500) answered as problem details too.
+- Every POST route runs through `_serve`: correlation id, problem details, ONE log line per
+  request (never the message, the answer or the token). What the line holds: ARCHITECTURE.md 4.2.
+- An unexpected error becomes a generic 500 and is not re-raised (uvicorn's traceback could echo
+  request data).
+- Tests call `create_app()` with fakes (scripted model, `httpx.MockTransport`, in-memory stores).
 """
 
 import asyncio
@@ -49,16 +29,16 @@ from ..config.json_logs import correlation_id_var, get_logger
 from ..config.settings import FleetAgentSettings
 from ..memory.conversation_memory import ConversationMemory
 from ..models.bedrock import aws_credentials_available, build_bedrock_model
-from ..tools.api.backend_client import BackendClient, create_http_client
+from ..tools.backend.backend_client import BackendClient, create_http_client
+from ..tools.kafka.kafka_reader import KafkaTelemetryReader, TelemetrySource
 from ..tools.mcp.mongodb import mongodb_client, start_mcp_tools, stop_mcp_client
 from ..tools.registry import allowed_tool_names
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
 from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
-from ..tools.streaming.kafka_reader import KafkaTelemetryReader, TelemetrySource
 from .contract.problems import Problem, problem_response
 from .contract.responses import Outcome
+from .pipeline.chat_pipeline import OVERALL_TIMEOUT_S, ChatPipeline, PipelineStep
 from .pipeline.chat_stream import StreamRuns, drain_streams, stream_chat
-from .pipeline.steps import OVERALL_TIMEOUT_S, ChatPipeline, PipelineStep
 from .security.bearer_token import correlation_id as read_correlation_id
 from .security.rate_limits import RateLimiter
 from .security.token_cache import VerifiedTokenCache

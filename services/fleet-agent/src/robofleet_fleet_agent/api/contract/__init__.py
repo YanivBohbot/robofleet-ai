@@ -5,6 +5,7 @@
 - `responses.py`: the log record (`Outcome`) and the 200 bodies.
 - `problems.py`: RFC 9457 problem details.
 - `error_mapping.py`: exceptions mapped to their HTTP problem.
+- `stream_events.py`: the allow-listed SSE events of the streaming route.
 
-The whole flow, with the file that owns each step, is in `api/__init__.py`.
+The whole flow, with the file that owns each step, is in `ARCHITECTURE.md`, section 4.1.
 """

@@ -35,13 +35,13 @@ from strands.types.exceptions import (
 )
 
 from robofleet_fleet_agent.agents.approval_state import ApprovalPendingError
-from robofleet_fleet_agent.agents.fleet_assistant import AgentDeadlineExceededError
+from robofleet_fleet_agent.agents.run_agent import AgentDeadlineExceededError
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
 from robofleet_fleet_agent.api.contract.error_mapping import AGENT_RUN_ERRORS
 from robofleet_fleet_agent.api.pipeline import chat as chat_route
 from robofleet_fleet_agent.api.pipeline import chat_stream
 from robofleet_fleet_agent.guardrails.fixed_answers import INCOMPLETE_ANSWERS
-from robofleet_fleet_agent.tools.api.backend_client import (
+from robofleet_fleet_agent.tools.backend.backend_client import (
     BackendAuthError,
     BackendUnavailableError,
 )
