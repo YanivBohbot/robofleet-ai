@@ -1,7 +1,7 @@
 """Retries for Amazon Bedrock: what is retried, by whom, and how long it may take.
 
 Role in the architecture: used by `models/bedrock.py` (the boto client) and
-`agents/fleet_assistant.py` (the Strands agent). Two small layers, each for a case the other
+`agents/builder.py` (the Strands agent). Two small layers, each for a case the other
 cannot see, both bounded so they fit inside the 30 s request deadline:
 
 1. **botocore, at request time** (`bedrock_client_config`): `standard` retry mode, 3 attempts in

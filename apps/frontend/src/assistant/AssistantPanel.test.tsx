@@ -4,13 +4,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { jsonBody, jsonResponse, problem } from '../test/fixtures';
 import { backend, renderLoggedIn } from '../test/renderApp';
 import { SUGGESTED_QUESTIONS } from './AssistantPanel';
+import { HISTORY_LIMIT, toHistory } from './chatApi';
 import {
+  ASSISTANT_TIMED_OUT,
   ASSISTANT_UNAVAILABLE,
   ASSISTANT_UNREACHABLE,
-  HISTORY_LIMIT,
   TOO_MANY_QUESTIONS,
-  toHistory,
-} from './chatApi';
+} from './chatErrors';
 import type { ChatTurn } from './chatApi';
 
 type ChatReply = (body: { message: string; history: unknown[] }) => Response;
@@ -119,14 +119,22 @@ describe('assistant panel', () => {
     const panel = ask('Anything wrong?');
     const alert = await within(panel).findByRole('alert');
     expect(alert.textContent).toBe(ASSISTANT_UNAVAILABLE);
-    expect(alert.textContent).toContain('no model API key');
+    expect(alert.textContent).toContain('AWS credentials or Bedrock');
   });
 
   it.each([502, 504])('says the service cannot be reached on %i (dev proxy)', async (status) => {
-    await renderLoggedIn(assistantBackend(() => problem(status, 'Bad Gateway')));
+    // A proxy's error page: no problem details body.
+    await renderLoggedIn(assistantBackend(() => new Response('', { status })));
     const panel = ask('Anything wrong?');
     const alert = await within(panel).findByRole('alert');
     expect(alert.textContent).toBe(ASSISTANT_UNREACHABLE);
+  });
+
+  it("says the agent ran out of time on a 504 with the agent's problem details", async () => {
+    await renderLoggedIn(assistantBackend(() => problem(504, 'Gateway Timeout')));
+    const panel = ask('Anything wrong?');
+    const alert = await within(panel).findByRole('alert');
+    expect(alert.textContent).toBe(ASSISTANT_TIMED_OUT);
   });
 
   it('says the service cannot be reached on a network error', async () => {

@@ -2212,6 +2212,17 @@ figure {
   color: var(--ink-muted);
 }
 
+/* The error and, for a failure worth retrying, its "Try again" button. */
+.chat-error-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-error-row > .chat-error {
+  flex: 1 1 auto;
+}
+
 .chat-error {
   padding: 8px 12px;
   border-radius: var(--radius-m);

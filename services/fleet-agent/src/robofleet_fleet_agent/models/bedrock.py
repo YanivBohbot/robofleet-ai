@@ -2,7 +2,7 @@
 
 Role in the architecture: the only place that knows which LLM the agent talks to. One
 `BedrockModel` is built at startup and shared by all requests (it holds a boto3 client, which is
-thread-safe); each request builds its own `Agent` around it (`agents/fleet_assistant.py`).
+thread-safe); each request builds its own `Agent` around it (`agents/builder.py`).
 
 - **Model id:** `FLEET_AGENT_BEDROCK_MODEL_ID`, Nova Lite by default, Nova Micro allowed
   (`config/settings.py` refuses anything else).

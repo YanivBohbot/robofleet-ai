@@ -3,16 +3,20 @@
 Role in the architecture: the cost and runaway guard of one question, applied by
 `agents/fleet_assistant.py`. The API adds the outer 30 s timeout and the rate limits.
 
-Strands concepts shown here (verified in strands 1.69.0):
-- `Limits` (`strands/types/agent.py`), passed to `agent.invoke_async(..., limits=...)`. When a
+Strands concepts shown here (verified in strands 1.70.0):
+- `Limits` (`strands/types/agent.py`), passed to `agent.stream_async(..., limits=...)`. When a
   limit is reached the loop stops at the next turn boundary with `stop_reason="limit_turns"`,
   `"limit_total_tokens"`... and no exception. Token limits are soft (checked between turns).
   `structured_output_attempts` also turns a failed forced answer into a stop reason instead of a
   `StructuredOutputException`.
-- `cancel_signal` (a `threading.Event`, `Agent.invoke_async`): the agent checks it while the
+- `cancel_signal` (a `threading.Event`, `Agent.stream_async`): the agent checks it while the
   model streams and between tools, then returns `stop_reason="cancelled"`. Bedrock calls run in
   a worker thread (`asyncio.to_thread`), which asyncio cancellation alone cannot stop; the
-  signal can. `Deadline` sets it when the time is up.
+  signal can. `Deadline` sets it when the time is up. The streaming route (`ARCHITECTURE.md`
+  section 1c) gives `Deadline` its own event, which a client disconnect also sets (both
+  `invoke_async` and `stream_async` take ONE `cancel_signal`). `expired` is True only when the
+  timer fired FIRST: once a disconnect set the signal, a later timer does not turn that run into
+  a timeout.
 """
 
 import asyncio
@@ -44,18 +48,27 @@ class Deadline:
     """A `threading.Event` that is set after `seconds` (on the running loop's timer).
 
     with Deadline(25.0) as deadline:
-        await agent.invoke_async(..., cancel_signal=deadline.signal)
+        async for event in agent.stream_async(..., cancel_signal=deadline.signal): ...
     if deadline.expired: ...
+
+    `signal`: an event someone else may also set (a client disconnect); None: a new one.
     """
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self, seconds: float, signal: threading.Event | None = None) -> None:
         self.seconds = seconds
-        self.signal = threading.Event()
+        self.signal = signal if signal is not None else threading.Event()
         self._timer: asyncio.TimerHandle | None = None
+        self._expired = False
 
     def __enter__(self) -> "Deadline":
-        self._timer = asyncio.get_running_loop().call_later(self.seconds, self.signal.set)
+        self._timer = asyncio.get_running_loop().call_later(self.seconds, self._fire)
         return self
+
+    def _fire(self) -> None:
+        if self.signal.is_set():
+            return  # someone else (a client disconnect) already stopped the run
+        self._expired = True
+        self.signal.set()
 
     def __exit__(
         self,
@@ -68,4 +81,5 @@ class Deadline:
 
     @property
     def expired(self) -> bool:
-        return self.signal.is_set()
+        """True only when the time ran out before anyone else set the signal."""
+        return self._expired

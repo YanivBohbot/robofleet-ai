@@ -454,6 +454,8 @@ Tested with a fake `aws` and `kubectl` on `PATH` in a `node:24-alpine` container
 
 The agent answers within its own 30 s deadline (`OVERALL_TIMEOUT_S`, then a 504 problem of its own). NGINX Gateway Fabric 2.9.2 does **not** support the HTTPRoute `rules[].timeouts` field: its route validation marks it `Forbidden` (`internal/controller/state/graph/httproute.go` at tag v2.9.2). Its nginx sets no `proxy_read_timeout` (checked with `nginx -T` in the data plane), so nginx's default of 60 s applies, above the agent's 30 s. Nothing is configured. A longer agent deadline would need NGF's own `ProxySettingsPolicy` (an NGF CRD, installed with its chart).
 
+**Live progress streaming (ADR-0023, Proposed).** `POST /assistant/v1/chat/stream` answers `text/event-stream` through the same `/assistant` route; no chart change. The agent sends `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform`, and a `: ping` every 15 s as a keep-alive. The 30 s deadline stays under the 60 s default `proxy_read_timeout`. **Not verified in kind yet:** that `nginx -T` shows no `proxy_ignore_headers X-Accel-Buffering` and no gzip for `text/event-stream`, and that a timed client sees the tool events before `final`.
+
 ### NetworkPolicies: in the chart, not enforced on this cluster
 
 ADR-0021 makes NetworkPolicies replace the loopback control, starting with a test that the cluster enforces them. **The test failed** (below). The owner chose **option 3 on 2026-12-17**: write the policies anyway, so a cluster that enforces them applies them, and state plainly that this one does not. Their status:

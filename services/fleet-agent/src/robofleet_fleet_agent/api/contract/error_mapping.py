@@ -27,7 +27,8 @@ from strands.types.exceptions import (
     StructuredOutputException,
 )
 
-from ...agents.fleet_assistant import AgentDeadlineExceededError, ApprovalPendingError
+from ...agents.approval_state import ApprovalPendingError
+from ...agents.fleet_assistant import AgentDeadlineExceededError
 from ...tools.api.backend_client import BackendAuthError, BackendError, BackendForbiddenError
 from ..security.rate_limits import retry_after_header
 from .problems import Problem
@@ -104,7 +105,7 @@ def agent_run_problem(error: Exception, outcome: Outcome) -> Problem:
         return backend_problem(error, outcome, refused_outcome="token_refused_during_run")
     if isinstance(error, (StorageError, SnapshotException)):
         # The memory could not be read (while the agent was built) or saved (after the run).
-        # An unreadable snapshot at restore is already reset in `agents/fleet_assistant.py`;
+        # An unreadable snapshot at restore is already reset in `agents/builder.py`;
         # what reaches here is a storage failure, or a snapshot that could not be written.
         outcome.error_class = type(error).__name__
         return Problem(503, "The assistant's memory is unavailable.", outcome="memory_unavailable")

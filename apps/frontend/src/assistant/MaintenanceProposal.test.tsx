@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DecisionOutcome, NeedsApproval } from '../api/types';
 import { LOGIN_OK, jsonBody, jsonResponse, problem } from '../test/fixtures';
 import { backend, renderLoggedIn } from '../test/renderApp';
-import { APPROVE_FORBIDDEN, APPROVE_PATH, CHAT_PATH, DECIDE_FIRST, PROPOSAL_GONE } from './chatApi';
+import { APPROVE_PATH, CHAT_PATH } from './chatApi';
+import { APPROVE_FORBIDDEN, DECIDE_FIRST, PROPOSAL_GONE } from './chatErrors';
 
 /**
  * The maintenance proposal card (ADR-0020): shown from a chat 200 or 409 that carries

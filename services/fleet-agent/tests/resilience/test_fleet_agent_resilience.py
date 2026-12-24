@@ -1,6 +1,7 @@
 """Run limits, the deadline signal and the two retry layers."""
 
 import asyncio
+import threading
 
 from strands import ModelRetryStrategy
 
@@ -40,6 +41,38 @@ def test_leaving_the_block_cancels_the_timer() -> None:
         return deadline.expired
 
     assert asyncio.run(scenario()) is False
+
+
+def test_another_party_setting_the_signal_is_not_an_expiry() -> None:
+    async def scenario() -> tuple[bool, bool]:
+        shared = threading.Event()
+        with Deadline(10.0, shared) as deadline:
+            shared.set()  # a client disconnect, on the streaming route
+            return deadline.signal.is_set(), deadline.expired
+
+    assert asyncio.run(scenario()) == (True, False)
+
+
+def test_a_timer_after_a_disconnect_is_not_an_expiry() -> None:
+    async def scenario() -> bool:
+        shared = threading.Event()
+        with Deadline(0.05, shared) as deadline:
+            shared.set()  # the client left first
+            await asyncio.sleep(0.15)  # then the timer fires
+            return deadline.expired
+
+    assert asyncio.run(scenario()) is False
+
+
+def test_a_timer_first_is_an_expiry_even_if_the_run_then_ends() -> None:
+    async def scenario() -> bool:
+        shared = threading.Event()
+        with Deadline(0.05, shared) as deadline:
+            await asyncio.sleep(0.15)  # the timer fires, the run ends on its own afterwards
+        shared.set()  # a late disconnect changes nothing
+        return deadline.expired
+
+    assert asyncio.run(scenario()) is True
 
 
 def test_botocore_has_timeouts_and_bounded_retries() -> None:

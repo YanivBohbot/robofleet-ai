@@ -93,3 +93,42 @@ export const LOGIN_OK = {
 export function jsonBody(init: RequestInit | undefined): unknown {
   return typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
 }
+
+/**
+ * A `text/event-stream` response whose chunks the test sends by hand (the assistant's stream
+ * route), so a test can check the page between two events.
+ */
+export function sseResponse() {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(started) {
+      controller = started;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform' },
+    }),
+    send(text: string) {
+      controller?.enqueue(encoder.encode(text));
+    },
+    close() {
+      controller?.close();
+    },
+    /** True once the page cancelled the body (an abort, or the reader done after `final`). */
+    isCancelled() {
+      return cancelled;
+    },
+  };
+}
+
+/** One SSE event as the fleet agent writes it (`api/contract/stream_events.py` `sse`). */
+export function sseEvent(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}

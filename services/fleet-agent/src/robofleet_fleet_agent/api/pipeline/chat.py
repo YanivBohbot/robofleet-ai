@@ -8,12 +8,21 @@ ignored, the memory is keyed by the `sub` of the token the backend accepted in s
 caller's runs take turns (a per-user lock). A maintenance proposal (ADR-0020) comes back as
 `needs_approval`; one still pending: 409.
 
+The streaming route (`pipeline/chat_stream.py`) runs these same steps: it only adds `on_event`
+and `cancel_signal`, which go to the agent run unchanged (`agents/fleet_assistant.py`), and
+`on_tools`, told the run's tool names once they are known (`run_tool_names`, the same rule as
+the agent's), so the progress events never show a tool this run was not given.
+
 Contents:
 - `answer`: steps 3a to 3i of a chat question (body, access, pre-check, budget, run, 200).
-- `_result_kind`: the `outcome` label of a finished run in the request log line.
+- `_precheck_refusal`: the fixed 200 refusal of step 3e.
+- `_result_kind`: the `outcome` label of a finished run in the request log line
+  (`client_disconnected` when a streaming client left before the end).
 - `_conversation`: the history to send, the memory session (or None) and the per-user lock.
 """
 
+import threading
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import TYPE_CHECKING
 
@@ -22,7 +31,7 @@ from fastapi.responses import JSONResponse
 from strands.session import SnapshotSessionManager
 
 from ...agents.answer import AgentAnswer
-from ...agents.fleet_assistant import run_fleet_agent
+from ...agents.fleet_assistant import StreamEventHandler, run_fleet_agent, run_tool_names
 from ...context.conversation import HistoryRole
 from ...guardrails.fixed_answers import refusal_answer
 from ...guardrails.refusal import drop_control_turns, is_control_request
@@ -36,8 +45,18 @@ if TYPE_CHECKING:  # type-only: `steps` imports this module at runtime
     from .steps import Call, ChatPipeline
 
 
-async def answer(pipeline: "ChatPipeline", request: Request, call: "Call") -> JSONResponse:
-    """Steps 3a to 3i of a chat question (1 and 2 already passed in `ChatPipeline._guarded`)."""
+async def answer(
+    pipeline: "ChatPipeline",
+    request: Request,
+    call: "Call",
+    *,
+    on_event: StreamEventHandler | None = None,
+    cancel_signal: threading.Event | None = None,
+    on_tools: Callable[[frozenset[str]], None] | None = None,
+) -> JSONResponse:
+    """Steps 3a to 3i of a chat question (1 and 2 already passed in `ChatPipeline._guarded`).
+
+    `on_event`, `cancel_signal`, `on_tools`: set by the streaming route only (module header)."""
     token, correlation_id, outcome = call.token, call.correlation_id, call.outcome
     outcome.stage = "body"
     chat_request = await parse_body(request, ChatRequest)
@@ -47,17 +66,7 @@ async def answer(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
 
     outcome.stage = "guardrail"
     if is_control_request(message):
-        return ok_response(
-            correlation_id,
-            outcome,
-            ChatResponse(
-                answer=refusal_answer(message),
-                refused=True,
-                tools_used=[],
-                correlation_id=correlation_id,
-            ),
-            result="refused_precheck",
-        )
+        return _precheck_refusal(message, call)
 
     # Cost ceiling of the process; a pre-check refusal costs nothing and is not counted.
     model = pipeline.model_within_budget(outcome, log_missing=True)
@@ -65,6 +74,8 @@ async def answer(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
     history, session_manager, user_lock = _conversation(pipeline.memory, chat_request, token)
     outcome.memory = session_manager is not None
     fleet_request = pipeline.new_fleet_request(token, correlation_id)
+    if on_tools is not None:
+        on_tools(run_tool_names(fleet_request, session_manager, pipeline.mcp_tools))
 
     async def run(deadline_s: float) -> AgentAnswer:
         """One agent run on this question; run by `ChatPipeline.run_agent` within the deadline."""
@@ -76,16 +87,38 @@ async def answer(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
             deadline_s=deadline_s,
             session_manager=session_manager,
             mcp_tools=pipeline.mcp_tools,
+            on_event=on_event,
+            cancel_signal=cancel_signal,
         )
 
     result = await pipeline.run_agent(run, fleet_request, user_lock, call)
     outcome.record_run(result)
     body = run_response(result, correlation_id)
-    return ok_response(correlation_id, outcome, body, result=_result_kind(result))
+    streamed = cancel_signal is not None
+    return ok_response(
+        correlation_id, outcome, body, result=_result_kind(result, streamed=streamed)
+    )
 
 
-def _result_kind(result: AgentAnswer) -> str:
+def _precheck_refusal(message: str, call: "Call") -> JSONResponse:
+    """Step 3e: the fixed refusal of a clear control request, without the model."""
+    body = ChatResponse(
+        answer=refusal_answer(message),
+        refused=True,
+        tools_used=[],
+        correlation_id=call.correlation_id,
+    )
+    return ok_response(call.correlation_id, call.outcome, body, result="refused_precheck")
+
+
+def _result_kind(result: AgentAnswer, *, streamed: bool = False) -> str:
     """The `outcome` label of a finished run in the request log line."""
+    if streamed and result.stop_reason == "cancelled":
+        # A deadline cancellation raised a 504 before this (`agents/fleet_assistant.py`), and
+        # a timer that fires after a disconnect does not count (`resilience/limits.py`): what
+        # is left is a client that left (strands 1.70.0 `StopReason` "cancelled"). A run cancelled
+        # by `drain_streams` at shutdown gets the same label.
+        return "client_disconnected"
     if result.approval is not None:
         return "needs_approval"
     if result.refused:

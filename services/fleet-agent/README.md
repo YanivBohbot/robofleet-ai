@@ -48,6 +48,32 @@ curl -s -X POST http://127.0.0.1:8100/assistant/v1/chat \
 
 Errors: 401 (`WWW-Authenticate: Bearer`) for a missing or refused token, **403** for a valid token whose role the backend refuses, 429 for the rate limits, 503 if the backend or Bedrock is down, 504 on the 30 s deadline.
 
+### Live progress (streaming)
+
+`POST /assistant/v1/chat/stream` takes the same body and token and runs the same checks, then answers with Server-Sent Events (`text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`). The JSON route stays (the eval runner and a fallback use it).
+
+```bash
+curl -sN -X POST http://127.0.0.1:8100/assistant/v1/chat/stream \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"message": "Which robot has the lowest battery?"}'
+# event: tool
+# data: {"id": "tool-1", "name": "get_fleet_live_state", "status": "started"}
+#
+# event: tool
+# data: {"id": "tool-1", "name": "get_fleet_live_state", "status": "succeeded"}
+#
+# event: final
+# data: {"answer": "...", "refused": false, "tools_used": ["get_fleet_live_state"], "correlation_id": "..."}
+```
+
+- Everything that fails **before** the agent starts is the JSON route's normal HTTP answer: 401, 413, 422, 429, 503, 409 with `needs_approval` while a proposal is pending, and the pre-check refusal (a JSON 200). Waiting for the user's turn and an agent slot also happens before the stream opens.
+- `tool` events: `started`, then `succeeded` or `failed` (a data error such as "robot not found" is `failed`), with the tool name and a per-run id. Never the tool input, the result or the model's text. A tool may have no end event when the run stopped first (a proposal, a limit, a disconnect): `final` closes them.
+- `: ping` comment every 15 s: a keep-alive with margin for idle intermediaries (a run already ends within the 30 s deadline, under a proxy's 60 s read timeout).
+- At shutdown, the running streams are cancelled through their signal and awaited (up to 5 s) before the HTTP and MCP clients close.
+- Exactly one `final` event, then the stream closes. On success its data is the JSON route's 200 body (`needs_approval` included). After the stream opened, an error is `{"status": "error", "problem": {...}}`, where `problem` is the problem details body the JSON route would have returned (401 token refused during a tool, 503 backend, model or memory down, 504 deadline). A limit gives the same fixed "incomplete" answer as the JSON route, never partial text.
+- A client that disconnects cancels the run (Strands `cancel_signal`); the user's lock and the agent slot are released, and the request log line (`"chat stream request"`, same fields) says `client_disconnected`.
+- `EventSource` cannot be used (GET only, no `Authorization` header): read the `fetch` response body and parse the SSE lines.
+
 
 ### Container image (Kubernetes step K1, ADR-0021)
 
@@ -229,13 +255,17 @@ src/robofleet_fleet_agent/
   api/                     __init__.py (the folder map and the request flow), app.py (the
                            FastAPI app, lifespan wiring, one log line per request)
     pipeline/              steps.py (request order, shared steps), chat.py (POST /chat),
-                           approval.py (POST /chat/approve)
+                           chat_stream.py (POST /chat/stream, SSE), approval.py (POST /chat/approve)
     security/              bearer_token (token shape), access_check (backend token + user
                            checks, approver role), token_cache, rate_limits
     contract/              schemas, request_body (413/422), responses (200 bodies, log
-                           record), problems (RFC 9457), error_mapping (exceptions -> HTTP)
+                           record), problems (RFC 9457), error_mapping (exceptions -> HTTP),
+                           stream_events (the allow-listed SSE events)
   guardrails/              refusal.py (pre-model control-request check), fixed_answers.py
-  agents/                  fleet_assistant.py (builds and runs the Strands Agent), answer.py
+  agents/                  builder.py (assembles the Strands Agent), fleet_assistant.py (runs
+                           it: a question or a decision), answer.py
+                           (FleetAnswer, a result read as an answer), approval_state.py
+                           (pending proposals, through the public snapshot API)
   models/                  bedrock.py (BedrockModel, credentials check)
   prompts/                 fleet_assistant.md (system prompt), loader.py
   tools/                   registry.py (the allow-list), validation.py

@@ -106,17 +106,20 @@ export function useAuth(): AuthContextValue {
   return value;
 }
 
+/** Runs a call with the current token; a 401 from it ends that session, then is rethrown. */
+export type SessionGuard = <T>(run: (token: string | null) => Promise<T>) => Promise<T>;
+
 /**
- * A request function bound to the current token. Any 401 from an authenticated call ends the
- * session (back to the login screen) before the error reaches the caller.
+ * The one place where a 401 ends the session (back to the login screen) before the error reaches
+ * the caller. Every authenticated call goes through it: JSON requests and the assistant's stream.
  */
-export function useAuthedRequest(): AuthedRequest {
+export function useSessionGuard(): SessionGuard {
   const { session, expireSession } = useAuth();
   const token = session?.token ?? null;
   return useCallback(
-    async (path, options = {}) => {
+    async <T,>(run: (token: string | null) => Promise<T>): Promise<T> => {
       try {
-        return await requestJson(path, { ...options, token });
+        return await run(token);
       } catch (error) {
         if (isUnauthorized(error)) {
           expireSession(token);
@@ -128,21 +131,20 @@ export function useAuthedRequest(): AuthedRequest {
   );
 }
 
+/** A JSON request function bound to the current token, behind the session guard. */
+export function useAuthedRequest(): AuthedRequest {
+  const guard = useSessionGuard();
+  return useCallback(
+    (path, options = {}) => guard((token) => requestJson(path, { ...options, token })),
+    [guard],
+  );
+}
+
 /** Same as useAuthedRequest, but also resolves with the 2xx status (201 vs 200). */
 export function useAuthedRequestWithStatus(): AuthedRequestWithStatus {
-  const { session, expireSession } = useAuth();
-  const token = session?.token ?? null;
+  const guard = useSessionGuard();
   return useCallback(
-    async (path, options = {}) => {
-      try {
-        return await requestJsonWithStatus(path, { ...options, token });
-      } catch (error) {
-        if (isUnauthorized(error)) {
-          expireSession(token);
-        }
-        throw error;
-      }
-    },
-    [token, expireSession],
+    (path, options = {}) => guard((token) => requestJsonWithStatus(path, { ...options, token })),
+    [guard],
   );
 }
