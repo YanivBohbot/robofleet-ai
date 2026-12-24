@@ -19,5 +19,5 @@ robofleet-telemetry-worker = "robofleet_telemetry_worker.__main__:main"
 robofleet-telemetry-worker-db = "robofleet_telemetry_worker.mongo_setup:main"
 
 [build-system]
-requires = ["uv_build>=0.13.13,<0.14.0"]
+requires = ["uv_build>=0.13.13,<0.15.0"]
 build-backend = "uv_build"
