@@ -50,5 +50,7 @@ updates:
         update-types: [version-update:semver-major]
       - dependency-name: apache/kafka
         update-types: [version-update:semver-major]
+      # MongoDB minors (8.2, 8.3) are for specific on-premises use cases, are only patched until
+      # the next minor ships and cannot be skipped: stay on the 8.0 major line, take its patches.
       - dependency-name: mongo
-        update-types: [version-update:semver-major]
+        update-types: [version-update:semver-major, version-update:semver-minor]
