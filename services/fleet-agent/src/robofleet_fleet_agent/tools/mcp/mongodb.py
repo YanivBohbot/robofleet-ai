@@ -121,8 +121,8 @@ def mongodb_client(connection_string: str) -> MCPClient | None:
 
     def transport() -> MCPTransport:
         errlog: TextIO = open(os.devnull, "w")  # noqa: SIM115 - lives as long as the server
-        # Same ignore as strands' own stdio path (`mcp_client.py`, `_config_transport_callable`).
-        return stdio_client(parameters, errlog=errlog)  # type: ignore[return-value]
+        # strands 1.70 widened MCPTransport to the MCP SDK's stream types: no ignore needed.
+        return stdio_client(parameters, errlog=errlog)
 
     return MCPClient(transport, tool_filters={"allowed": list(ALLOWED_TOOLS)}, prefix=PREFIX)
 
