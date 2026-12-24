@@ -21,7 +21,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from ...agents.answer import AgentAnswer
-from ...agents.fleet_assistant import UnknownApprovalError, resume_fleet_agent
+from ...agents.approval_state import UnknownApprovalError
+from ...agents.fleet_assistant import resume_fleet_agent
 from ...context.request_context import Decision, FleetRequest
 from ...guardrails.fixed_answers import decision_answer
 from ...tools.registry import PROPOSAL_TOOL

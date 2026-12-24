@@ -1,4 +1,4 @@
-"""The FastAPI app: `GET /health`, `POST /assistant/v1/chat` and `POST .../chat/approve`.
+"""The FastAPI app: `GET /health`, `POST /assistant/v1/chat`, `.../chat/stream`, `.../approve`.
 
 Role in the architecture: the HTTP entry point (contract in the README), served by `main.py`.
 `create_app()` wires the long-lived objects once (in the app lifespan): the backend HTTP client,
@@ -10,20 +10,21 @@ slots. Each request then goes through `pipeline/steps.py` (the step order is in
 `httpx.MockTransport` backend, in-memory data sources, no MCP source), so no test needs the
 network or AWS.
 
-Both POST routes go through `_serve` and write ONE log line per request: status, outcome,
+Every POST route goes through `_serve` and writes ONE log line per request: status, outcome,
 refused, tool names, stop reason, token usage, the approval decision, duration, stage, a
 12-character caller hash and the error class. Never the message, the answer or the token. An
 unexpected error becomes a generic 500 here (not re-raised, so uvicorn never logs its traceback,
-which could echo request data).
+which could echo request data). The streaming route runs `_serve` in a background task
+(`pipeline/chat_stream.py`), so its log line is written when the run ends, with the status and
+problem the JSON route would have had (the `final` event carries the same).
 
 Contents:
-- `CHAT_PATH`, `APPROVE_PATH`: the two POST paths.
-- `PipelineStep`: the type of `ChatPipeline.chat` / `ChatPipeline.decide`, which `_serve` runs.
+- `CHAT_PATH`, `CHAT_STREAM_PATH`, `APPROVE_PATH`: the three POST paths.
 - `ModelFactory`: the model factory tests inject (a scripted model, or None).
 - `_production_model`: the Bedrock model, or None when no AWS credentials are found (503).
 - `create_app`: builds the app. Inside it:
   - `lifespan`: creates the long-lived objects and the `ChatPipeline`, closes them at shutdown;
-  - `health`, `chat`, `approve`: the three routes;
+  - `health`, `chat`, `chat_stream`, `approve`: the four routes;
   - `_serve`: the correlation id, a `Problem` turned into problem details, the generic 500,
     the one log line;
   - `http_problem`, `validation_problem`, `unexpected_problem`: FastAPI's own errors (404,
@@ -32,7 +33,7 @@ Contents:
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
 
@@ -50,20 +51,22 @@ from ..memory.conversation_memory import ConversationMemory
 from ..models.bedrock import aws_credentials_available, build_bedrock_model
 from ..tools.api.backend_client import BackendClient, create_http_client
 from ..tools.mcp.mongodb import mongodb_client, start_mcp_tools, stop_mcp_client
-from ..tools.registry import ALLOWED_TOOL_NAMES, PROPOSAL_TOOL
+from ..tools.registry import allowed_tool_names
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
 from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
 from ..tools.streaming.kafka_reader import KafkaTelemetryReader, TelemetrySource
 from .contract.problems import Problem, problem_response
 from .contract.responses import Outcome
-from .pipeline.steps import OVERALL_TIMEOUT_S, ChatPipeline
+from .pipeline.chat_stream import StreamRuns, drain_streams, stream_chat
+from .pipeline.steps import OVERALL_TIMEOUT_S, ChatPipeline, PipelineStep
 from .security.bearer_token import correlation_id as read_correlation_id
 from .security.rate_limits import RateLimiter
 from .security.token_cache import VerifiedTokenCache
 
 CHAT_PATH = "/assistant/v1/chat"
+CHAT_STREAM_PATH = "/assistant/v1/chat/stream"
 APPROVE_PATH = "/assistant/v1/chat/approve"
-PipelineStep = Callable[[ChatPipeline, Request, str, Outcome], Awaitable[Response]]
+_LOG_MESSAGES = {CHAT_PATH: "chat request", CHAT_STREAM_PATH: "chat stream request"}
 ModelFactory = Callable[[], Model | None]  # tests return a scripted model, or None
 
 _log = get_logger("api")
@@ -139,11 +142,11 @@ def create_app(
                     "memory_configured": memory is not None,
                     # Proposals need both: the memory keeps the pending interrupt (ADR-0020).
                     "maintenance_proposals_configured": orders is not None and memory is not None,
+                    # The proposal tool is offered only when it can be resumed.
                     "tools": sorted(
-                        ALLOWED_TOOL_NAMES
-                        | {t.tool_name for t in mcp_tools}
-                        # The proposal tool is offered only when it can be resumed.
-                        | ({PROPOSAL_TOOL.tool_name} if orders is not None and memory else set())
+                        allowed_tool_names(
+                            mcp_tools, propose=orders is not None and memory is not None
+                        )
                     ),
                     "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
                     "rate_limit_per_minute": per_caller,
@@ -157,6 +160,8 @@ def create_app(
         try:
             yield
         finally:
+            # The running streamed runs still use the clients below: stop them first.
+            await drain_streams(app.state.stream_tasks)
             if mcp_tools and client is not None:
                 await stop_mcp_client(client)
             await http.aclose()
@@ -168,6 +173,8 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+    stream_runs: StreamRuns = {}  # the running streamed runs (`pipeline/chat_stream.py`)
+    app.state.stream_tasks = stream_runs
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -203,7 +210,7 @@ def create_app(
             )
         finally:
             _log.info(
-                "chat request" if path == CHAT_PATH else "approval request",
+                _LOG_MESSAGES.get(path, "approval request"),
                 extra={
                     "fields": {
                         "status": outcome.status,
@@ -230,6 +237,15 @@ def create_app(
     @app.post(CHAT_PATH)
     async def chat(request: Request) -> Response:
         return await _serve(request, CHAT_PATH, ChatPipeline.chat)
+
+    @app.post(CHAT_STREAM_PATH)
+    async def chat_stream(request: Request) -> Response:
+        """Same checks as `chat`, then Server-Sent Events (`pipeline/chat_stream.py`)."""
+        return await stream_chat(
+            request,
+            lambda step: _serve(request, CHAT_STREAM_PATH, step),
+            instance=CHAT_STREAM_PATH,
+        )
 
     @app.post(APPROVE_PATH)
     async def approve(request: Request) -> Response:

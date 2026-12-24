@@ -27,8 +27,10 @@ Contents:
 - `AGENT_DEADLINE_MARGIN_S`: how much earlier than that the agent's own deadline ends.
 - `Call`: one request once steps 1 and 2 passed (token, caller hash, correlation id, log
   record, start time).
+- `PipelineStep`: the type of `ChatPipeline.chat` / `decide` (what `api/app.py` `_serve` runs).
 - `ChatPipeline`: the long-lived objects every request uses, and the shared steps:
-  - `chat`, `decide`: the entry points of the two POST routes (called by `api/app.py`);
+  - `chat`, `decide`: the entry points of the POST routes (called by `api/app.py`; the
+    streaming route calls `chat` too, with its `on_event` and `cancel_signal`);
   - `_guarded`: steps 1 to 3, then the route's own steps inside the deadline;
   - `model_within_budget`: steps f and g;
   - `new_fleet_request`: the per-request context the tools read (`FleetRequest`);
@@ -36,17 +38,20 @@ Contents:
 """
 
 import asyncio
+import functools
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from strands.models import Model
 from strands.types.tools import AgentTool
 
 from ...agents.answer import AgentAnswer
+from ...agents.fleet_assistant import StreamEventHandler
 from ...config.json_logs import get_logger
 from ...context.request_context import FleetRequest
 from ...memory.conversation_memory import ConversationMemory
@@ -115,9 +120,22 @@ class ChatPipeline:
             verified_tokens=self.verified_tokens,
         )
 
-    async def chat(self, request: Request, correlation_id: str, outcome: Outcome) -> JSONResponse:
-        """`POST /assistant/v1/chat` (`pipeline/chat.py`)."""
-        return await self._guarded(request, correlation_id, outcome, chat_route.answer)
+    async def chat(
+        self,
+        request: Request,
+        correlation_id: str,
+        outcome: Outcome,
+        *,
+        on_event: StreamEventHandler | None = None,
+        cancel_signal: threading.Event | None = None,
+        on_tools: Callable[[frozenset[str]], None] | None = None,
+    ) -> JSONResponse:
+        """`POST /assistant/v1/chat` (`pipeline/chat.py`); also `.../chat/stream`, which passes
+        `on_event`, `cancel_signal` and `on_tools` (`pipeline/chat_stream.py`)."""
+        answer = functools.partial(
+            chat_route.answer, on_event=on_event, cancel_signal=cancel_signal, on_tools=on_tools
+        )
+        return await self._guarded(request, correlation_id, outcome, answer)
 
     async def decide(self, request: Request, correlation_id: str, outcome: Outcome) -> JSONResponse:
         """`POST /assistant/v1/chat/approve` (`pipeline/approval.py`, ADR-0020)."""
@@ -203,3 +221,8 @@ class ChatPipeline:
             # whatever ended the run afterwards (a model error, the deadline, a cancellation).
             if isinstance(fleet_request.failure, BackendAuthError):
                 self.verified_tokens.discard(call.caller)
+
+
+# What `api/app.py` `_serve` runs: `ChatPipeline.chat`, `ChatPipeline.decide`, or the streaming
+# route's `LiveRun.step` (`pipeline/chat_stream.py`).
+PipelineStep = Callable[[ChatPipeline, Request, str, Outcome], Awaitable[Response]]
