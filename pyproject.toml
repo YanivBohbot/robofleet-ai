@@ -16,7 +16,7 @@ dev = [
   "ruff==0.17.8",
   "testcontainers[mongodb]==4.15.0",
   "types-jsonschema==4.26.0.20261006",
-  "types-pyyaml==6.0.12.20261206",
+  "types-pyyaml==6.0.12.20261217",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.
   "robofleet-event-contracts",
   "robofleet-fleet-agent",
