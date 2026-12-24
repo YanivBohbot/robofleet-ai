@@ -1,6 +1,6 @@
 # Fleet agent architecture
 
-> **Status: Implemented (step A1, 2026-12-13; step B, maintenance proposals, 2026-12-15, ADR-0020: Proposed)**; what has and has not been verified yet is in the [README](README.md). Decision record: [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). How to run it: [README.md](README.md). Library: `strands-agents` 1.69.0. Every Strands API named here was checked in the installed source (`.venv/Lib/site-packages/strands/...`); the module is given for each one.
+> **Status: Implemented (step A1, 2026-12-13; step B, maintenance proposals, 2026-12-15, ADR-0020: Proposed)**; what has and has not been verified yet is in the [README](README.md). Decision record: [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). How to run it: [README.md](README.md). Library: `strands-agents` 1.70.0 (since 2026-12-24, PR #66; the service was built on 1.69.0). Every Strands API named here was checked in the installed source (`.venv/Lib/site-packages/strands/...`); the module is given for each one. Comments in the source files name the version they were checked against (mostly 1.69.0); the points this file relies on were re-checked in 1.70.0.
 
 ## 1. The path of one question
 
@@ -109,13 +109,13 @@ The docs' "Session Management" example for interrupts, with the dashboard as the
      (a model error or deadline AFTER the decision: still 200, fixed answer, same outcome)
 ```
 
-A deadline during the resume can leave Strands' interrupt state open (strands 1.69.0 skips `end_tool_cycle` on a cancelled run): the proposal then stays pending and decidable, or, if the tool had already applied the decision, the user's conversation is reset (`agents/fleet_assistant.py` module header; ADR-0020 security review M1).
+A deadline during the resume can leave Strands' interrupt state open (strands 1.69.0 and still 1.70.0 skip `end_tool_cycle` on a cancelled run, `event_loop/event_loop.py`): the proposal then stays pending and decidable, or, if the tool had already applied the decision, the user's conversation is reset (`agents/fleet_assistant.py` module header; ADR-0020 security review M1).
 
 Who can write a work order: only that resume path, with `"approve"` built by the API **and** `may_approve` set after the backend's role check. The model has no argument that carries the decision, and the chat route sends only a plain string.
 
 ## 2. Strands concepts used here
 
-| Concept | Where in this service | Strands module (1.69.0) |
+| Concept | Where in this service | Strands module (1.70.0) |
 |---|---|---|
 | `Agent` and `invoke_async` | `agents/fleet_assistant.py` | `strands/agent/agent.py` |
 | `SnapshotSessionManager` (persistent memory, restore at `Agent.__init__`, save after a run) | `memory/conversation_memory.py`, `agents/fleet_assistant.py` | `strands/session/snapshot_session_manager.py` |
@@ -140,6 +140,8 @@ Who can write a work order: only that resume path, with `"approve"` built by the
 | `Model` interface (`stream` events) for the tests' scripted model | `tests/fleet_agent_fakes.py` | `strands/models/model.py` |
 | Telemetry (spans through the global OTel provider, never exported here) | `main.py`, `config/settings.py` | `strands/telemetry/tracer.py`, `strands/telemetry/config.py` |
 | Exceptions mapped to HTTP | `api/contract/error_mapping.py` (called from `api/pipeline/steps.py`) | `strands/types/exceptions.py` |
+
+**`conversation_manager` is deprecated in strands 1.70.0 and kept on purpose (2026-12-24, owner decision).** Passing it now emits a `DeprecationWarning` (`strands/_context_manager/context_manager.py`); it still works and is removed in 2.0.0, which has no date yet. The replacement, `context_manager` (`strands.context_manager`, `Offload` strategies and the `"auto"` / `"agentic"` presets), trims by tokens and context utilization, and `"auto"` summarizes with extra model calls: there is no "keep the last 20 messages" window, which ADR-0019 relies on to bound what each question re-sends. The docs also warn that resuming a session saved under a sliding window with `context_manager` set can fail, and every user's memory is such a session. So the migration moves to the "Summarizing memory" step of the [next-features plan](../../docs/roadmap/fleet-agent-next-plan.md), with a resume test of an existing snapshot. The warning stays visible in the test output as a reminder.
 
 Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capable tools), multi-agent patterns (Graph, Swarm), and Bedrock Guardrails (MCP clients and a session manager arrived in A2, ADR-0019). The deterministic pre-check plays the guardrail's role at no cost.
 

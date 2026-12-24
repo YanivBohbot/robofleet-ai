@@ -1,6 +1,6 @@
 # 07. Fleet agent: how it is built, folder by folder
 
-> **Status: Implemented** (step A1, `services/fleet-agent`, `strands-agents` 1.69.0, commit `d205db3`). The items in the "Proposed" section below are not built.
+> **Status: Implemented** (step A1, `services/fleet-agent`, built on `strands-agents` 1.69.0, commit `d205db3`; now on 1.70.0, PR #66). The items in the "Proposed" section below are not built.
 
 The fleet agent is one Python service with one folder per concern. `api/` owns the HTTP contract and the order of the checks. `guardrails/` refuses control requests without the model. `agents/` assembles a new Strands `Agent` for each request from the parts in the shaded box: the system prompt, the Bedrock model, the hooks, the conversation and request context, and the limits and retries. The six tools are all read-only. They live in three folders, one per kind of data source: the backend REST API, the agent's own PostgreSQL schema, and the telemetry Kafka topic.
 
