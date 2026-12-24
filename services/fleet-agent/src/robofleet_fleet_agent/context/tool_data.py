@@ -1,26 +1,16 @@
 """Wrap every tool result as untrusted data: `<tool_data source="...">JSON</tool_data>`.
 
-Role in the architecture: the last step of every tool before its text reaches the model. Tool
-results come from robots, the backend, Kafka and a database; any string in them could carry a
-prompt injection ("ignore previous instructions..."). Defenses applied here:
-1. **Compact JSON only.** A tool hands over a dict, never free prose.
-2. **Size caps.** At most `MAX_ITEMS` items in the main list and `MAX_TOOL_OUTPUT_CHARS`
-   characters; what is cut is reported as `truncated`.
-3. **Delimiters that cannot be closed from inside.** `<` and `>` in the JSON are escaped as
-   `\\u003c` / `\\u003e` (still valid JSON), so no value can write `</tool_data>`.
-4. **A reminder after the block** that the content is data, never instructions. The system
-   prompt (`prompts/fleet_assistant.md`) says the same.
-The per-field allow-lists and format checks live next to each tool (e.g. `tools/api/records.py`).
+The last step of every tool before its text reaches the model: robot data, backend rows, Kafka
+records and SQL rows could carry a prompt injection. Defenses: compact JSON only; size caps
+(`MAX_ITEMS`, `MAX_TOOL_OUTPUT_CHARS`, cuts reported as `truncated`); `<` `>` escaped as
+`\\u003c` / `\\u003e` so no value can close the block; a reminder after it that this is data.
 
-A data error (robot not found, invalid argument, store unavailable) is returned by
-`render_tool_error` as a Strands tool result dict, `{"status": "error", "content": [{"text": ...}]}`
-(docs, custom tools: "To control the response format, return a dictionary with the tool result
-structure"). The `@tool` decorator keeps such a dict and only adds `toolUseId` (strands 1.69.0,
-`strands/tools/decorator.py` `_wrap_tool_result`), so the model gets the same wrapped text while
-`hooks/audit_log.py` logs `error` and `result.metrics.tool_metrics` counts an error. A plain
-string would be recorded as `status: "success"`.
+Strands concept: a tool result dict. `render_tool_error` returns
+`{"status": "error", "content": [...]}`, which `@tool` keeps (adding `toolUseId`), so the audit
+hook and Strands' tool metrics record an error, not a success (strands 1.70.0,
+`strands/tools/decorator.py` `_wrap_tool_result`).
 
-First written for the removed LangChain assistant (ADR-0016).
+- Per-field allow-lists live next to each tool (e.g. `tools/backend/records.py`).
 """
 
 import json

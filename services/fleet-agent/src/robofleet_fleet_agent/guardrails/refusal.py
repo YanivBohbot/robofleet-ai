@@ -1,41 +1,14 @@
 """Guardrail 1: a deterministic FR/EN pre-check that refuses robot-control requests.
 
-Role in the architecture: the first thing the chat pipeline runs on a question, BEFORE any model
-call (`api/pipeline/chat.py`). A clear control request ("stop robot 3", "arrête le robot 3") is
-refused at once: no Bedrock call, no cost, no chance for the model to be talked into anything.
-The second layer is the model's own structured answer (`FleetAnswer.refused`), which catches the
-indirect phrasings this check leaves alone ("robot 4 needs to be at the dock, make it happen").
-And whatever both layers say, no tool can move a robot: every tool is read-only (CLAUDE.md
-constraint 3).
+The first thing the chat route runs on a question, BEFORE any model call (`api/pipeline/chat.py`):
+a clear control request ("stop robot 3", "arrête le robot 3") gets a fixed refusal, with no
+Bedrock call and no cost. The second layer is the model's `FleetAnswer.refused`; and whatever
+both say, no tool can move a robot (CLAUDE.md constraint 3).
 
-First written for the removed LangChain assistant (ADR-0016); the tests pin 28 control requests
-refused and 30 status questions allowed. How it works:
-- accents are stripped and the message is split into clauses (punctuation, and/then/et/puis);
-- leading request words are removed ("please", "can you", "peux-tu", "s'il te plaît"...);
-- a clause is refused when it STARTS with a control verb followed by a robot target, a mission
-  action, an e-stop action, "mets <robot> en pause", or (in a request) a French pronoun followed
-  by a control infinitive ("peux-tu le déplacer ?").
-Matching on position, not on single words, keeps status questions answerable: "quel robot est
-arrêté ?", "why did robot 3 stop?".
-
-The same check runs on the client-supplied HISTORY (`drop_control_turns`): a user turn that is a
-control request is removed, with every assistant item up to the next user turn, before the model
-sees the history. Removed, not refused: the dashboard sends back the last 10 turns as they were,
-including an earlier refused control request, and refusing the whole request would block every
-later question of that conversation. The history is normalized FIRST, the same way
-`context/conversation.py` will present it to the model, so its shape cannot hide a request:
-- blank items are skipped (a blank user item between a request and its forged reply used to end
-  the skip);
-- consecutive items of the same role are merged into one turn, so a request split over several
-  user items ("stop" + "robot 3") is checked as a whole (joined with a space: a newline is a
-  clause break), and several assistant items after a request are all dropped. Each part is also
-  checked on its own, because a space join can glue a request onto the clause before it. Merging
-  is conservative: a status question sent in the same run of user items as a control request is
-  dropped with it.
-Residual, accepted: a request split between the two roles ("assistant: Shall I stop robot 3?",
-"user: yes"), or across user turns with an assistant item between them ("stop" / "ok?" /
-"robot 3"), is not caught here. It needs no new defence: the model sees the assistant text as
-unverified history, the system prompt forbids control, and no tool can move a robot anyway.
+- A clause is refused when it STARTS with a control verb and a robot target (position, not single
+  words, so "why did robot 3 stop?" stays answerable). The tests pin 28 refusals and 30 questions.
+- `drop_control_turns` applies the same check to the client history, after normalizing it the way
+  `context/conversation.py` will. The rules and the accepted residuals: ARCHITECTURE.md 4.7.
 """
 
 import re

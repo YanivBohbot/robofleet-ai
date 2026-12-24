@@ -1,39 +1,18 @@
 """The official MongoDB MCP server as a tool source for the agent (ADR-0019).
 
-Role in the architecture: starts `mongodb-mcp-server` 3.5.0 (npm package pinned in
-`services/fleet-agent/mcp-servers/mongodb`, run with the host's Node.js over stdio) once per
-process and lists THREE of its read-only tools for the agent, under their own names and
-descriptions (no custom specs), prefixed `mongo_`:
-- `find`: read the incident notes or shift reports that match a filter (the details);
-- `count`: "how many notes match", the cheapest answer to a counting question;
-- `collection-schema`: the model learns the fields from the data instead of from our prompt.
-Every other tool stays disabled (`list-collections` too: two fixed collection names cost one
-line in `PROMPT_NOTE`, not a tool spec and a round trip). `aggregate` was dropped on 2026-12-16
-(ADR-0019): its spec alone was about 11,400 characters on every model call, which pushed
-two-round questions over the token budget; `count` per filter answers the same questions.
+Starts `mongodb-mcp-server` 3.5.0 (pinned in `services/fleet-agent/mcp-servers/mongodb`, stdio)
+once per process and gives the agent THREE of its read-only tools, prefixed `mongo_`: `find`,
+`count` and `collection-schema`. Why these three: ARCHITECTURE.md 4.8.
 
-Concepts shown: an MCP server is someone else's process exposing tools; Strands' `MCPClient`
-turns them into `MCPAgentTool`s the agent uses like its own `@tool` functions. Strands patterns
-used as documented (strandsagents.com, "Model Context Protocol (MCP) Tools"):
-`MCPClient(lambda: stdio_client(StdioServerParameters(...)))`, `tool_filters={"allowed": [...]}`
-and `prefix`, and the manual lifecycle (`with mcp_client: tools = mcp_client.list_tools_sync();
-Agent(tools=tools)`, the tools working while the session is open). Our agents are rebuilt per
-request, so the session is opened once for the app's lifetime: `start()` and `stop()` are what
-`with` calls (strands 1.69.0, `strands/tools/mcp/mcp_client.py`, `MCPClient.__enter__` /
-`__exit__`). Both block, so they run in `asyncio.to_thread`.
+Strands concept: `MCPClient` turns another process's MCP tools into `MCPAgentTool`s the agent
+uses like its own. Used as documented: `MCPClient(lambda: stdio_client(...))`, `tool_filters`,
+`prefix`, and the manual lifecycle, opened once for the app with `start()` / `stop()` (what
+`with` calls), in `asyncio.to_thread` because both block (strands 1.70.0,
+`strands/tools/mcp/mcp_client.py`).
 
-Why the safety lives in MongoDB and in the server, not in our code (least privilege): the
-connection string logs in as `fleet_agent_mcp_reader` (role `read` on the `fleet_agent` database
-only, `mongo/apply.py`), so even a `$out` or `$merge` aggregation stage would be refused by MongoDB.
-On top, the server's documented settings (its README, "Configuration Options"): read-only mode
-("only allows read, connect, and metadata operation types"), the disabled tools, no server-side
-JavaScript (`$where`, `$function`, `$accumulator`), a query timeout, caps on documents and bytes
-per `find`, telemetry off, logs to stderr only (sent to the null device). The child
-process gets ONLY these variables plus the MCP SDK's short default list (PATH, TEMP...; mcp
-2.3.0 `mcp/client/stdio.py`, `get_default_environment`): never our AWS credentials or URLs.
-
-Fail-closed but not fatal: without Node.js, without the npm package, or when the server does not
-start, a warning is logged and the agent runs with its six built-in tools only.
+- Least privilege below our code: a MongoDB user with `read` on one database, the server in
+  read-only mode, the child process given only the variables it needs (ARCHITECTURE.md 4.8).
+- Fail-closed but not fatal: if the server does not start, the agent runs without these tools.
 """
 
 import asyncio

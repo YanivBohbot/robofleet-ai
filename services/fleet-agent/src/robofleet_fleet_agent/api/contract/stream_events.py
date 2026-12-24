@@ -1,48 +1,16 @@
 """The public events of `POST /assistant/v1/chat/stream`: an allow-list, never a raw event.
 
-Role in the architecture: the wire format of the streaming route (`pipeline/chat_stream.py`).
-Strands yields many events while an agent runs (`Agent.stream_async`); some carry the model's
-text, the tool inputs, the tool results, or the invocation state (which holds the caller's
-token: strands 1.70.0 `strands/types/_events.py`, `ModelStreamEvent.prepare` merges it into the
-delta events). So nothing is forwarded as is: `ToolProgress` reads two fields of two event kinds
-and builds a new, small event. Only two event types and one comment ever reach the browser:
+Some Strands events carry the model's text, tool inputs and results, or the invocation state
+(which holds the caller's token), so nothing is forwarded as is. `ToolProgress` reads two fields
+of two event kinds and builds a new `{id, name, status}` event; only `tool`, `final` and the
+`: ping` comment reach the browser. Wire examples and rules: `ARCHITECTURE.md`, section 4.3.
 
-    event: tool
-    data: {"id": "tool-1", "name": "get_fleet_live_state", "status": "started"}
+Strands concept: stream event shapes. The model's `message` event (role `assistant`, `toolUse`
+blocks) is yielded BEFORE its tools run, the tool results (role `user`, `toolResult` with a
+`status`) after the batch (strands 1.70.0, `strands/event_loop/event_loop.py`).
 
-    event: tool
-    data: {"id": "tool-1", "name": "get_fleet_live_state", "status": "succeeded"}
-
-    : ping
-
-    event: final
-    data: {"answer": "...", "refused": false, "tools_used": [...], "correlation_id": "..."}
-
-Strands concept shown here: the stream event shapes. A tool call is seen in the `message`
-events (checked in strands 1.70.0 `strands/event_loop/event_loop.py`): the model's message
-(`ModelMessageEvent`, role `assistant`, with `toolUse` blocks) is yielded BEFORE its tools run,
-and the tool results (`ToolResultMessageEvent`, role `user`, `toolResult` blocks with a
-`status`) once the batch is done. `current_tool_use` is not used: it repeats for every input
-delta, and `ToolResultEvent` is not a callback event, so `stream_async` never yields it. The
-docs' browser guide (strandsagents.com, "Streaming to the browser", TypeScript) uses the same
-three statuses, a tool name and a call id, and never the input or the result.
-
-Rules:
-- only a tool on the allow-list is shown (ours, the MCP tools listed at startup, the proposal
-  tool): never `FleetAnswer` (the structured answer) and never a name the model made up;
-- the id is a per-run counter (`tool-1`, `tool-2`...), not Strands' `toolUseId`;
-- a tool that `started` may have no end event when the run stopped first (a proposal interrupt,
-  a limit, a cancellation): the `final` event closes them all;
-- `final`: on success, exactly the JSON route's 200 body; on an error after the stream started,
-  `{"status": "error", "problem": <the JSON route's problem details body>}` (nested, since the
-  problem has its own integer `status`).
-
-Contents:
-- `PING`: the keep-alive comment (sent every 15 s by `pipeline/chat_stream.py`).
-- `ToolEvent`: the data of a `tool` event.
-- `ToolProgress`: Strands events in, `ToolEvent`s out (the allow-list mapper).
-- `sse`: one SSE event as bytes.
-- `final_data`: the data of the `final` event, from the response the JSON route would send.
+- Only allow-listed tool names are shown (never `FleetAnswer` or an invented name); the id is
+  our own counter, not Strands' `toolUseId`.
 """
 
 import json

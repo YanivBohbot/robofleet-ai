@@ -1,39 +1,19 @@
 """Who may use the assistant: the backend's verdict on the token, then the per-user limit.
 
-Role in the architecture: steps 3b to 3d of `pipeline/steps.py` (both routes, called from
-`pipeline/chat.py` and `pipeline/approval.py`), and the approver role check of
-`POST /assistant/v1/chat/approve` (ADR-0020). The backend, not the JWT, decides: it is asked
-before any model call, so anonymous callers cannot spend Bedrock money.
+Steps 3b to 3d of `pipeline/chat_pipeline.py`, and the approver role check of the approve route
+(ADR-0020). The backend, not the JWT, decides, and it is asked before any model call, so
+anonymous callers cannot spend Bedrock money.
 
-- A token the backend accepted less than `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds ago (and before
-  its JWT `exp`; a SHA-256 hash in `security/token_cache.py`) skips the next two checks. This
-  DELAYS a lockout through the shared pre-auth bucket by up to one TTL, it does not prevent it
-  (loopback-only binding is the mitigation, ADR-0017).
-- The PRE-AUTH limit (`FLEET_AGENT_PREAUTH_PER_MINUTE`, one process-wide bucket) caps the backend
-  token checks: the per-token limit is keyed on a token nobody has verified yet, so made-up
-  tokens each get a fresh bucket; this shared one caps what they can make the backend do.
-- The backend accepts the token (`GET /api/v1/robots?limit=1`), else 401 (403 if the token is
-  valid but its role is refused, 503 if the backend is down). Only an accepted token is cached,
-  unless a run discarded it while this check was in flight (`VerifiedTokenCache.start_check`).
-- The per-user limit keys on the JWT `sub`, trusted only because the backend verified the token.
-
-The approver role (`check_approver`) is asked every time, never cached, inside the user's lock
-right before the resume, so a role removed while the request waited for the lock counts. Only
-`approve` asks it: `reject` needs no role (whoever got a proposal may decline it, else a role that
-cannot approve would stay stuck on it).
-
-Contents:
-- `APPROVER_ROLES`: the roles the backend must report for an approval.
-- `APPROVER_FORBIDDEN`, `USER_FORBIDDEN`: the (detail, log outcome) of each 403.
-- `AccessCheck`: the checks that ask the backend:
-  - `authenticate`: steps 3b to 3d;
-  - `_check_token`: steps 3b' and 3c (pre-auth bucket, backend verdict, cache the acceptance);
-  - `check_approver`: the caller's identity and role from the backend, else 403.
+- A token accepted less than one TTL ago skips the pre-auth bucket and the backend call
+  (`security/token_cache.py`); an acceptance discarded while in flight is not cached.
+- The backend check is `GET /api/v1/robots?limit=1`: 401 bad token, 403 role refused, 503 down.
+- `check_approver` asks the backend every time, never cached, inside the user's lock; only
+  `approve` needs the role (`reject` does not, or a user could stay stuck on a proposal).
 """
 
 from dataclasses import dataclass
 
-from ...tools.api.backend_client import BackendClient, BackendError
+from ...tools.backend.backend_client import BackendClient, BackendError
 from ..contract.error_mapping import backend_problem, too_many
 from ..contract.problems import Problem
 from ..contract.responses import Outcome

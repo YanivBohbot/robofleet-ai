@@ -1,32 +1,26 @@
 """Per-request context: what the tools need that the model must NEVER see (the caller's token).
 
-Role in the architecture: the bridge between the HTTP request and the tools. The chat pipeline
-builds one `FleetRequest` per question and passes it to Strands as
-`agent.invoke_async(..., invocation_state={"fleet_request": request})`. Strands hands the same
-dict to every tool decorated with `@tool(context=True)` (as `tool_context.invocation_state`) and
-to every hook event (`event.invocation_state`). It is never put in a message, so the model cannot
-read the token or choose another one: the tools always act with the caller's own identity and
-role, and the backend stays the only authority. (Checked in strands 1.69.0:
-`strands/types/tools.py` ToolContext, `strands/hooks/events.py` BeforeToolCallEvent.)
+The chat pipeline builds one `FleetRequest` per question; it also collects what the API reports
+back (tools used, a backend failure that must become 401 / 503, the approval decision).
 
-The object also collects what the API reports back: the tools used, and a backend failure that
-must become a 401 or 503 instead of a model answer.
+Strands concept: `invocation_state`. The dict given to `agent.stream_async(...,
+invocation_state={"fleet_request": request})` reaches every `@tool(context=True)` as
+`tool_context.invocation_state` and every hook event, but never a message, so the model cannot
+read the token or pick another one (strands 1.70.0, `strands/types/tools.py` `ToolContext`).
 
-For the maintenance copilot (ADR-0020) it carries the caller's `user_hash` and `may_approve`.
-Only the approve route sets `may_approve`, after the backend reported an allowed role: it is the
-second lock on the work-order insert, after the interrupt response that only that route builds.
-The tool writes what it did into `decision` (a `Decision`): the approve route reports THAT to the
-client as `decision_outcome`, never the model's wording of it (security review, ADR-0020).
+- `may_approve` (ADR-0020) is set only by the approve route after the backend's role check: the
+  second lock on the work-order insert. The tool records what it did in `decision`, which the
+  route reports, never the model's wording of it.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from ..tools.api.backend_client import BackendClient, BackendError
+from ..tools.backend.backend_client import BackendClient, BackendError
+from ..tools.kafka.kafka_reader import TelemetrySource
 from ..tools.sql.maintenance_store import MaintenanceStore
 from ..tools.sql.work_order_store import WorkOrderStore
-from ..tools.streaming.kafka_reader import TelemetrySource
 
 INVOCATION_STATE_KEY = "fleet_request"
 MAX_TOOL_CALLS = 6

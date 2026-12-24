@@ -1,17 +1,16 @@
 """Hook: cancel any tool call that is not on the allow-list, and cap tool calls per question.
 
-Role in the architecture: a defense-in-depth check that runs BEFORE every tool call, outside the
-model's control. The agent is only given read-only tools (`tools/registry.py`), but this guard
-does not trust that: a name that is not allowed (a hallucinated tool, a tool added by mistake)
-is cancelled. It also enforces the per-request tool budget (`FleetRequest.max_tool_calls`).
+A defence-in-depth check BEFORE every tool call, outside the model's control. The agent is only
+given read-only tools (`tools/registry.py`), but this guard does not trust that: a name that is
+not allowed (a hallucinated tool, a tool added by mistake) is cancelled, and the per-request
+budget (`FleetRequest.max_tool_calls`) is enforced.
 
-Strands concepts shown here (verified in strands 1.69.0, `strands/hooks/events.py` and
-`strands/hooks/registry.py`):
-- `HookProvider.register_hooks(registry)` subscribes callbacks to typed events;
-- `BeforeToolCallEvent.cancel_tool = "message"` cancels the call: Strands does not run the tool
-  and gives the model an error result with this message instead.
-The structured-answer tool (`FleetAnswer`, see `agents/answer.py`) also goes through tool
-execution, so it is always allowed and never counted against the budget.
+Strands concept: hooks. `HookProvider.register_hooks(registry)` subscribes callbacks to typed
+events; setting `BeforeToolCallEvent.cancel_tool = "message"` makes Strands skip the tool and give
+the model an error result with that message (strands 1.70.0, `strands/hooks/events.py`,
+`strands/hooks/registry.py`).
+
+- The structured-answer tool (`FleetAnswer`) also runs as a tool: always allowed, never counted.
 """
 
 from typing import Any

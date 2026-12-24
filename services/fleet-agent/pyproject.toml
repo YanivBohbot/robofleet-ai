@@ -19,8 +19,8 @@ dependencies = [
 
 [project.scripts]
 robofleet-fleet-agent = "robofleet_fleet_agent.main:main"
-robofleet-fleet-agent-db = "robofleet_fleet_agent.db.apply:main"
-robofleet-fleet-agent-mongo-db = "robofleet_fleet_agent.mongo.apply:main"
+robofleet-fleet-agent-db = "robofleet_fleet_agent.postgres_setup.apply:main"
+robofleet-fleet-agent-mongo-db = "robofleet_fleet_agent.mongo_setup.apply:main"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.15.0"]

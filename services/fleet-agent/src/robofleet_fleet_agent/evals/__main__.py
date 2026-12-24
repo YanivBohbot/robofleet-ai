@@ -1,6 +1,6 @@
 """`python -m robofleet_fleet_agent.evals`: command-line entry of the eval runner.
 
-Role in the architecture: parses the options and hands over to `runner.run`. Defaults target
+Parses the options and hands over to `runner.run`. Defaults target
 the local dev stack (backend on 3000, agent on 8100); pass --assistant-url to point elsewhere.
 """
 

@@ -1,9 +1,9 @@
 """Structured JSON logs on stderr, one object per line, each with a `correlation_id`.
 
-Role in the architecture: every module logs through `get_logger(...)`; this file decides the
-format. While a chat request runs, `correlation_id` is the request's id (also sent to the backend,
-so one id ties the dashboard, this service and the backend together). Outside a request it is the
-process run id set once by `main.py`.
+Every module logs through `get_logger(...)`; this file decides the format. While a chat request
+runs, `correlation_id` is the request's id (also sent to the backend, so one id ties the dashboard,
+this service and the backend together). Outside a request it is the process run id set once by
+`main.py`.
 
 Never logged: the bearer token, AWS credentials, the database URL, the user's message, the
 answer, tool arguments or tool payloads. Tracebacks and exception messages are never written

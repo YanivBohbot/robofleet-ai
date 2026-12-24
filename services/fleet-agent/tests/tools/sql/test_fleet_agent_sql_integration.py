@@ -23,7 +23,7 @@ import pytest
 from psycopg import sql
 from testcontainers.core.container import DockerContainer
 
-from robofleet_fleet_agent.db.apply import apply_files, sql_files
+from robofleet_fleet_agent.postgres_setup.apply import apply_files, sql_files
 from robofleet_fleet_agent.tools.sql.maintenance_store import (
     ROLE_QUERY,
     MaintenanceStoreUnavailableError,

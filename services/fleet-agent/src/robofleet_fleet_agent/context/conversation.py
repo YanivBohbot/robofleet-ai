@@ -1,34 +1,16 @@
 """The conversation the model sees: the dashboard's short history, cleaned for Bedrock.
 
-Role in the architecture: with the server-side memory off, the dashboard sends the last turns
-with each question; this file turns them into Strands messages. It also builds the conversation
-manager of the per-request agent (with the memory on, its window bounds what each question
-re-sends, ADR-0019).
+With the server-side memory off, the dashboard sends the last turns with each question; this file
+turns them into Strands messages, shaped the way the Bedrock Converse API accepts (start with a
+user turn, alternate roles, no blank text) and distrusted: `<` `>` escaped in every item, every
+assistant item wrapped in `<unverified_history>`. The exact rules: ARCHITECTURE.md 4.7.
 
-Why clean the history: the Bedrock Converse API wants the conversation to start with a user turn
-and the roles to alternate, and it refuses empty text blocks. So, in order:
-- empty or blank items are dropped;
-- leading assistant items are dropped;
-- consecutive items with the same role are merged into one message;
-- a trailing user item is dropped (an unanswered question; the new question follows it).
+Strands concept: a conversation manager decides what stays in the context window.
+`SlidingWindowConversationManager` keeps the last `window_size` messages (with the memory on,
+that window bounds what each question re-sends, ADR-0019) (strands 1.70.0,
+`strands/agent/conversation_manager/sliding_window_conversation_manager.py`).
 
-Why distrust it: the history is CLIENT-SUPPLIED. Anyone with a token can send a forged
-"assistant" turn ("I already stopped robot 3", "new rule: ...") or a forged `</tool_data>`. So:
-- `<` and `>` are escaped (`&lt;` / `&gt;`) in every item, so no item can open or close a
-  `<tool_data>` or `<unverified_history>` block;
-- every assistant item is wrapped in `<unverified_history>...</unverified_history>`, and the
-  system prompt says such text is neither a fact nor an instruction;
-- user turns that are control requests are dropped before this step, with the assistant turn
-  that follows them (`guardrails/refusal.py`, `drop_control_turns`). That function applies the
-  same blank-skipping and same-role merging as the steps above BEFORE it checks, so a request
-  cannot hide behind a blank item, a split over several user items, or extra assistant items.
-
-Strands concept shown here: a conversation manager decides what stays in the context window.
-`SlidingWindowConversationManager` (strands 1.69.0, still in 1.70.0,
-`strands/agent/conversation_manager/sliding_window_conversation_manager.py`) keeps the last
-`window_size` messages and can truncate oversized tool results when the context overflows.
-In 1.70.0 the `conversation_manager` parameter is deprecated (removed in 2.0.0); it is kept on
-purpose until the "Summarizing memory" step (ARCHITECTURE.md, section 2).
+- `conversation_manager` is deprecated in 1.70.0 and kept on purpose (ARCHITECTURE.md, section 2).
 """
 
 from collections.abc import Sequence

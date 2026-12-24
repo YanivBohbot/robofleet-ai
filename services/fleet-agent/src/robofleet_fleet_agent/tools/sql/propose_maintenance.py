@@ -1,42 +1,16 @@
 """Tool: PROPOSE a maintenance work order; a human approves it before anything is written.
 
-Role in the architecture: the maintenance copilot (ADR-0020), CLAUDE.md constraint 3 end to end:
-the model proposes, a human decides. It is never robot control (no mission, motion or E-stop): a
-work order is a row in the agent's own table, for people to act on.
+The maintenance copilot (ADR-0020), CLAUDE.md constraint 3 end to end: the model proposes, a
+human decides. Never robot control: a work order is a row in the agent's own table.
 
-Strands concept shown here: an INTERRUPT raised from a tool, written as the docs show it
-(strandsagents.com, user guide, "Interrupts", section "Tools"):
+Strands concept: an interrupt raised from a tool, as in the docs ("Interrupts", section
+"Tools"): `approval = tool_context.interrupt("maintenance-approval", reason={...})` stops the
+run with `stop_reason == "interrupt"`; on the resume Strands re-runs the tool FROM THE TOP and
+`interrupt()` RETURNS the human's response (strands 1.70.0, `strands/types/interrupt.py`).
 
-    @tool(context=True)
-    def delete_files(self, tool_context: ToolContext, paths: list[str]) -> bool:
-        approval = tool_context.interrupt(f"{self.app_name}-approval", reason={"paths": paths})
-        if approval.lower() != "y":
-            return False
-
-Here: `approval = tool_context.interrupt("maintenance-approval", reason={...})`, then
-`if approval != "approve"`: return without writing. Only what the docs leave to the app is added
-around it, kept thin: argument checks, the caller's access to the robot, the INSERT.
-
-How it runs (checked in strands 1.69.0, `strands/types/interrupt.py` `_Interruptible.interrupt`,
-`strands/types/tools.py` `ToolContext._interrupt_id`, `strands/event_loop/event_loop.py`):
-1. The model calls the tool: argument checks, then the caller's access to the robot
-   (`tools/api/robot_access.py`, the backend with the caller's token).
-2. `interrupt()` raises: the agent stops with `result.stop_reason == "interrupt"` and
-   `result.interrupts` (docs). The session manager keeps it in the user's snapshot (docs:
-   "Persist interrupt state with a session manager so a user can answer later, in a new agent
-   session"). Nothing is written.
-3. The approve route resumes with `[{"interruptResponse": {"interruptId": interrupt.id,
-   "response": ...}}]` (docs). SOURCE DETAIL the docs do not spell out: Strands re-runs this tool
-   FROM THE TOP, with the resume call's `invocation_state` (the approver's request); step 1
-   re-runs, and this time `interrupt()` RETURNS the stored response (`interrupt.py` lines 107-111:
-   `if interrupt_.response is not None: return interrupt_.response`).
-4. Only `approval == "approve"` AND `FleetRequest.may_approve` (set by the approve route after
-   the backend's role check) insert the work order. Anything else writes nothing.
-
-Why the model cannot approve: the response is not a tool argument. Strands only takes it from the
-`interruptResponse` blocks of a new invocation, which only the approve route
-(`api/pipeline/approval.py`) builds (the chat path sends a plain string, and refuses to run while a
-proposal is pending).
+- Only `approval == "approve"` AND `FleetRequest.may_approve` insert the work order; the model
+  cannot approve, because the response is not a tool argument.
+- The step-by-step run and its source lines: ARCHITECTURE.md, section 1b and 4.6.
 """
 
 import unicodedata
@@ -47,7 +21,7 @@ from strands.types.tools import ToolContext  # the import of the docs' example
 
 from ...context.request_context import Decision, fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
-from ..api.robot_access import robot_access_error
+from ..backend.robot_access import robot_access_error
 from ..validation import normalize_robot_id
 from .work_order_store import WorkOrder, WorkOrderStoreUnavailableError
 

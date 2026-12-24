@@ -1,17 +1,17 @@
 """The agent's structured answer (`FleetAnswer`) and what the API gets back (`AgentAnswer`).
 
-Role in the architecture: the contract between the model and the code. The model must end with
-`FleetAnswer {answer, refused}` (Strands `structured_output_model`), so the API never has to
-parse free text. `refused` is the SECOND safety layer, after the deterministic pre-check of
-`guardrails/refusal.py`: it catches indirect control requests the pre-check lets through.
+The contract between the model and the code: the model must end with `FleetAnswer {answer,
+refused}`, so the API never parses free text. `refused` is the SECOND safety layer, after the
+pre-check of `guardrails/refusal.py`: it catches indirect control requests.
 
-`AgentAnswer.approval` (ADR-0020) is the Strands `Interrupt` a run stopped on (the maintenance
-proposal), as `result.interrupts` gives it: the API turns it into `needs_approval`.
+Strands concept: structured output. With `structured_output_model=FleetAnswer`, Strands registers
+the Pydantic model as a tool and validates its input as the final answer, readable as
+`result.structured_output` (strands 1.70.0, `strands/agent/agent_result.py`).
 
-`answer_from_result` reads a finished Strands `AgentResult` (`stop_reason`, `interrupts`,
-`structured_output`, `metrics.accumulated_usage`; strands 1.70.0 `strands/agent/agent_result.py`)
-into an `AgentAnswer`, the way the docs' interrupt loop does (`agents/fleet_assistant.py` header):
-a proposal, the model's `FleetAnswer`, or a fixed text (provider refusal, limit, empty answer).
+- `answer_from_result` reads `stop_reason`, `interrupts`, `structured_output` and
+  `metrics.accumulated_usage` into an `AgentAnswer`, the way the docs' interrupt loop does
+  (ARCHITECTURE.md 4.6): a proposal, the model's answer, or a fixed text (refusal, limit, empty).
+- `AgentAnswer.approval` (ADR-0020) is the Strands `Interrupt` a run stopped on, as is.
 """
 
 from collections.abc import Sequence

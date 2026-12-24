@@ -27,7 +27,7 @@ def test_no_schema_exposes_the_tool_context_or_a_token() -> None:
 def test_the_backend_client_only_has_get_calls() -> None:
     import inspect
 
-    from robofleet_fleet_agent.tools.api import backend_client
+    from robofleet_fleet_agent.tools.backend import backend_client
 
     source = inspect.getsource(backend_client)
     for verb in (".post(", ".put(", ".patch(", ".delete(", ".request("):

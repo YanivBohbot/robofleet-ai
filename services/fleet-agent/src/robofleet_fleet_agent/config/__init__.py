@@ -1,1 +1,1 @@
-"""Configuration of the fleet agent: environment settings and JSON logging."""
+"""Configuration: environment settings, the setup commands' settings, URL checks, JSON logs."""

@@ -3,8 +3,8 @@
     uv run pytest -m integration -k fleet_agent
 
 Image matches infrastructure/compose (`mongo:8.0.40`, `--noscripting`), published on 127.0.0.1
-only. The seed command's code (`mongo/apply.py`) creates the collections, the demo documents and
-the read-only user; then these tests prove:
+only. The seed command's code (`mongo_setup/apply.py`) creates the collections, the demo
+documents and the read-only user; then these tests prove:
 - the seed is idempotent and the validators refuse malformed documents;
 - `fleet_agent_mcp_reader` can read the `fleet_agent` database and nothing else: no write, no
   `$out`, no other database, no `admin.system.users`;
@@ -35,7 +35,7 @@ from pymongo.errors import OperationFailure, PyMongoError, WriteError
 from strands.tools.mcp import MCPClient
 from testcontainers.core.container import DockerContainer
 
-from robofleet_fleet_agent.mongo.apply import apply_all
+from robofleet_fleet_agent.mongo_setup.apply import apply_all
 from robofleet_fleet_agent.tools.mcp.mongodb import (
     SERVER_ENTRY,
     mongodb_client,

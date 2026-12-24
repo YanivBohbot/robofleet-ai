@@ -7,13 +7,15 @@ from robofleet_fleet_agent.config.settings import (
     IN_CLUSTER_BIND_HOST,
     NOVA_LITE,
     NOVA_MICRO,
+    FleetAgentSettings,
+    describe_errors,
+)
+from robofleet_fleet_agent.config.setup_settings import (
     PUBLISHED_DEV_READER_PASSWORD,
     PUBLISHED_DEV_WRITER_PASSWORD,
     DbAdminSettings,
-    FleetAgentSettings,
-    describe_errors,
-    enabled_tracing_variables,
 )
+from robofleet_fleet_agent.config.tracing_guard import enabled_tracing_variables
 
 
 @pytest.fixture(autouse=True)
@@ -220,7 +222,8 @@ def test_a_malformed_url_never_echoes_libpq_s_message(monkeypatch: pytest.Monkey
     lines = " ".join(describe_errors(caught.value))
     assert "sekrit" not in lines
     assert "valid PostgreSQL connection URL" in lines
-    # libpq's message is not chained either (main.py and db/apply.py print describe_errors only).
+    # libpq's message is not chained either (main.py and postgres_setup/apply.py print
+    # describe_errors only).
     error = caught.value.errors()[0]["ctx"]["error"]
     assert error.__cause__ is None
     assert error.__suppress_context__
@@ -605,7 +608,7 @@ def test_the_service_name_is_refused_for_mongo_outside_the_in_cluster_mode(
 def test_a_non_ascii_name_that_lowercases_to_ascii_is_refused(
     monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    from robofleet_fleet_agent.config.settings import is_in_cluster_service_host
+    from robofleet_fleet_agent.config.connection_urls import is_in_cluster_service_host
 
     assert not is_in_cluster_service_host("bac\u212aend.robofleet.svc.cluster.local.")
     monkeypatch.setenv("FLEET_AGENT_BACKEND_URL", url)

@@ -1,17 +1,15 @@
 """Tool: the maintenance history of one robot, from the agent's own table (fictional demo data).
 
-Role in the architecture: shows a SQL-backed tool done safely. The model picks a robot id and a
-count, both validated here; the query itself is fixed and parameterized in `maintenance_store.py`.
-The rows are the agent's OWN data (schema `fleet_agent`, seeded with clearly fictional demo
-events); the backend has no maintenance API yet. Free-text columns are still treated as
-untrusted: each `summary` is cut to `MAX_SUMMARY_CHARS` and everything is wrapped in
-`<tool_data>`.
+A SQL-backed tool done safely: the model picks a robot id and a count, both validated here; the
+query is fixed and parameterized in `maintenance_store.py`. Each free-text `summary` is still
+cut to `MAX_SUMMARY_CHARS` and everything is wrapped in `<tool_data>`.
 
-Access: before any query, `tools/api/robot_access.py` asks the backend whether the CALLER may see
-this robot (`GET /api/v1/robots/{robot_id}` with the caller's token); nothing is read otherwise.
+Strands concept: a `@tool(context=True)` function; the caller's token and the SQL store come from
+`tool_context.invocation_state` (`context/request_context.py`).
 
-An unreachable database is NOT a whole-request failure: the tool answers "maintenance history is
-unavailable" and the model can still answer with the other tools.
+- Before any query, `tools/backend/robot_access.py` asks the backend whether the CALLER may see
+  this robot; nothing is read otherwise.
+- An unreachable database is not a request failure: the tool answers "unavailable" as data.
 """
 
 from typing import Any
@@ -20,7 +18,7 @@ from strands import ToolContext, tool
 
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
-from ..api.robot_access import robot_access_error
+from ..backend.robot_access import robot_access_error
 from ..validation import normalize_robot_id
 from .maintenance_store import MaintenanceEvent, MaintenanceStoreUnavailableError
 

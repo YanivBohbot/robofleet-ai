@@ -1,6 +1,6 @@
 """Load a system prompt from a Markdown file in this folder, without its header comment.
 
-Role in the architecture: keeps prompts as plain files a reviewer can read and diff, apart from
+Keeps prompts as plain files a reviewer can read and diff, apart from
 the code. Each prompt file starts with an HTML comment (`<!-- ... -->`) that documents it for
 humans; that comment is removed here, so it is never sent to the model.
 """

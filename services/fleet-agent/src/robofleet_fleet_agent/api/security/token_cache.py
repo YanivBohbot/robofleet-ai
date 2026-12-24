@@ -1,48 +1,14 @@
 """A short memory of the tokens the backend just accepted, so known users skip the pre-auth limit.
 
-Role in the architecture: used by `security/access_check.py` around the backend token check
-(step 3b), and by `pipeline/steps.py`, which forgets a token a tool saw refused during a run. The
-pre-auth limiter is ONE bucket for all callers. With this cache, a token the backend accepted in
-the last `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds (default 60) skips both the pre-auth bucket and
-the backend call; only tokens nobody has verified recently draw from that bucket.
+Used by `security/access_check.py` around the backend token check (step 3b), and by
+`pipeline/chat_pipeline.py`, which forgets a token a tool saw refused. A token accepted in the
+last `FLEET_AGENT_TOKEN_CACHE_TTL_S` seconds (default 60, 0 = off) skips both the shared pre-auth
+bucket and the backend call. This DELAYS a pre-auth lockout by up to one TTL, never prevents it.
 
-This DELAYS a pre-auth lockout by up to one TTL, it does not prevent it: a process flooding
-invented tokens still drains the shared bucket, and a real user whose entry has expired then gets
-429 until the window frees up. Mitigation: the service listens on 127.0.0.1 only, so only a
-process on this machine can flood it (residual risk in ADR-0017).
-
-What it stores, and what it does not:
-- only the SHA-256 hex digest of a token (`rate_limits.caller_key`), never the token;
-- each entry expires at min(acceptance + TTL, the JWT's own `exp`). A hit does not extend it, so
-  a token is asked about again at least once per TTL however often it is used, and never trusted
-  past its own expiry. The `exp` is wall-clock time; it is turned into a delay ("expires in N s")
-  with `time.time()` and added to the monotonic clock read at the same moment, so a wall-clock
-  jump later cannot stretch an entry. A missing or invalid `exp` is ignored (TTL only);
-- at most `max_entries` entries; past that, the oldest accepted one is evicted first;
-- a token a tool later sees refused (a 401 during the run) is removed at once (`discard`);
-- a race: request A starts checking a token, request B's run sees it refused and discards it,
-  then A's check (sent before the revocation) comes back 200. `add` ignores an acceptance whose
-  check STARTED before the latest discard of that digest. The order is a counter
-  (`start_check` hands out tickets, `discard` takes one), not a clock, so two events in the same
-  clock tick are still ordered. The discard markers are bounded like the entries (oldest first).
-
-Residual risks, accepted and documented in ADR-0017:
-- a token revoked inside its TTL can still reach the model for up to TTL seconds if the run
-  calls no backend tool (every tool call sends the token to the backend, which refuses it, and
-  that removes it from here);
-- a user DEMOTED inside the TTL (the backend would now answer 403) keeps reaching the model for
-  up to TTL seconds. A 403 is not removed from here: every tool call still gets the backend's 403,
-  so no data leaks; the cost is model calls, still capped by the per-user and global limits.
-TTL 0 turns the cache off.
-
-Contents:
-- `MAX_ENTRIES`: the default bound on stored digests (and on discard markers).
-- `VerifiedTokenCache`: the cache:
-  - `contains`: is this digest's acceptance still trusted;
-  - `start_check`: a ticket taken just before asking the backend;
-  - `add`: record an acceptance (unless discarded meanwhile, or already expired);
-  - `discard`: forget a refused token and refuse acceptances already in flight;
-  - `keys`, `__len__`: for tests; `_take_ticket`: the order counter.
+- Stores SHA-256 digests only; an entry expires at min(acceptance + TTL, the JWT `exp`), and a
+  hit does not extend it. Bounded (`MAX_ENTRIES`, oldest first).
+- `start_check` / `discard` order an acceptance against a revocation with a counter, not a
+  clock. The race, the clock detail and the accepted residual risks: ARCHITECTURE.md 4.4.
 """
 
 import time

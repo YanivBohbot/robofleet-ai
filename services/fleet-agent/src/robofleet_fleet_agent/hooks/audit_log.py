@@ -1,22 +1,16 @@
 """Hook: one structured JSON log line per tool call (name, duration, outcome), no payloads.
 
-Role in the architecture: the audit trail of what the agent did for a request. Each line carries
-the request's `correlation_id` (set by the API in `config/json_logs.py`), so it can be joined
-with the API's request line and the backend's logs. It also records the tool names on the
-per-request context, which the API returns as `tools_used`.
+The audit trail of a request: each line carries the `correlation_id`, so it joins the API's
+request line and the backend's logs. It also records the tool names the API returns as
+`tools_used`. Never logged: tool arguments, results, the token.
 
-Never logged: tool arguments, tool results, the token. Only the tool name, the duration, the
-outcome (`ok`, `error`, `cancelled`) and an exception class name. A name that is not on the
-allow-list is chosen by the model (it could be injected text), so it is logged as `not_allowed`
-and never returned in `tools_used`.
+Strands concept: a `HookProvider` callback on `AfterToolCallEvent`, which fires after every tool
+call with `duration`, `result` (with its `status`), `exception` and `cancel_message` (strands
+1.70.0, `strands/hooks/events.py`).
 
-`error` covers an exception and a data error alike: our tools return a data error (robot not
-found, invalid argument, store unavailable) as a result with `status: "error"`
-(`context/tool_data.py` `render_tool_error`), so it is audited as `error` with no `error_class`.
-
-Strands concept shown here: `AfterToolCallEvent` fires after every tool call, successful or not,
-with `duration` (seconds), `result` (the ToolResult, with `status`), `exception` and
-`cancel_message` (strands 1.69.0, `strands/hooks/events.py`).
+- A name not on the allow-list was chosen by the model (maybe injected text): logged as
+  `not_allowed`, never returned in `tools_used`.
+- A data error returned by a tool (`status: "error"`) is audited as `error`, with no class.
 """
 
 from typing import Any

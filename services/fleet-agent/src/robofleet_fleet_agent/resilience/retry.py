@@ -1,20 +1,19 @@
 """Retries for Amazon Bedrock: what is retried, by whom, and how long it may take.
 
-Role in the architecture: used by `models/bedrock.py` (the boto client) and
-`agents/builder.py` (the Strands agent). Two small layers, each for a case the other
-cannot see, both bounded so they fit inside the 30 s request deadline:
+Used by `models/bedrock.py` (the boto client) and `agents/create_agent.py` (the agent). Two
+bounded layers, each for a case the other cannot see, so both fit the 30 s request deadline:
 
-1. **botocore, at request time** (`bedrock_client_config`): `standard` retry mode, 3 attempts in
-   total. It retries throttling, 5xx and connection errors with jittered exponential backoff
-   (a few seconds at most). Timeouts: 5 s to connect, 20 s to read.
-2. **Strands, inside the response stream** (`model_retry_strategy`): with streaming, Bedrock can
-   report throttling in the middle of the stream, after botocore has returned. Strands maps it
-   to `ModelThrottledException` (strands 1.69.0, `strands/models/bedrock.py`) and its
-   `ModelRetryStrategy` retries the model call: 2 attempts, 1 s then 2 s. The default (6
-   attempts, 4 s to 240 s) could never fit the deadline.
+1. botocore (`bedrock_client_config`): `standard` mode, 3 attempts, jittered backoff for
+   throttling, 5xx and connection errors; 5 s connect and 20 s read timeouts.
+2. Strands (`model_retry_strategy`): throttling reported INSIDE the response stream, after
+   botocore returned, becomes `ModelThrottledException`.
 
-Worst case under heavy throttling: 3 x 2 = 6 rejected calls (rejected calls are not billed), and
-the overall deadline still stops the request (`resilience/limits.py`).
+Strands concept: a model retry strategy. `ModelRetryStrategy` retries a failed model call with
+backoff; here 2 attempts in total (one retry), 1 s then at most 2 s, because the default (6
+attempts, up to 240 s) could never fit the deadline (strands 1.70.0,
+`strands/retry/model_retry_strategy.py`; `event_loop/_retry.py` only re-exports it).
+
+Worst case: 3 x 2 = 6 rejected (unbilled) calls, and the deadline still stops the request.
 """
 
 from botocore.config import Config

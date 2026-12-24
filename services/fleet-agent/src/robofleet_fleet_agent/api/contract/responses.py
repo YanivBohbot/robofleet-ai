@@ -1,17 +1,12 @@
 """What a chat request reports: the log record (`Outcome`) and the 200 bodies of both routes.
 
-Role in the architecture: the output side of `pipeline/steps.py`. `api/app.py` writes the
-`Outcome` as its one log line per request (never the message, the answer or the token);
-`ok_response` fills it for a 200 and builds the JSON body. A pending proposal is shown as its
-Strands interrupt id and reason (`needs_approval`), and an applied decision only from the tool's
-own record (`decision_outcome`, `FleetRequest.decision`), never from the model's text (ADR-0020).
+The output side of `pipeline/chat_pipeline.py`. `api/app.py` writes the `Outcome` as its one log
+line per request (never the message, the answer or the token); `ok_response` fills it for a 200
+and builds the JSON body.
 
-Contents:
-- `Outcome`: the log record every step fills; `record_run` copies a run's stop reason and tokens.
-- `ok_response`: marks the `Outcome` as a 200 and returns the JSON body.
-- `run_response`: the body of a finished run (answer, and a pending proposal if any).
-- `needs_approval`: a Strands interrupt as the API shows it.
-- `decision_outcome`: the tool's record of an applied decision (None if none was applied).
+- A pending proposal is shown as its Strands `Interrupt` id and reason (`needs_approval`).
+- An applied decision comes only from the tool's own record (`decision_outcome`,
+  `FleetRequest.decision`), never from the model's text (ADR-0020).
 """
 
 from dataclasses import dataclass, field

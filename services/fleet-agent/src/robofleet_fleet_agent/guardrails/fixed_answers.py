@@ -1,6 +1,6 @@
 """Fixed answers in the user's language: the refusal and the "could not finish" answer.
 
-Role in the architecture: used when the answer must NOT come from the model, so it is always
+Used when the answer must NOT come from the model, so it is always
 the same, safe text: the pre-check refusal (`guardrails/refusal.py`) and the answer given when a
 per-request limit stopped the agent (`resilience/limits.py`), and the answer given with a
 maintenance proposal that waits for a human (ADR-0020). Ported from the old service.
