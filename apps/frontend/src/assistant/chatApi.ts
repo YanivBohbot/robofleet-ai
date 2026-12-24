@@ -1,6 +1,4 @@
-import { ApiError, NetworkError } from '../api/http';
 import {
-  ContractError,
   parseChatAnswer,
   type ChatAnswer,
   type ChatHistoryItem,
@@ -11,8 +9,13 @@ import {
 /**
  * Client of the AI assistant, the Strands fleet agent (services/fleet-agent, ADR-0017):
  * POST /assistant/v1/chat, same bearer token as the backend, proxied by Vite to 127.0.0.1:8100.
+ * The panel asks through the stream route first (`chatStream.ts`); this JSON call is its fallback.
+ * Here: the paths, the history rules, the JSON calls and the decision outcome line. The readable
+ * error messages of both routes are in `chatErrors.ts`.
  */
 export const CHAT_PATH = '/assistant/v1/chat';
+/** The same question with live progress (Server-Sent Events, `chatStream.ts`). */
+export const CHAT_STREAM_PATH = '/assistant/v1/chat/stream';
 /** A human's decision on a pending maintenance proposal (ADR-0020). */
 export const APPROVE_PATH = '/assistant/v1/chat/approve';
 export const MAX_MESSAGE_LENGTH = 1000;
@@ -40,6 +43,11 @@ export function toHistory(turns: readonly ChatTurn[]): ChatHistoryItem[] {
     .map(({ role, content }) => ({ role, content: content.slice(0, HISTORY_CONTENT_LIMIT) }));
 }
 
+/** The body of a question, identical by construction on the JSON and the stream route. */
+export function chatBody(message: string, history: readonly ChatTurn[]) {
+  return { message, history: toHistory(history) };
+}
+
 type Request = (
   path: string,
   options: { method: 'POST'; body: unknown; signal?: AbortSignal },
@@ -53,7 +61,7 @@ export async function sendChat(
 ): Promise<ChatAnswer> {
   const body = await request(CHAT_PATH, {
     method: 'POST',
-    body: { message, history: toHistory(history) },
+    body: chatBody(message, history),
     ...(signal === undefined ? {} : { signal }),
   });
   return parseChatAnswer(body);
@@ -84,14 +92,6 @@ export async function sendDecision(
   return parseChatAnswer(body);
 }
 
-/** The proposal a chat 409 carries: the user must decide on it before asking anything else. */
-export function pendingProposalOf(error: unknown): NeedsApproval | null {
-  if (error instanceof ApiError && error.status === 409) {
-    return error.problem?.needs_approval ?? null;
-  }
-  return null;
-}
-
 export interface OutcomeLine {
   text: string;
   tone: 'ok' | 'warn' | 'neutral';
@@ -114,73 +114,4 @@ export function outcomeLine(outcome: DecisionOutcome | null): OutcomeLine {
         text: `Approved, but the work order for ${outcome.robot_id} could not be saved. Nothing was created.`,
         tone: 'warn',
       };
-}
-
-export const DECIDE_FIRST =
-  'A maintenance proposal is waiting for your decision. Approve or reject it, then ask again.';
-export const APPROVE_FORBIDDEN =
-  'Your account may not approve maintenance work orders. A maintenance engineer or an admin can; you can still reject the proposal.';
-export const PROPOSAL_GONE =
-  'This proposal is no longer waiting for a decision: it was already decided or has expired. Ask again if the work is still needed.';
-
-/** A readable message for a failed decision. 401 never gets here: the session has ended. */
-export function decisionErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 403) {
-      return APPROVE_FORBIDDEN;
-    }
-    if (error.status === 404) {
-      return PROPOSAL_GONE;
-    }
-    if (error.status === 409) {
-      return DECIDE_FIRST;
-    }
-    if (error.status === 400 || error.status === 422) {
-      return 'The assistant could not accept this decision. Reload the page and try again.';
-    }
-  }
-  return chatErrorMessage(error);
-}
-
-export const TOO_MANY_QUESTIONS = 'Too many questions. Wait a moment, then ask again.';
-/**
- * 503. The service answers 503 without a detail for every server-side cause (no OpenAI key, model
- * provider down, fleet backend down), so the page cannot tell them apart and names them all.
- */
-export const ASSISTANT_UNAVAILABLE =
-  'The assistant is unavailable: no model API key is configured on the server, or the model or the fleet backend is down. The fleet view still works.';
-/** No answer at all: network error, or the dev proxy's 502/504 when the service is not running. */
-export const ASSISTANT_UNREACHABLE =
-  'The assistant service cannot be reached. The fleet view still works; try again in a minute.';
-
-/** A readable message for a failed chat call. 401 never gets here: the session has ended. */
-export function chatErrorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.status === 409 && error.problem?.needs_approval !== undefined) {
-      return DECIDE_FIRST;
-    }
-    if (error.status === 429) {
-      return TOO_MANY_QUESTIONS;
-    }
-    if (error.status === 400 || error.status === 422) {
-      const detail = error.problem?.detail;
-      return detail === undefined
-        ? 'The assistant could not accept this question. Rephrase it and try again.'
-        : `The assistant could not accept this question: ${detail}`;
-    }
-    if (error.status === 503) {
-      return ASSISTANT_UNAVAILABLE;
-    }
-    if (error.status === 502 || error.status === 504) {
-      return ASSISTANT_UNREACHABLE;
-    }
-    return `The assistant request failed (HTTP ${String(error.status)}).`;
-  }
-  if (error instanceof NetworkError) {
-    return ASSISTANT_UNREACHABLE;
-  }
-  if (error instanceof ContractError) {
-    return 'The assistant sent an answer this page does not understand.';
-  }
-  return 'The assistant request failed.';
 }
