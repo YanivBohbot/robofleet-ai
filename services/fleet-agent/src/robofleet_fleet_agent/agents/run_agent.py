@@ -1,7 +1,7 @@
 """Run the fleet agent: answer one question, or resume a proposal with a human's decision.
 
 Called by `api/pipeline/chat.py` and `api/pipeline/approval.py` once the request passed every
-check. The agent comes from `agents/create_agent.py`; the result is read by `agents/answer.py`.
+check. The agent comes from `agents/build_agent.py`; the result is read by `agents/answer.py`.
 
 Strands concept: one run iterates `agent.stream_async(...)` to its end and reads the
 `AgentResult` from the last event, which is what `invoke_async` does inside (strands 1.70.0,
@@ -37,7 +37,7 @@ from ..tools.registry import allowed_tool_names
 from ..tools.sql.propose_maintenance import APPROVE, REJECT
 from .answer import AgentAnswer, answer_from_result
 from .approval_state import ApprovalPendingError, UnknownApprovalError, pending_approvals
-from .create_agent import build_fleet_agent, build_remembering_agent
+from .build_agent import build_fleet_agent, build_remembering_agent
 
 _log = get_logger("memory")
 

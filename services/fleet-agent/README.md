@@ -264,7 +264,7 @@ src/robofleet_fleet_agent/
                            record), problems (RFC 9457), error_mapping (exceptions -> HTTP),
                            stream_events (the allow-listed SSE events)
   guardrails/              refusal.py (pre-model control-request check), fixed_answers.py
-  agents/                  create_agent.py (assembles the Strands Agent), run_agent.py (runs
+  agents/                  build_agent.py (assembles the Strands Agent), run_agent.py (runs
                            it: a question or a decision), answer.py
                            (FleetAnswer, a result read as an answer), approval_state.py
                            (pending proposals, through the public snapshot API)

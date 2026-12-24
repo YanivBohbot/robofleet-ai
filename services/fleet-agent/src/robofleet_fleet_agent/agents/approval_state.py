@@ -2,7 +2,7 @@
 
 Used by `agents/run_agent.py` before a chat message or a decision is sent to the agent: is a
 proposal pending (a chat message then gets 409; a decision must name one, else 404), and is the
-restored interrupt state usable at all (`agents/create_agent.py` resets it otherwise).
+restored interrupt state usable at all (`agents/build_agent.py` resets it otherwise).
 
 Strands concept: the interrupt state of a snapshot. It is read with the PUBLIC
 `Agent.take_snapshot(preset="session")` and rebuilt as `Interrupt(**data)`, never through the

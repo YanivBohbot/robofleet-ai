@@ -65,7 +65,7 @@ flowchart TD
 | `config/` | `FLEET_AGENT_*` settings (pydantic-settings), the setup commands' settings, URL checks, the tracing refusal, JSON log format | none | `settings.py`, `setup_settings.py`, `connection_urls.py`, `store_roles.py`, `tracing_guard.py`, `json_logs.py` |
 | `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, token cache, problem details | Strands exceptions mapped to HTTP | `app.py`, `pipeline/chat_pipeline.py`, `security/rate_limits.py`, `security/token_cache.py` |
 | `guardrails/` | Deterministic FR/EN refusal of control requests, fixed answers | none (runs before the model) | `refusal.py`, `fixed_answers.py` |
-| `agents/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `invoke_async`, `structured_output_model`, `callback_handler=None` | `create_agent.py`, `run_agent.py`, `answer.py` |
+| `agents/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `invoke_async`, `structured_output_model`, `callback_handler=None` | `build_agent.py`, `run_agent.py`, `answer.py` |
 | `prompts/` | System prompt as a Markdown file, header comment stripped | `system_prompt` | `fleet_assistant.md`, `loader.py` |
 | `models/` | The shared Bedrock model (Nova Lite, temperature 0.1, 800 output tokens) | `BedrockModel` | `bedrock.py` |
 | `hooks/` | Allow-list and tool budget before each call; one audit line after each call | `HookProvider`, `BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent` | `tool_guard.py`, `audit_log.py` |
