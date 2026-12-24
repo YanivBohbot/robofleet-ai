@@ -1170,7 +1170,7 @@ opened. The complete license is preserved in
         <rect width="100%" height="100%" fill="url(#grid)"/>
 
         <!-- Boundaries (behind everything) -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Strands Agent(...) assembled per request (agents/fleet_assistant.py)" x="10" y="298" width="958" height="240" rx="12" class="c-region" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Strands Agent(...) assembled per request (agents/run_agent.py)" x="10" y="298" width="958" height="240" rx="12" class="c-region" stroke-width="1"/>
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
@@ -1303,8 +1303,8 @@ opened. The complete license is preserved in
         <text x="846" y="251" class="t-muted" font-size="9.1" text-anchor="middle">control pre-check, fixed answers</text>
         </g>
 
-        <g id="node-agents" data-node-id="agents" data-node-label="agents/" tabindex="0" role="button" aria-label="Focus agents/, Agent(...).invoke_async, Strands Agent(...) assembled per request (agents/fleet_assistant.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Agent(...).invoke_async" data-node-tag="structured_output_model=" data-node-context="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
-          <title>agents/ · Agent(...).invoke_async · Strands Agent(...) assembled per request (agents/fleet_assistant.py) · structured_output_model=</title>
+        <g id="node-agents" data-node-id="agents" data-node-label="agents/" tabindex="0" role="button" aria-label="Focus agents/, Agent(...).invoke_async, Strands Agent(...) assembled per request (agents/run_agent.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Agent(...).invoke_async" data-node-tag="structured_output_model=" data-node-context="Strands Agent(...) assembled per request (agents/run_agent.py)">
+          <title>agents/ · Agent(...).invoke_async · Strands Agent(...) assembled per request (agents/run_agent.py) · structured_output_model=</title>
           <rect x="516" y="328" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="516" y="328" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(522 334) scale(0.6875)">
@@ -1315,8 +1315,8 @@ opened. The complete license is preserved in
         <text x="608" y="386" class="t-backend" font-size="7" text-anchor="middle">structured_output_model=</text>
         </g>
 
-        <g id="node-prompts" data-node-id="prompts" data-node-label="prompts/" tabindex="0" role="button" aria-label="Focus prompts/, fleet_assistant.md system prompt, Strands Agent(...) assembled per request (agents/fleet_assistant.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="fleet_assistant.md system prompt" data-node-tag="system_prompt=" data-node-context="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
-          <title>prompts/ · fleet_assistant.md system prompt · Strands Agent(...) assembled per request (agents/fleet_assistant.py) · system_prompt=</title>
+        <g id="node-prompts" data-node-id="prompts" data-node-label="prompts/" tabindex="0" role="button" aria-label="Focus prompts/, fleet_assistant.md system prompt, Strands Agent(...) assembled per request (agents/run_agent.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="fleet_assistant.md system prompt" data-node-tag="system_prompt=" data-node-context="Strands Agent(...) assembled per request (agents/run_agent.py)">
+          <title>prompts/ · fleet_assistant.md system prompt · Strands Agent(...) assembled per request (agents/run_agent.py) · system_prompt=</title>
           <rect x="278" y="328" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="278" y="328" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 6;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(284 334) scale(0.6875)">
@@ -1327,8 +1327,8 @@ opened. The complete license is preserved in
         <text x="370" y="386" class="t-backend" font-size="7" text-anchor="middle">system_prompt=</text>
         </g>
 
-        <g id="node-models" data-node-id="models" data-node-label="models/" tabindex="0" role="button" aria-label="Focus models/, BedrockModel factory, Strands Agent(...) assembled per request (agents/fleet_assistant.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="BedrockModel factory" data-node-tag="model=" data-node-context="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
-          <title>models/ · BedrockModel factory · Strands Agent(...) assembled per request (agents/fleet_assistant.py) · model=</title>
+        <g id="node-models" data-node-id="models" data-node-label="models/" tabindex="0" role="button" aria-label="Focus models/, BedrockModel factory, Strands Agent(...) assembled per request (agents/run_agent.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="BedrockModel factory" data-node-tag="model=" data-node-context="Strands Agent(...) assembled per request (agents/run_agent.py)">
+          <title>models/ · BedrockModel factory · Strands Agent(...) assembled per request (agents/run_agent.py) · model=</title>
           <rect x="754" y="328" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="754" y="328" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(760 334) scale(0.6875)">
@@ -1350,8 +1350,8 @@ opened. The complete license is preserved in
         <text x="1084" y="375" class="t-muted" font-size="10.5" text-anchor="middle">Nova Lite (or Nova Micro)</text>
         </g>
 
-        <g id="node-hooks" data-node-id="hooks" data-node-label="hooks/" tabindex="0" role="button" aria-label="Focus hooks/, ToolGuard, AuditLog, Strands Agent(...) assembled per request (agents/fleet_assistant.py)" aria-pressed="false" data-node-kind="security" data-node-sublabel="ToolGuard, AuditLog" data-node-tag="hooks=" data-node-context="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
-          <title>hooks/ · ToolGuard, AuditLog · Strands Agent(...) assembled per request (agents/fleet_assistant.py) · hooks=</title>
+        <g id="node-hooks" data-node-id="hooks" data-node-label="hooks/" tabindex="0" role="button" aria-label="Focus hooks/, ToolGuard, AuditLog, Strands Agent(...) assembled per request (agents/run_agent.py)" aria-pressed="false" data-node-kind="security" data-node-sublabel="ToolGuard, AuditLog" data-node-tag="hooks=" data-node-context="Strands Agent(...) assembled per request (agents/run_agent.py)">
+          <title>hooks/ · ToolGuard, AuditLog · Strands Agent(...) assembled per request (agents/run_agent.py) · hooks=</title>
           <rect x="278" y="452" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="278" y="452" width="184" height="66" rx="8" class="c-security" data-animate="node" style="--step: 9;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(284 458) scale(0.6875)">
@@ -1363,8 +1363,8 @@ opened. The complete license is preserved in
         <text x="370" y="510" class="t-security" font-size="7" text-anchor="middle">hooks=</text>
         </g>
 
-        <g id="node-context" data-node-id="context" data-node-label="context/" tabindex="0" role="button" aria-label="Focus context/, invocation_state, tool_data, Strands Agent(...) assembled per request (agents/fleet_assistant.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="invocation_state, tool_data" data-node-tag="conversation_manager=" data-node-context="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
-          <title>context/ · invocation_state, tool_data · Strands Agent(...) assembled per request (agents/fleet_assistant.py) · conversation_manager=</title>
+        <g id="node-context" data-node-id="context" data-node-label="context/" tabindex="0" role="button" aria-label="Focus context/, invocation_state, tool_data, Strands Agent(...) assembled per request (agents/run_agent.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="invocation_state, tool_data" data-node-tag="conversation_manager=" data-node-context="Strands Agent(...) assembled per request (agents/run_agent.py)">
+          <title>context/ · invocation_state, tool_data · Strands Agent(...) assembled per request (agents/run_agent.py) · conversation_manager=</title>
           <rect x="754" y="452" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="754" y="452" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 10;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(760 458) scale(0.6875)">
@@ -1375,8 +1375,8 @@ opened. The complete license is preserved in
         <text x="846" y="510" class="t-backend" font-size="7" text-anchor="middle">conversation_manager=</text>
         </g>
 
-        <g id="node-resilience" data-node-id="resilience" data-node-label="resilience/" tabindex="0" role="button" aria-label="Focus resilience/, Limits, Deadline, retries, Strands Agent(...) assembled per request (agents/fleet_assistant.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Limits, Deadline, retries" data-node-tag="limits=, retry_strategy=" data-node-context="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
-          <title>resilience/ · Limits, Deadline, retries · Strands Agent(...) assembled per request (agents/fleet_assistant.py) · limits=, retry_strategy=</title>
+        <g id="node-resilience" data-node-id="resilience" data-node-label="resilience/" tabindex="0" role="button" aria-label="Focus resilience/, Limits, Deadline, retries, Strands Agent(...) assembled per request (agents/run_agent.py)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Limits, Deadline, retries" data-node-tag="limits=, retry_strategy=" data-node-context="Strands Agent(...) assembled per request (agents/run_agent.py)">
+          <title>resilience/ · Limits, Deadline, retries · Strands Agent(...) assembled per request (agents/run_agent.py) · limits=, retry_strategy=</title>
           <rect x="40" y="328" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="40" y="328" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 11;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 334) scale(0.6875)">
@@ -1387,14 +1387,14 @@ opened. The complete license is preserved in
         <text x="132" y="386" class="t-backend" font-size="7" text-anchor="middle">limits=, retry_strategy=</text>
         </g>
 
-        <g id="node-toolsapi" data-node-id="toolsapi" data-node-label="tools/api/" tabindex="0" role="button" aria-label="Focus tools/api/, 4 GET tools, robot_access, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="4 GET tools, robot_access" data-node-tag="@tool(context=True)" data-node-context="Architecture component">
-          <title>tools/api/ · 4 GET tools, robot_access · Architecture component · @tool(context=True)</title>
+        <g id="node-toolsapi" data-node-id="toolsapi" data-node-label="tools/backend/" tabindex="0" role="button" aria-label="Focus tools/backend/, 4 GET tools, robot_access, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="4 GET tools, robot_access" data-node-tag="@tool(context=True)" data-node-context="Architecture component">
+          <title>tools/backend/ · 4 GET tools, robot_access · Architecture component · @tool(context=True)</title>
           <rect x="516" y="700" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="516" y="700" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 10; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(522 706) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="608" y="731" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">tools/api/</text>
+          <text data-node-label="" x="608" y="731" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">tools/backend/</text>
         <text x="608" y="747" class="t-muted" font-size="9" text-anchor="middle">4 GET tools, robot_access</text>
         <text x="608" y="758" class="t-backend" font-size="7" text-anchor="middle">@tool(context=True)</text>
         </g>
@@ -1410,14 +1410,14 @@ opened. The complete license is preserved in
         <text x="370" y="747" class="t-muted" font-size="8.1" text-anchor="middle">maintenance history, one fixed query</text>
         </g>
 
-        <g id="node-toolsstream" data-node-id="toolsstream" data-node-label="tools/streaming/" tabindex="0" role="button" aria-label="Focus tools/streaming/, telemetry trend over 1-15 min, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="telemetry trend over 1-15 min" data-node-context="Architecture component">
-          <title>tools/streaming/ · telemetry trend over 1-15 min · Architecture component</title>
+        <g id="node-toolsstream" data-node-id="toolsstream" data-node-label="tools/kafka/" tabindex="0" role="button" aria-label="Focus tools/kafka/, telemetry trend over 1-15 min, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="telemetry trend over 1-15 min" data-node-context="Architecture component">
+          <title>tools/kafka/ · telemetry trend over 1-15 min · Architecture component</title>
           <rect x="754" y="700" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="754" y="700" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 11; --flow-node-name: archify-relay-node-14;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(760 706) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="846" y="731" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">tools/streaming/</text>
+          <text data-node-label="" x="846" y="731" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">tools/kafka/</text>
         <text x="846" y="747" class="t-muted" font-size="10.1" text-anchor="middle">telemetry trend over 1-15 min</text>
         </g>
 
@@ -1459,14 +1459,14 @@ opened. The complete license is preserved in
         <text x="846" y="871" class="t-muted" font-size="10.5" text-anchor="middle">telemetry events</text>
         </g>
 
-        <g id="node-db" data-node-id="db" data-node-label="db/" tabindex="0" role="button" aria-label="Focus db/, robofleet-fleet-agent-db CLI, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="robofleet-fleet-agent-db CLI" data-node-tag="only writer of fleet_agent" data-node-context="Architecture component">
-          <title>db/ · robofleet-fleet-agent-db CLI · Architecture component · only writer of fleet_agent</title>
+        <g id="node-db" data-node-id="db" data-node-label="postgres_setup/" tabindex="0" role="button" aria-label="Focus postgres_setup/, robofleet-fleet-agent-db CLI, Architecture component" aria-pressed="false" data-node-kind="backend" data-node-sublabel="robofleet-fleet-agent-db CLI" data-node-tag="only writer of fleet_agent" data-node-context="Architecture component">
+          <title>postgres_setup/ · robofleet-fleet-agent-db CLI · Architecture component · only writer of fleet_agent</title>
           <rect x="40" y="824" width="184" height="66" rx="8" class="c-mask"/>
           <rect x="40" y="824" width="184" height="66" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 830) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="132" y="855" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">db/</text>
+          <text data-node-label="" x="132" y="855" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">postgres_setup/</text>
         <text x="132" y="871" class="t-muted" font-size="9" text-anchor="middle">robofleet-fleet-agent-db CLI</text>
         <text x="132" y="882" class="t-backend" font-size="7" text-anchor="middle">only writer of fleet_agent</text>
         </g>
@@ -1557,9 +1557,9 @@ opened. The complete license is preserved in
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Strands Agent(...) assembled per request (agents/fleet_assistant.py)">
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Strands Agent(...) assembled per request (agents/run_agent.py)">
           <rect data-graph-role="structural-frame-label-mask" x="14" y="308" width="377.2" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="18" y="321" class="t-cloud" font-size="9" font-weight="600">Strands Agent(...) assembled per request (agents/fleet_assistant.py)</text>
+          <text data-boundary-label="" x="18" y="321" class="t-cloud" font-size="9" font-weight="600">Strands Agent(...) assembled per request (agents/run_agent.py)</text>
         </g>
 
         <!-- Legend -->

@@ -13,7 +13,7 @@ What makes this hard today:
 1. **No container images.** Dockerfiles, GHCR images and the CI stack smoke test were cut on 2026-12-09 ([roadmap](../../roadmap/implementation-roadmap.md)). Kubernetes only runs images.
 2. **Some services refuse non-loopback addresses on purpose.**
    - The fleet agent binds `127.0.0.1` through a hard-coded constant (`main.py`).
-   - It accepts a plain-HTTP backend URL only on loopback (`config/settings.py`).
+   - It accepts a plain-HTTP backend URL only on loopback (`config/settings.py`; the URL checks are in `config/connection_urls.py` since 2026-12-24).
    - Its MongoDB MCP URL must name `127.0.0.1` or `::1`, or use TLS (ADR-0019).
    - The simulator refuses a plain-HTTP `SIM_API_BASE_URL` that is not loopback (`robofleet_simulator/config.py`).
 

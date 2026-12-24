@@ -142,7 +142,7 @@ AWS credentials never go in `.env`. A bad value stops the start with exit code 2
 
 The maintenance table lives in the agent's **own schema** `fleet_agent` (single writer per store, constraint 4). In dev it shares the compose PostgreSQL instance, **not its user**:
 
-- `robofleet-fleet-agent-db` connects as the schema owner (`FLEET_AGENT_DB_ADMIN_URL`), applies the migration and seed, and creates or updates the login role **`fleet_agent_reader`** (`db/reader_role.py`): no superuser or other attribute, `USAGE` on schema `fleet_agent`, `SELECT` on `fleet_agent.maintenance_event`, nothing else, and `default_transaction_read_only=on` as its default. The password is hashed (SCRAM-SHA-256) on the client, so the SQL text never carries it.
+- `robofleet-fleet-agent-db` connects as the schema owner (`FLEET_AGENT_DB_ADMIN_URL`), applies the migration and seed, and creates or updates the login role **`fleet_agent_reader`** (`postgres_setup/reader_role.py`): no superuser or other attribute, `USAGE` on schema `fleet_agent`, `SELECT` on `fleet_agent.maintenance_event`, nothing else, and `default_transaction_read_only=on` as its default. The password is hashed (SCRAM-SHA-256) on the client, so the SQL text never carries it.
 - The service connects as that role (`FLEET_AGENT_DATABASE_URL`; the settings refuse any other user, checked as libpq reads the URL, so `?user=robofleet` cannot override it). Before each query the store also checks `SELECT current_user, rolsuper` on the live connection and reads nothing unless it is `fleet_agent_reader` and not a superuser. It cannot write (even after `SET default_transaction_read_only = off`, it has no INSERT/UPDATE/DELETE privilege), cannot create tables, and cannot read the backend's `identity` or `fleet` schemas. The integration tests prove each of these.
 - The query is one fixed parameterized `SELECT` with a 2 s statement timeout, and `robot_id` is validated before any query.
 
@@ -201,7 +201,7 @@ The agent remembers each user's conversation on the server (ADR-0019), with the 
 - The session id is a hash of the JWT `sub` of a token the backend accepted (`memory/session_ids.py`): the client never chooses it, so a user cannot read another user's memory.
 - The client's `history` is ignored, so a client cannot forge earlier turns.
 - What a question re-sends is bounded by the window: the last 20 messages (about 3 or 4 questions with their tool calls and results).
-- Old answers are not current facts: once something is remembered, each new question goes to the model with a second text block, `CURRENT_FACTS_NOTE` (`agents/fleet_assistant.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16).
+- Old answers are not current facts: once something is remembered, each new question goes to the model with a second text block, `CURRENT_FACTS_NOTE` (`agents/run_agent.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16).
 - Kept steps: the system prompt is set again from code after the restore (the snapshot stores it too), an unanswered question left by a failed run is dropped, and an unreadable snapshot is deleted (warning logged) so the user starts afresh.
 - One lock per user: the Strands docs say the built-in managers "take no distributed lock" and two live agents on one session "overwrite each other's turns".
 - The files are plain JSON on the local disk, never purged automatically. To forget, delete the directory (or one user's `session/u-...` folder). There is no "forget me" endpoint and no conversation id: one conversation per user.
@@ -251,10 +251,12 @@ Unit tests drive the real Strands `Agent` with a scripted `Model` subclass (`tes
 ```
 src/robofleet_fleet_agent/
   main.py                  entry point: logging, tracing refusal, settings, uvicorn on 127.0.0.1 (0.0.0.0 in-cluster)
-  config/                  settings.py (FLEET_AGENT_*), json_logs.py (JSON lines + correlation_id)
-  api/                     __init__.py (the folder map and the request flow), app.py (the
+  config/                  settings.py (FLEET_AGENT_*), setup_settings.py (the two setup commands),
+                           connection_urls.py (URL checks), store_roles.py, tracing_guard.py,
+                           json_logs.py (JSON lines + correlation_id)
+  api/                     __init__.py (the folder map), app.py (the
                            FastAPI app, lifespan wiring, one log line per request)
-    pipeline/              steps.py (request order, shared steps), chat.py (POST /chat),
+    pipeline/              chat_pipeline.py (request order, shared steps), chat.py (POST /chat),
                            chat_stream.py (POST /chat/stream, SSE), approval.py (POST /chat/approve)
     security/              bearer_token (token shape), access_check (backend token + user
                            checks, approver role), token_cache, rate_limits
@@ -262,27 +264,27 @@ src/robofleet_fleet_agent/
                            record), problems (RFC 9457), error_mapping (exceptions -> HTTP),
                            stream_events (the allow-listed SSE events)
   guardrails/              refusal.py (pre-model control-request check), fixed_answers.py
-  agents/                  builder.py (assembles the Strands Agent), fleet_assistant.py (runs
+  agents/                  create_agent.py (assembles the Strands Agent), run_agent.py (runs
                            it: a question or a decision), answer.py
                            (FleetAnswer, a result read as an answer), approval_state.py
                            (pending proposals, through the public snapshot API)
   models/                  bedrock.py (BedrockModel, credentials check)
   prompts/                 fleet_assistant.md (system prompt), loader.py
   tools/                   registry.py (the allow-list), validation.py
-    api/                   fleet_live, robot_registry, fleet_health, backend_client, records,
+    backend/               fleet_live, robot_registry, fleet_health, backend_client, records,
                            robot_access (caller check of the SQL and Kafka tools)
     sql/                   maintenance_history (tool), maintenance_store (fixed query),
                            propose_maintenance (interrupt tool), work_order_store (INSERT only)
-    streaming/             telemetry_trends (tool), kafka_reader, trend_math
+    kafka/                 telemetry_trends (tool), kafka_reader, trend_math
     mcp/                   mongodb.py (MCPClient for the official MongoDB MCP server)
   context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py
   hooks/                   tool_guard.py (allow-list + budget), audit_log.py,
                            mcp_result_wrapper.py (MCP results -> <tool_data>)
   memory/                  conversation_memory.py (SnapshotSessionManager + LocalFileStorage,
                            per-user lock), session_ids.py
-  mongo/                   apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents
+  mongo_setup/             apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents
   resilience/              retry.py (botocore + Strands retries), limits.py (turns, tokens, deadline)
-  db/                      apply.py (robofleet-fleet-agent-db), reader_role.py, writer_role.py,
+  postgres_setup/          apply.py (robofleet-fleet-agent-db), reader_role.py, writer_role.py,
                            migrations/, seed/
   evals/                   graders.py, runner.py, __main__.py
 evals/fleet_eval.jsonl     eval dataset
