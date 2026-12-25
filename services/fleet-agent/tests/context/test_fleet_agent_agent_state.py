@@ -317,7 +317,7 @@ def test_bytes_in_the_stored_state_reset_the_conversation(tmp_path: Path) -> Non
 
 
 def test_another_value_error_never_deletes_the_memory(tmp_path: Path) -> None:
-    # What Strands raises when the code changes its conversation manager: not a broken file.
+    # What Strands raises for a file saved with another manager class: not a broken file.
     assert run(tmp_path, [live(ROBOT_1)], DONE) == 200
     edit_snapshot(tmp_path, conversation_manager_state={"__name__": "AnotherManager"})
     before = snapshot_file(tmp_path).read_bytes()
