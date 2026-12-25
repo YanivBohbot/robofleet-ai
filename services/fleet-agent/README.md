@@ -190,6 +190,7 @@ POST /assistant/v1/chat/approve   {"interrupt_id": "<from needs_approval>", "dec
 - `interrupt_id` is opaque: send it back unchanged (at most 200 characters of `[A-Za-z0-9:._-]`).
 - `reject` needs no role: whoever got the proposal may decline it (nothing is written).
 - **Show `decision_outcome`, not `answer`, as the result.** It is built from what the tool did (`work_order_created: true` means the row exists), never from the model's text. It is present on every 200 of this route where the decision was applied. If the run fails AFTER the decision (model error, deadline), the route still answers 200 with it and a fixed `answer`: do not retry (a retry gets 404).
+- **After a 401 or 503 on this route, the proposal is still pending:** send the decision again (after a 401, with a new token). **After a 504, the outcome is unknown:** send the SAME decision again, never the opposite one. A 200 gives the outcome; a 404 means the proposal is no longer pending, so the decision was probably applied before the timeout. A 200 **without** `decision_outcome` means nothing was applied and the proposal is gone, usually because the backend refused the caller access to that robot or no longer knows it.
 - The role comes from the backend (`GET /api/v1/auth/me` → `{sub, role}`), asked at decision time inside the user's lock, never from the JWT claims. It fails closed (503 if the backend cannot answer).
 - The `summary` has its control and invisible format characters removed (Unicode `Cc`, `Cf`).
 - Render `summary` as plain text: it is model text.

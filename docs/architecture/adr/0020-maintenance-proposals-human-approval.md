@@ -87,12 +87,29 @@ Accepted:
 - **L6: PUBLIC keeps TEMP and CONNECT** on the database (see the residual risks).
 - The residual risks above (proposer = approver, injected data can prompt a proposal, snapshot files are trusted input).
 
-## Known defect (note of 2026-12-25)
+## Fixed defect (2026-12-25): a failure during a decision lost the proposal
 
-**A backend failure during a decision loses the proposal.** Found while the tool errors moved to middleware (`middleware/backend_errors.py`); the behaviour was the same before that change. Not fixed yet: it gets its own pull request.
+Found while the tool errors moved to middleware (`middleware/backend_errors.py`); older than that change. Fixed on 2026-12-25.
 
-- When the resumed tool's access check fails (the backend refuses the token, or gives no usable answer), the API answers 401 or 503. Strands stores the error as the tool's result with the cancelled run (strands 1.70.0 `event_loop/event_loop.py`, `set_pending_tool_results`).
-- The proposal still looks pending (chat answers 409), but the next decision replays that stored error instead of running the tool: it answers **200 without `decision_outcome`**, and **no work order is written**. A third decision gets 404. The user must ask for a new proposal.
-- It is never an unapproved write: the insert is not reached.
-- The resumed history then holds two results for one `toolUseId`. Whether Bedrock accepts that is **not checked**.
-- `tests/api/test_fleet_agent_approval.py` pins this behaviour, marked as a known defect.
+**What happened.** When the resumed tool's access check failed (the backend refused the token, or gave no usable answer), the API answered 401 or 503, but Strands had stored the error as the tool's completed result (strands 1.70.0 `event_loop/event_loop.py`, `set_pending_tool_results`). The next decision replayed that error instead of running the tool: 200 without `decision_outcome`, no work order, then 404. The request log said "approved". It was never an unapproved write.
+
+**The rule now** (`resume_fleet_agent` in `agents/run_agent.py`):
+
+| How the resume ends | The proposal |
+|---|---|
+| An error before the decision was applied (backend failure, deadline, hard timeout, model error) | **Still pending.** The user's memory goes back to what it was before the click, and the next decision really runs the tool |
+| Normally, but no decision was applied (the access check answered 403 or 404) | **Consumed**, as before: 200 without `decision_outcome`. Restoring it would trap the user, because a reject runs the same check. The log says `decision_not_applied` |
+| The decision was applied, then the run ended, with or without an error | Nothing changed: 200 with `decision_outcome` (M1, M2 above), except after the hard timeout (below) |
+
+**How.** `agent.take_snapshot(preset="session")` before the run; after the error, `agent.load_snapshot(before)` and `session_manager.save_snapshot(agent, is_latest=True)`. Strands' own save has already happened by then, and the user's lock is still held. If this save fails, a warning is logged and the first error is still the one the caller gets.
+
+**What remains:**
+
+- **The old behaviour is still possible in three cases:** the restoring save fails; the process dies between Strands' save and ours; the file was already damaged before this fix. The next decision then replays the stored error, as described above.
+- **Two results for one `toolUseId`.** Those same three cases are the only ones left where the model is sent two results for one proposal. Whether Bedrock accepts that is still **not checked**. Everywhere else the history holds exactly one result (checked with the scripted model, on every model call of these tests).
+- **A backend that never gives a usable answer for this robot blocks the user.** Every decision fails, a reject included, and chat answers 409 until the backend recovers. Before the fix, the second decision lost the proposal and so freed the user. The same happens when the access check answers 403 or 404 and the model then keeps failing: the run ends with an error, so the proposal comes back each time.
+- **After a 504, the caller does not know the outcome.** The hard timeout (the overall 30 s) also cuts a run whose decision was already applied, for example while the model writes the final answer: 504, but the row exists and the proposal is gone (the same decision sent again gets 404). Older than the fix, not changed by it.
+- **A hard timeout during the insert** may leave a row written while no decision was recorded. The caller gets 504 and the proposal stays pending. Approving again is correct (`ON CONFLICT DO NOTHING`), but rejecting answers `work_order_created: false` although the row exists. The insert runs in a thread that outlives the request, so the row may even appear after that reject was answered. This is older than the fix, which does not change it.
+- **Strands' own save fails after an applied decision** (disk full, for example). The caller gets the right `decision_outcome`, but the file still holds the proposal: chat answers 409, and a later reject would say `work_order_created: false` although the row exists. Older than the fix, found by its security review.
+
+Tests: `tests/api/test_fleet_agent_approval_failures.py`.
