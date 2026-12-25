@@ -101,7 +101,7 @@ def agent_run_problem(error: Exception, outcome: Outcome) -> Problem:
         return backend_problem(error, outcome, refused_outcome="token_refused_during_run")
     if isinstance(error, (StorageError, SnapshotException)):
         # The memory could not be read (while the agent was built) or saved (after the run).
-        # An unreadable snapshot at restore is already reset in `agents/create_agent.py`;
+        # An unreadable snapshot at restore is already reset in `agents/build_agent.py`;
         # what reaches here is a storage failure, or a snapshot that could not be written.
         outcome.error_class = type(error).__name__
         return Problem(503, "The assistant's memory is unavailable.", outcome="memory_unavailable")

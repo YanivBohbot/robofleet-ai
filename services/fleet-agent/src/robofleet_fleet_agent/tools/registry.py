@@ -1,6 +1,6 @@
 """The tool registry: the ONLY tools the agent may call, and the allow-list derived from it.
 
-`agents/create_agent.py` gives `ALL_TOOLS` to the agent, and `hooks/tool_guard.py` cancels any
+`agents/build_agent.py` gives `ALL_TOOLS` to the agent, and `hooks/tool_guard.py` cancels any
 call whose name is not allowed (defence in depth). Every tool in `ALL_TOOLS` is read-only.
 
 Strands concept: a tool is an `AgentTool` (what `@tool` and `MCPClient` both produce); the agent

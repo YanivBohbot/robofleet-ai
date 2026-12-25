@@ -35,23 +35,26 @@ src/<package>/
   config/                 settings from environment variables (pydantic-settings)
   api/                    HTTP layer (FastAPI): routes, schemas, auth, rate limits
   models/                 model factories (BedrockModel)
-  agents/                 one file per agent: model + prompt + tools + hooks + limits
+  agents/                 build_agent.py (assembles the Agent), run_agent.py (runs it), answer.py
   prompts/                system prompts as .md files, plus a loader
-  tools/
-    api/                  @tool functions calling our backend REST API with the caller's token
+  tools/                  one folder per data source
+    backend/              @tool functions calling our backend REST API with the caller's token
     sql/                  @tool functions on the agent's OWN database schema, fixed queries only
-    streaming/            read-only Kafka tools
+    kafka/                read-only Kafka tools
     mcp/                  MCP clients (and our own MCP servers)
   context/                context engineering: untrusted-data wrapping, history trimming
   memory/                 session and long-term memory (Strands session managers)
   hooks/                  HookProvider classes: audit log, tool guard, metrics
   resilience/             retries with backoff, turn/token/time limits
   guardrails/             deterministic checks before and after the model
+  postgres_setup/         offline setup command: the agent's own schema, roles and seed rows
+  mongo_setup/            offline setup command: MongoDB collections, demo documents and the MCP reader user
 evals/                    datasets and runners
 tests/                    mirrors src/, unit tests with fakes, integration tests with Testcontainers
 ```
 
-- **Every file starts with a header** (module docstring) that says what the file does and what role it plays in the overall architecture.
+- **Every file starts with a short header** (module docstring, about 8-15 lines, 20 at most): what the file does, a `Strands concept:` line saying what the Strands component does in the SDK (with the version checked), and 3-5 key points. Longer design notes go in `ARCHITECTURE.md`.
+- **Every file in `agents/` is at most 300 lines** (owner rule, 2026-12-24); keep the other files under it too.
 - Simple code: plain functions and small classes, no clever metaprogramming, explicit names, type hints everywhere (mypy strict, ruff).
 - Create a folder only when the current step needs it. No empty placeholders.
 - Keep `README.md` (how to run, env vars) and `ARCHITECTURE.md` (the path of a request, and which file shows which Strands concept) up to date.

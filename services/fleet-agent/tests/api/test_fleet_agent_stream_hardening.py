@@ -35,7 +35,7 @@ from fleet_agent_fakes import (
 from starlette.types import Message
 from strands.storage import LocalFileStorage
 
-from robofleet_fleet_agent.agents.create_agent import build_remembering_agent
+from robofleet_fleet_agent.agents.build_agent import build_remembering_agent
 from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
 from robofleet_fleet_agent.api.app import CHAT_STREAM_PATH
 from robofleet_fleet_agent.api.pipeline.chat_stream import LiveRun, drain_streams

@@ -1,6 +1,6 @@
 """Retries for Amazon Bedrock: what is retried, by whom, and how long it may take.
 
-Used by `models/bedrock.py` (the boto client) and `agents/create_agent.py` (the agent). Two
+Used by `models/bedrock.py` (the boto client) and `agents/build_agent.py` (the agent). Two
 bounded layers, each for a case the other cannot see, so both fit the 30 s request deadline:
 
 1. botocore (`bedrock_client_config`): `standard` mode, 3 attempts, jittered backoff for
