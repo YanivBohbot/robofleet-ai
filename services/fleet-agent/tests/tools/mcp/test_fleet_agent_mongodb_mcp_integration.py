@@ -15,19 +15,23 @@ documents and the read-only user; then these tests prove:
 - a real Strands agent (scripted model) calls `mongo_find` and `mongo_count` through the real
   server, and the model receives the results wrapped as tool data by the hook;
 - the question "How many major incidents does robot 3 have, and how many overall?" goes
-  through `mongo_collection-schema` and `mongo_count` (one count per filter).
+  through `mongo_collection-schema` and `mongo_count` (one count per filter);
+- when the Node.js process is killed, the next call restarts it and gets its answer.
 The server tests are skipped when Node.js or `pnpm install`'s copy of the package is missing.
 """
 
 import asyncio
 import json
+import os
 import shutil
+import signal
 import socket
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, cast
 
+import anyio
 import pytest
 from fleet_agent_fakes import ScriptedModel, final_answer, run_agent, tool_call
 from pymongo import MongoClient
@@ -36,12 +40,8 @@ from strands.tools.mcp import MCPClient
 from testcontainers.core.container import DockerContainer
 
 from robofleet_fleet_agent.mongo_setup.apply import apply_all
-from robofleet_fleet_agent.tools.mcp.mongodb import (
-    SERVER_ENTRY,
-    mongodb_client,
-    start_mcp_tools,
-    stop_mcp_client,
-)
+from robofleet_fleet_agent.tools.mcp.mongodb import SERVER_ENTRY, mongodb_server
+from robofleet_fleet_agent.tools.mcp.server import McpServer
 
 pytestmark = pytest.mark.integration
 
@@ -144,10 +144,14 @@ def test_the_reader_cannot_read_another_database(urls: Urls) -> None:
         client.other_db.things.find_one()
 
 
+def _server(urls: Urls) -> McpServer:
+    server = mongodb_server(urls.reader)
+    assert server is not None
+    return server
+
+
 def _client(urls: Urls) -> MCPClient:
-    client = mongodb_client(urls.reader)
-    assert client is not None
-    return client
+    return _server(urls).client
 
 
 @needs_server
@@ -202,8 +206,8 @@ def test_the_disabled_aggregate_cannot_write(urls: Urls) -> None:
 
 @needs_server
 def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
-    client = _client(urls)
-    tools = asyncio.run(start_mcp_tools(client))
+    server = _server(urls)
+    tools = asyncio.run(server.start())
     try:
         assert sorted(t.tool_name for t in tools) == [
             "mongo_collection-schema",
@@ -228,7 +232,7 @@ def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
         )
         answer, _request = run_agent(model, mcp_tools=tools)
     finally:
-        asyncio.run(stop_mcp_client(client))
+        asyncio.run(server.stop())
     assert answer.tools_used == ["mongo_find", "mongo_count"]
     found, counted = model.tool_results()
     assert found.startswith('<tool_data source="mcp:mongo_find">')
@@ -242,8 +246,8 @@ def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
 @needs_server
 def test_a_counting_question_uses_schema_and_count(urls: Urls) -> None:
     """The scripted model plays what Nova Lite is expected to do for this question."""
-    client = _client(urls)
-    tools = asyncio.run(start_mcp_tools(client))
+    server = _server(urls)
+    tools = asyncio.run(server.start())
     notes = {"connectionId": "preconfigured", "database": "fleet_agent"}
     notes["collection"] = "incident_notes"
     try:
@@ -264,10 +268,42 @@ def test_a_counting_question_uses_schema_and_count(urls: Urls) -> None:
             mcp_tools=tools,
         )
     finally:
-        asyncio.run(stop_mcp_client(client))
+        asyncio.run(server.stop())
     assert answer.tools_used == ["mongo_collection-schema", "mongo_count"]
     schema, counted, overall = model.tool_results()
     assert schema.startswith('<tool_data source="mcp:mongo_collection-schema">')
     assert '"severity":{"types":[{"bsonType":"String"}]}' in schema
     assert '"count":0' in counted
     assert '"count":2' in overall
+
+
+@needs_server
+def test_a_killed_server_is_restarted_by_the_next_call(
+    urls: Urls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The MCP SDK spawns the server with anyio's public `open_process` (mcp 2.3.0,
+    # `mcp/os/win32/utilities.py` and `mcp/client/stdio.py`): recording what it returns gives the
+    # pid of OUR child, so nothing else can be killed by mistake.
+    spawned: list[int] = []
+    open_process = anyio.open_process
+
+    async def recording(*args: Any, **kwargs: Any) -> Any:
+        process = await open_process(*args, **kwargs)
+        spawned.append(process.pid)
+        return process
+
+    monkeypatch.setattr(anyio, "open_process", recording)
+    server = _server(urls)
+    tools = asyncio.run(server.start())
+    count = {"connectionId": "preconfigured", "database": "fleet_agent"}
+    count["collection"] = "shift_reports"
+    try:
+        [first] = spawned
+        os.kill(first, getattr(signal, "SIGKILL", signal.SIGTERM))  # SIGTERM kills on Windows
+        model = ScriptedModel([tool_call("mongo_count", count)], [final_answer("Three.")])
+        run_agent(model, mcp_tools=tools, mcp_server=server)
+    finally:
+        asyncio.run(server.stop())
+    assert '"count":3' in model.tool_results()[0]
+    assert len(spawned) == 2
+    assert server.restarts == 1
