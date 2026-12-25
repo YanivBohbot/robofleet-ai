@@ -174,6 +174,10 @@ def test_a_failed_access_check_leaves_the_proposal_pending(
             "recent_robot_ids": [ROBOT],
             "current_site_id": "warehouse-1",
             "last_decision": None,
+            "watchlist_robot_ids": [],
+            "watchlist_is_cut": False,
+            "trend_minutes": None,
+            "preferences": {"answer_length": "normal", "language": "auto"},
         }
         asked = len(backend.robot_checks(ROBOT))
         backend.next_checks = list(checks)
