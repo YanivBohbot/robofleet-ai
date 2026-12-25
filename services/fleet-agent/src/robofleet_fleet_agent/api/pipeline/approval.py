@@ -8,6 +8,9 @@ user's id leaks nothing), and the agent's resume with the decision.
 - `decision_outcome` comes from the tool's own record, never from the model's text.
 - A run that fails AFTER the decision was applied still answers 200 with that outcome and a fixed
   text: a retry would find nothing pending (404) while the work order exists.
+- A run that fails BEFORE it answers the error, and the proposal is still pending
+  (`agents/run_agent.py`). A run that ends normally without a decision (the access check answered
+  403 or 404) consumes the proposal: 200 without `decision_outcome`, logged `decision_not_applied`.
 """
 
 from typing import TYPE_CHECKING
@@ -83,8 +86,22 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
         correlation_id,
         outcome,
         run_response(result, correlation_id, decision_outcome(fleet_request)),
-        result="needs_approval" if result.approval is not None else f"{body.decision}d",
+        result=_log_label(result, fleet_request.decision),
     )
+
+
+def _log_label(result: AgentAnswer, decided: Decision | None) -> str:
+    """The request log's outcome: what was applied, not what the request asked for."""
+    if result.approval is not None:
+        return "needs_approval"
+    return "decision_not_applied" if decided is None else _applied_label(decided)
+
+
+def _applied_label(decided: Decision) -> str:
+    """`approved` only when the row exists: an approved insert can still fail."""
+    if decided.decision == "reject":
+        return "rejected"
+    return "approved" if decided.work_order_created else "approved_not_saved"
 
 
 def _decided_after_error(
@@ -103,5 +120,5 @@ def _decided_after_error(
             correlation_id=correlation_id,
             decision_outcome=decision_outcome(fleet_request),
         ),
-        result=f"{decided.decision}d_after_error",
+        result=f"{_applied_label(decided)}_after_error",
     )
