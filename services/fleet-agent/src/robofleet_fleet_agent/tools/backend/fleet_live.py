@@ -8,6 +8,8 @@ Strands concept: `@tool(context=True)`. The decorator builds the tool's JSON sch
 signature and the docstring (the `Args:` section becomes the parameter descriptions); the
 `tool_context` parameter is injected by Strands and is NOT part of the schema, so the model
 cannot see or fill it (strands 1.70.0, `strands/tools/decorator.py`).
+
+- No `except` for a backend error here: it is raised, and `middleware/backend_errors.py` maps it.
 """
 
 from typing import Any
@@ -17,13 +19,6 @@ from strands import ToolContext, tool
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
 from ..validation import normalize_robot_id
-from .backend_client import (
-    BackendAuthError,
-    BackendForbiddenError,
-    BackendRejectedError,
-    BackendUnavailableError,
-)
-from .backend_failure import forbidden_tool_error, stop_for_backend_failure
 from .records import (
     ASCII_ID_PATTERN,
     TIMESTAMP_PATTERN,
@@ -82,16 +77,9 @@ async def get_fleet_live_state(
     site, ok = optional_ascii_id(site_id)
     if not ok:
         return render_tool_error(FLEET_LIVE_SOURCE, "invalid site_id format")
-    try:
-        body = await request.backend.fleet_live(
-            token=request.token, correlation_id=request.correlation_id, site_id=site
-        )
-    except BackendRejectedError:
-        return render_tool_error(FLEET_LIVE_SOURCE, "the backend rejected the parameters")
-    except BackendForbiddenError:
-        return forbidden_tool_error(FLEET_LIVE_SOURCE)
-    except (BackendAuthError, BackendUnavailableError) as error:
-        return stop_for_backend_failure(request, tool_context, error, FLEET_LIVE_SOURCE)
+    body = await request.backend.fleet_live(
+        token=request.token, correlation_id=request.correlation_id, site_id=site
+    )
     return render_tool_data(FLEET_LIVE_SOURCE, fleet_live_data(body), list_key="robots")
 
 
@@ -112,16 +100,9 @@ async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str 
             "invalid robot_id format: expected an id like rbt-sim-amr-0003",
         )
     source = f"GET /api/v1/robots/{candidate}/live"
-    try:
-        body = await request.backend.robot_live(
-            token=request.token, correlation_id=request.correlation_id, robot_id=candidate
-        )
-    except BackendRejectedError:
-        return render_tool_error(source, "the backend rejected the robot_id")
-    except BackendForbiddenError:
-        return forbidden_tool_error(source)
-    except (BackendAuthError, BackendUnavailableError) as error:
-        return stop_for_backend_failure(request, tool_context, error, source)
+    body = await request.backend.robot_live(
+        token=request.token, correlation_id=request.correlation_id, robot_id=candidate
+    )
     if body is None:
         return render_tool_error(source, f"robot not found: no registered robot {candidate}")
     clean = sanitize_live_state(body)

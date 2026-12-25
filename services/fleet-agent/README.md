@@ -46,7 +46,7 @@ curl -s -X POST http://127.0.0.1:8100/assistant/v1/chat \
 
 `$TOKEN` is a backend access token (`POST /api/v1/auth/login`). Every role can ask questions. The API tools call the backend with the caller's token, so they see only what that token may see. The SQL and Kafka tools read stores the backend does not guard (the agent's own table, the telemetry topic), so before reading anything about a robot they ask the backend `GET /api/v1/robots/{robot_id}` with the caller's token, and read nothing on a 403 or 404. Today every backend role may read every robot, so this check changes no answer yet; a future per-site rule in the backend will apply here without a change.
 
-Errors: 401 (`WWW-Authenticate: Bearer`) for a missing or refused token, **403** for a valid token whose role the backend refuses, 429 for the rate limits, 503 if the backend or Bedrock is down, 504 on the 30 s deadline.
+Errors: 401 (`WWW-Authenticate: Bearer`) for a missing or refused token, **403** for a valid token whose role the backend refuses, 429 for the rate limits, 503 if the backend or Bedrock is down, 504 on the 30 s deadline. A network error, a timeout or a 5xx of the backend during a read-only tool call is retried once before the 503; any other bad answer, a refused token and a maintenance proposal are never retried ([ARCHITECTURE.md](ARCHITECTURE.md), section 4.11).
 
 ### Live progress (streaming)
 
@@ -280,6 +280,9 @@ src/robofleet_fleet_agent/
   context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py
   hooks/                   tool_guard.py (allow-list + budget), audit_log.py,
                            mcp_result_wrapper.py (MCP results -> <tool_data>)
+  middleware/              backend_errors.py (wraps a tool call: maps backend errors, one retry).
+                           A hook can also change a result or ask for a retry, but its retry fires
+                           the Before/After hooks again; middleware retries inside one hook pair
   memory/                  conversation_memory.py (SnapshotSessionManager + LocalFileStorage,
                            per-user lock), session_ids.py
   mongo_setup/             apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents

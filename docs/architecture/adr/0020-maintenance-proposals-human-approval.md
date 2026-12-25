@@ -86,3 +86,13 @@ No critical or high finding. Fixed:
 Accepted:
 - **L6: PUBLIC keeps TEMP and CONNECT** on the database (see the residual risks).
 - The residual risks above (proposer = approver, injected data can prompt a proposal, snapshot files are trusted input).
+
+## Known defect (note of 2026-12-25)
+
+**A backend failure during a decision loses the proposal.** Found while the tool errors moved to middleware (`middleware/backend_errors.py`); the behaviour was the same before that change. Not fixed yet: it gets its own pull request.
+
+- When the resumed tool's access check fails (the backend refuses the token, or gives no usable answer), the API answers 401 or 503. Strands stores the error as the tool's result with the cancelled run (strands 1.70.0 `event_loop/event_loop.py`, `set_pending_tool_results`).
+- The proposal still looks pending (chat answers 409), but the next decision replays that stored error instead of running the tool: it answers **200 without `decision_outcome`**, and **no work order is written**. A third decision gets 404. The user must ask for a new proposal.
+- It is never an unapproved write: the insert is not reached.
+- The resumed history then holds two results for one `toolUseId`. Whether Bedrock accepts that is **not checked**.
+- `tests/api/test_fleet_agent_approval.py` pins this behaviour, marked as a known defect.

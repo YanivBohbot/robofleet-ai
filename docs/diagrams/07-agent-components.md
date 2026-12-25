@@ -69,6 +69,7 @@ flowchart TD
 | `prompts/` | System prompt as a Markdown file, header comment stripped | `system_prompt` | `fleet_assistant.md`, `loader.py` |
 | `models/` | The shared Bedrock model (Nova Lite, temperature 0.1, 800 output tokens) | `BedrockModel` | `bedrock.py` |
 | `hooks/` | Allow-list and tool budget before each call; one audit line after each call | `HookProvider`, `BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent` | `tool_guard.py`, `audit_log.py` |
+| `middleware/` (since 2026-12-25, not drawn above) | Wraps each call of our own tools: maps backend errors, retries a transient failure once inside one pair of hooks | `Agent.add_middleware`, `ExecuteToolStage` | `backend_errors.py` |
 | `context/` | Caller token and data sources per request; cleaned history; untrusted-data wrapping | `invocation_state` / `ToolContext`, `SlidingWindowConversationManager` | `request_context.py`, `conversation.py`, `tool_data.py` |
 | `resilience/` | Turns, tokens and structured-output attempts; deadline; Bedrock retries | `Limits`, `cancel_signal`, `ModelRetryStrategy` | `limits.py`, `retry.py` |
 | `tools/backend/` | 4 tools over the backend's GET endpoints with the caller's token; the robot access check | `@tool(context=True)` | `fleet_live.py`, `robot_registry.py`, `fleet_health.py`, `backend_client.py`, `robot_access.py` |
@@ -77,7 +78,7 @@ flowchart TD
 | `postgres_setup/` | `robofleet-fleet-agent-db`: migration, seed and the read-only role. The only writer of the `fleet_agent` schema | none | `apply.py`, `reader_role.py`, `migrations/`, `seed/` |
 | `evals/` | Calls the running agent over HTTP like the dashboard and grades the answers without an LLM judge | none | `runner.py`, `graders.py`, `evals/fleet_eval.jsonl` |
 
-Each Strands API in this table was checked in the installed package `strands-agents` 1.69.0: `strands/agent/agent.py` (`Agent`, `invoke_async(invocation_state, limits, cancel_signal)`, `structured_output_model`), `strands/hooks/events.py` (`BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent`), `strands/types/agent.py` (`Limits`), `strands/event_loop/_retry.py` (`ModelRetryStrategy`), `strands/agent/conversation_manager/sliding_window_conversation_manager.py`, and `strands/types/tools.py` (`invocation_state`).
+Each Strands API in this table was checked in the installed package `strands-agents` 1.69.0: `strands/agent/agent.py` (`Agent`, `invoke_async(invocation_state, limits, cancel_signal)`, `structured_output_model`), `strands/hooks/events.py` (`BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent`), `strands/types/agent.py` (`Limits`), `strands/event_loop/_retry.py` (`ModelRetryStrategy`), `strands/agent/conversation_manager/sliding_window_conversation_manager.py`, and `strands/types/tools.py` (`invocation_state`). The `middleware/` row was checked in 1.70.0: `strands/middleware/stages.py`.
 
 ## Source of truth
 

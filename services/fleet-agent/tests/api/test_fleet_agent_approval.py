@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from botocore.exceptions import EndpointConnectionError
 from fleet_agent_fakes import (
     FakeBackend,
@@ -459,4 +460,39 @@ def test_a_malformed_stored_proposal_resets_the_conversation_instead_of_500(
     assert response.status_code == 200
     assert response.json()["answer"] == "Robot 4 is fine."
     assert stale.status_code == 404
+    assert store.orders == []
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_backend_outage_during_the_resume_is_503_and_writes_nothing(
+    tmp_path: Path, decision: str
+) -> None:
+    # The resume re-runs the tool from the top, access check included. The check is made once
+    # (the proposal tool is never retried) and the answer is 503.
+    model = ScriptedModel(propose(), [final_answer("The backend was unavailable.")])
+    store = FakeWorkOrderStore()
+    fake = backend(alice="ADMIN")
+    with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
+        pending = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"]
+        asked = len(fake.robot_checks("rbt-sim-amr-0005"))
+        fake.fail_next = 1
+        response = decide(client, ALICE, pending["interrupt_id"], decision)
+        assert len(model.calls) == 1  # the 503 came before any second model call
+        blocked = ask(client, ALICE, "And robot 4?")
+        # KNOWN DEFECT, pinned and not wanted: Strands stored the tool's error result with the
+        # cancelled run (`set_pending_tool_results`, strands 1.70.0 `event_loop/event_loop.py`)
+        # and replays it, so a second decision never runs the tool and the proposal is lost.
+        second = decide(client, ALICE, pending["interrupt_id"], decision)
+        checks = len(fake.robot_checks("rbt-sim-amr-0005")) - asked
+        third = decide(client, ALICE, pending["interrupt_id"], decision)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "The fleet backend is unavailable."
+    assert "decision_outcome" not in response.json()
+    assert blocked.status_code == 409
+    assert blocked.json()["needs_approval"] == pending
+    assert second.status_code == 200
+    assert "decision_outcome" not in second.json()
+    assert third.status_code == 404
+    assert checks == 1
     assert store.orders == []

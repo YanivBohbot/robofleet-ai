@@ -18,13 +18,6 @@ from strands import ToolContext, tool
 
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
-from .backend_client import (
-    BackendAuthError,
-    BackendForbiddenError,
-    BackendRejectedError,
-    BackendUnavailableError,
-)
-from .backend_failure import forbidden_tool_error, stop_for_backend_failure
 from .fleet_live import FLEET_LIVE_SOURCE, fleet_live_data, optional_ascii_id
 
 BATTERY_CRITICAL_PERCENT = 15.0
@@ -109,16 +102,9 @@ async def get_maintenance_watchlist(
     site, ok = optional_ascii_id(site_id)
     if not ok:
         return render_tool_error(FLEET_LIVE_SOURCE, "invalid site_id format")
-    try:
-        body = await request.backend.fleet_live(
-            token=request.token, correlation_id=request.correlation_id, site_id=site
-        )
-    except BackendRejectedError:
-        return render_tool_error(FLEET_LIVE_SOURCE, "the backend rejected the parameters")
-    except BackendForbiddenError:
-        return forbidden_tool_error(FLEET_LIVE_SOURCE)
-    except (BackendAuthError, BackendUnavailableError) as error:
-        return stop_for_backend_failure(request, tool_context, error, FLEET_LIVE_SOURCE)
+    body = await request.backend.fleet_live(
+        token=request.token, correlation_id=request.correlation_id, site_id=site
+    )
     live = fleet_live_data(body)
     entries = watchlist(live["robots"])
     data = {

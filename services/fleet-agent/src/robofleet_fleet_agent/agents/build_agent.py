@@ -1,8 +1,8 @@
 """Build the Strands `Agent` of one request, fresh or restored from the user's memory.
 
 Called by `agents/run_agent.py` for each question or decision. Everything an agent is made of is
-assembled here (model, prompt, tools, hooks, conversation manager, structured output, retries,
-session manager); the parameter-by-parameter map is in `ARCHITECTURE.md`, section 4.5.
+assembled here (model, prompt, tools, hooks, middleware, conversation manager, structured output,
+retries, session manager); the parameter-by-parameter map is in `ARCHITECTURE.md`, section 4.5.
 
 Strands concept: the `Agent` constructor. A Strands agent keeps its own `messages` and refuses
 concurrent calls, so each request gets a NEW agent; only the model is shared. With a
@@ -20,6 +20,7 @@ import functools
 from collections.abc import Sequence
 
 from strands import Agent
+from strands.middleware import ExecuteToolStage
 from strands.models import Model
 from strands.session import SnapshotSessionManager
 from strands.types.content import Messages
@@ -35,10 +36,11 @@ from ..context.conversation import (
 from ..hooks.audit_log import AuditLog
 from ..hooks.mcp_result_wrapper import McpResultWrapper
 from ..hooks.tool_guard import ToolGuard
+from ..middleware.backend_errors import BackendErrorMiddleware
 from ..prompts.loader import load_prompt
 from ..resilience.retry import model_retry_strategy
 from ..tools.mcp.mongodb import PROMPT_NOTE as MCP_PROMPT_NOTE
-from ..tools.registry import ALL_TOOLS, PROPOSAL_TOOL, allowed_tool_names
+from ..tools.registry import ALL_TOOLS, ALLOWED_TOOL_NAMES, PROPOSAL_TOOL, allowed_tool_names
 from .answer import ANSWER_TOOL_NAME, FleetAnswer
 from .approval_state import interrupt_state_ok
 
@@ -65,7 +67,7 @@ def build_fleet_agent(
     mcp_names = frozenset(tool.tool_name for tool in mcp_tools)
     proposal = [PROPOSAL_TOOL] if propose else []
     allowed = allowed_tool_names(mcp_tools, propose=propose)
-    return Agent(
+    agent = Agent(
         model=model,
         messages=history,
         tools=[*ALL_TOOLS, *proposal, *mcp_tools],
@@ -85,6 +87,12 @@ def build_fleet_agent(
         agent_id=AGENT_ID,
         session_manager=session_manager,
     )
+    # `Agent.__init__` has no middleware parameter: it is added on the built agent.
+    agent.add_middleware(
+        ExecuteToolStage,
+        BackendErrorMiddleware(own=allowed - mcp_names, retryable=ALLOWED_TOOL_NAMES),
+    )
+    return agent
 
 
 async def build_remembering_agent(

@@ -86,7 +86,7 @@ async def propose_maintenance(
     # Set before the first `await`: Strands runs a turn's tool calls concurrently by default
     # (ConcurrentToolExecutor), so two calls in one turn must not both pass the check above.
     request.proposal_made = True
-    denied = await robot_access_error(request, tool_context, candidate, SOURCE)
+    denied = await robot_access_error(request, candidate, SOURCE)
     if denied is not None:
         return denied
 

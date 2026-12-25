@@ -98,6 +98,7 @@ flowchart TD
 - **Soft stops inside the run** (the model gets an error result and the run goes on):
   - a tool outside the allow-list, or past the 6-call budget, is cancelled by `ToolGuard` with `BeforeToolCallEvent.cancel_tool` (15);
   - a robot the caller may not see (403) or that does not exist (404): the SQL or Kafka tool reads nothing (16);
+  - a network error, a timeout or a 5xx of the backend is tried once more for a read-only tool, and stops the run only if it fails again (16; not drawn, `middleware/backend_errors.py`);
   - a database or Kafka outage: the tool answers "unavailable right now" as data (16).
 - **Order note:** this order comes from the code. The per-token limit (2) runs before the body is read and before the deadline. The pre-auth limit (5) runs only on a token-cache miss. History cleaning (11) runs after the credential and budget checks. Escaping `<` `>` and wrapping earlier assistant turns in `unverified_history` happen when step 13 builds the agent's messages (`context/conversation.py`).
 
@@ -114,7 +115,7 @@ Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths update
 - [`agents/run_agent.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/run_agent.py), [`agents/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/answer.py)
 - [`models/bedrock.py`](../../services/fleet-agent/src/robofleet_fleet_agent/models/bedrock.py), [`resilience/limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/resilience/limits.py), [`resilience/retry.py`](../../services/fleet-agent/src/robofleet_fleet_agent/resilience/retry.py)
 - [`hooks/tool_guard.py`](../../services/fleet-agent/src/robofleet_fleet_agent/hooks/tool_guard.py), [`hooks/audit_log.py`](../../services/fleet-agent/src/robofleet_fleet_agent/hooks/audit_log.py)
-- [`tools/backend/robot_access.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`tools/backend/backend_failure.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/backend_failure.py), [`tools/validation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/validation.py)
+- [`tools/backend/robot_access.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`middleware/backend_errors.py`](../../services/fleet-agent/src/robofleet_fleet_agent/middleware/backend_errors.py) (since 2026-12-25; it replaced `tools/backend/backend_failure.py`), [`tools/validation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/validation.py)
 - [`services/fleet-agent/ARCHITECTURE.md`](../../services/fleet-agent/ARCHITECTURE.md), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)
 
 ## Status notes

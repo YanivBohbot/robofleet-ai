@@ -24,6 +24,10 @@ BACKEND_TIMEOUT_S = 3.0
 # A live snapshot holds at most 2,000 robots (openapi listLiveStates), about 600 KB of JSON.
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
+# What a second try may fix: no connection, a timeout, a connection the backend dropped
+# (httpx 0.29.0 `RemoteProtocolError`, e.g. an idle one closed by a restart).
+TRANSIENT_HTTP_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+
 _log = get_logger("backend")
 
 
@@ -39,12 +43,20 @@ class BackendForbiddenError(BackendError):
     """The backend answered 403: the token is valid, but its role may not read this resource.
 
     Deliberately NOT a `BackendAuthError`: a valid token must not be reported as a bad one. The
-    API answers 403 when it happens on the token check; a tool reports "forbidden" to the model
-    and the run goes on (it never stops the request the way a 401 or an outage does)."""
+    API answers 403 when it happens on the token check; during a tool call the model is told
+    "forbidden" (`middleware/backend_errors.py`) and the run goes on (it never stops the request
+    the way a 401 or an outage does)."""
 
 
 class BackendUnavailableError(BackendError):
-    """Network error, timeout, 5xx, an unexpected status or an unreadable body."""
+    """No usable answer: an unexpected status, an unreadable body, or `BackendTransientError`."""
+
+
+class BackendTransientError(BackendUnavailableError):
+    """The backend did not answer (network error, timeout) or answered 5xx: it may recover.
+
+    The only failure `middleware/backend_errors.py` tries again. The others (an unexpected status,
+    an unreadable or oversized body) would most likely fail the same way."""
 
 
 class BackendRejectedError(BackendError):
@@ -97,7 +109,11 @@ class BackendClient:
                 "backend call failed",
                 extra={"fields": {"path": path, "error_class": type(error).__name__}},
             )
-            raise BackendUnavailableError(f"GET {path}: {type(error).__name__}") from None
+            message = f"GET {path}: {type(error).__name__}"
+            if isinstance(error, TRANSIENT_HTTP_ERRORS):
+                raise BackendTransientError(message) from None
+            # A bug or a bad setting (InvalidURL, RuntimeError...): it would fail the same way.
+            raise BackendUnavailableError(message) from None
 
         status = response.status_code
         if status == 401:
@@ -110,7 +126,8 @@ class BackendClient:
             raise BackendRejectedError(f"GET {path}: 400")
         if status != 200:
             _log.warning("backend error status", extra={"fields": {"path": path, "status": status}})
-            raise BackendUnavailableError(f"GET {path}: {status}")
+            unavailable = BackendTransientError if status >= 500 else BackendUnavailableError
+            raise unavailable(f"GET {path}: {status}")
         if len(response.content) > MAX_RESPONSE_BYTES:
             raise BackendUnavailableError(f"GET {path}: response too large")
         try:
