@@ -42,7 +42,7 @@
 |          McpRestartMiddleware (each one for its own tool names);                        |
 |          InvokeModelStage.Input -> add_display_preferences (when the memory is on),     |
 |        session_manager=SnapshotSessionManager (when the memory is on),                 |
-|        conversation_manager=SlidingWindow, retry_strategy=ModelRetryStrategy)         |
+|        context_manager=ContextManager, retry_strategy=ModelRetryStrategy)              |
 |  stream_async(message, invocation_state={"fleet_request": FleetRequest(token, ...)},  |
 |               limits={turns 8, total_tokens 90k}, cancel_signal=Deadline)             |
 |                                                                                       |
@@ -186,13 +186,13 @@ No model text is streamed: the answer is the `FleetAnswer` tool's input, and sho
 | Plugin (`Agent(plugins=[...])`): `ContextInjector(render_content, name=..., trigger=<predicate>)`, `InjectionContext` (`messages`, `agent`), the stored `injected` block and what a model without temporary messages receives | `context/turn_context.py`, `agents/build_agent.py` | `strands/vended_plugins/context_injector/plugin.py`, `strands/injection/types.py`, `strands/models/_model_proxy.py` (`_render_injected_blocks`), `strands/tools/structured_output/` (`DEFAULT_STRUCTURED_OUTPUT_PROMPT`) |
 | Middleware on the model call (`Agent.add_middleware(InvokeModelStage.Input, handler)`; the handler returns `context.replace(system_prompt=...)` for ONE call; the agent's own prompt and the snapshot do not change) | `context/display_preferences.py`, `agents/build_agent.py` | `strands/middleware/stages.py` (`InvokeModelContext`), `strands/middleware/types.py` |
 | A tool that writes `agent.state` (`tool_context.agent`), as in the docs' "Using State in Tools" | `tools/state/user_preference.py` | `strands/types/tools.py` (`ToolContext.agent`) |
-| Conversation manager (`SlidingWindowConversationManager`; with the memory, its window bounds what each question re-sends) | `context/conversation.py` | `strands/agent/conversation_manager/sliding_window_conversation_manager.py` |
+| Context manager (`ContextManager(strategies=[Offload.drop("*").when(preserve_recent=N)], archive=False)`; with the memory, it bounds what each question re-sends) | `context/conversation.py` | `strands/context_manager/`, `strands/_context_manager/context_manager.py`, `strands/_context_manager/strategies/offload/` |
 | `callback_handler=None` (no stdout streaming) | `agents/build_agent.py` | `strands/agent/agent.py`, `strands/handlers/callback_handler.py` |
 | `Model` interface (`stream` events) for the tests' scripted model | `tests/fleet_agent_fakes.py` | `strands/models/model.py` |
 | Telemetry (spans through the global OTel provider, never exported here) | `main.py`, `config/tracing_guard.py` | `strands/telemetry/tracer.py`, `strands/telemetry/config.py` |
 | Exceptions mapped to HTTP | `api/contract/error_mapping.py` (called from `api/pipeline/chat_pipeline.py`) | `strands/types/exceptions.py` |
 
-**`conversation_manager` is deprecated in strands 1.70.0 and kept on purpose (2026-12-24, owner decision).** Passing it now emits a `DeprecationWarning` (`strands/_context_manager/context_manager.py`); it still works and is removed in 2.0.0, which has no date yet. The replacement, `context_manager` (`strands.context_manager`, `Offload` strategies and the `"auto"` / `"agentic"` presets), trims by tokens and context utilization, and `"auto"` summarizes with extra model calls: there is no "keep the last 20 messages" window, which ADR-0019 relies on to bound what each question re-sends. The docs also warn that resuming a session saved under a sliding window with `context_manager` set can fail, and every user's memory is such a session. So the migration moves to the "Summarizing memory" step of the [next-features plan](../../docs/roadmap/fleet-agent-next-plan.md), with a resume test of an existing snapshot. The warning stays visible in the test output as a reminder.
+**`context_manager` replaced the deprecated `conversation_manager` on 2026-12-25** (Implemented, and checked in one conversation with the real Nova Lite: results in ADR-0019). The trimming is still a count of messages, with no summary and no extra model call. Section 4.5 says what the model receives.
 
 Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capable tools), multi-agent patterns (Graph, Swarm), and Bedrock Guardrails (MCP clients and a session manager arrived in A2, ADR-0019). The deterministic pre-check plays the guardrail's role at no cost.
 
@@ -323,7 +323,7 @@ Agent(
                                + propose_maintenance when it can be resumed (ADR-0020)
     hooks                   -> hooks/tool_guard.py, hooks/audit_log.py, hooks/mcp_result_wrapper.py,
                                hooks/model_calls.py
-    conversation_manager    -> context/conversation.py (SlidingWindowConversationManager)
+    context_manager         -> context/conversation.py (keep the 20 most recent messages)
     structured_output_model -> agents/answer.py (FleetAnswer)
     retry_strategy          -> resilience/retry.py
     session_manager         -> memory/conversation_memory.py (when the memory is on)
@@ -340,9 +340,20 @@ With a session manager, Strands restores the user's last snapshot at the end of 
 - the system prompt is set again from `prompts/`: a snapshot also stores it (`SnapshotSessionManager._capture`, `include=["system_prompt"]`), and `Agent.load_snapshot` would otherwise let the stored copy win;
 - an unanswered question at the end is dropped: a failed run (model error, deadline) is still saved (`AfterInvocationEvent` runs in a `finally`), and Bedrock refuses two user turns in a row for some models (`strands/models/bedrock.py`, `_separate_tool_result_turns`);
 - an agent state that is not a JSON object (an edited file) resets the conversation too: `load_snapshot` accepts any JSON value there, and every later `agent.state.get(key)` would fail (`_is_usable`);
-- an unreadable snapshot, or an unusable interrupt state (`agents/approval_state.py` `interrupt_state_ok`), is deleted and the conversation starts afresh. A state that holds Strands' encoded bytes counts as unreadable: `load_snapshot` raises a plain `ValueError` for it. `build_remembering_agent` recognizes it by the start of its message and lets every other `ValueError` through, because a changed conversation manager class raises one too, and that must not delete anybody's memory. If Strands rewords the message, that user gets a 500 and keeps the file; a test would show it first.
+- an unreadable snapshot, or an unusable interrupt state (`agents/approval_state.py` `interrupt_state_ok`), is deleted and the conversation starts afresh. A state that holds Strands' encoded bytes counts as unreadable: `load_snapshot` raises a plain `ValueError` for it. `build_remembering_agent` recognizes it by the start of its message and lets every other `ValueError` through, because a snapshot saved with another manager class raises one too (this is why the session id became `u2-`, ADR-0019), and that must not delete anybody's memory. If Strands rewords the message, that user gets a 500 and keeps the file; a test would show it first;
+- a tool result at the end gets a short assistant message after it, "Tool result received." Every answer ends with a tool result, because `FleetAnswer` is a tool. When the context manager removes messages, it also merges two user messages in a row (`repair_alternation`): the tool result and the next question would become one message. The note and the hints of section 4.14 would then be lost, and Bedrock may refuse such a message (ADR-0019). Not added while a proposal is pending (section 4.6, "One result per `toolUseId`").
 
-What is re-sent is bounded by the conversation manager's window (`MEMORY_WINDOW_MESSAGES`, applied before each save).
+**What is re-sent.** Before each model call, the context manager removes the messages older than the 20 most recent (`MEMORY_RECENT_MESSAGES`):
+
+```
+the user's first message | [Dropped: earlier messages, ~N tokens] + the 20 most recent messages
+```
+
+- At most 21 messages, or 23 when the current question is older than the 20 most recent (a long run, then an approved proposal, which starts the 8 turns again): the question is kept, between two markers.
+- A tool call and its result always leave together. The marker is replaced each time, so there is never one per question.
+- When the model answers "too long", Strands removes a fifth of the messages and calls again, at most 3 times per turn. (In the 23-message case it may only replace the marker, so these calls can send almost the same request.) These calls are not counted as turns; the deadline stops them. Then: 503.
+- Once the window is full, each call changes the start of the conversation, so the prompt cache misses on the messages. The system prompt keeps its own cache point. Measured in one conversation: about 5,000 tokens read from the cache per call before, about 1,800 after. The old manager showed the same drop (to about 1,700).
+- Without the memory: the same with 40 messages, which a request never reaches (10 history items, 8 turns).
 
 ### 4.6 Interrupts: proposal, decision, resume (`agents/run_agent.py`, `agents/approval_state.py`, `tools/sql/propose_maintenance.py`)
 
@@ -361,7 +372,7 @@ Section 1b gives the flow. This service is the docs' `server(prompt)` of "Interr
   4. The original error goes on to the API. If step 3 fails, only a warning is logged ("memory not restored after a failed decision", with the error class).
 - **The undo also takes `agent.state` back**, and that is right: the robot of the proposal was confirmed, and stored, before the interrupt, so `before` already has it. `last_decision` goes back to the previous one, since nothing was decided. A decision that WAS applied is kept, also when the model fails after it.
 - A run that ends normally without a decision (access check 403 or 404) is not undone: a reject runs the same check, so the user could never get rid of the proposal. The request log says `decision_not_applied` (`api/pipeline/approval.py`).
-- **One result per `toolUseId`.** With the undo, the model gets exactly one result for a proposal. Two are still possible when step 3 failed, when the process died between steps 2 and 3, or with a file damaged before the fix; whether Bedrock accepts that is not checked (the tests use a scripted model).
+- **One result per `toolUseId`.** With the undo, the model gets exactly one result for a proposal. When step 3 failed, or when the process died between steps 2 and 3, the file holds the failed run's tool result while the proposal is still pending. `build_remembering_agent` then removes that message, because the next decision adds it again (tested). That decision only replays the stored error: nothing is written, and the user must ask for a new proposal.
 
 ### 4.7 The history: pre-check and cleaning (`guardrails/refusal.py`, `context/conversation.py`)
 
@@ -445,7 +456,7 @@ The three forms of the Strands docs ("State Management"):
 | What it holds here | the conversation: questions, tool calls, results, answers | `FleetState` | `FleetRequest`: the caller's token, the clients, what the tools did |
 | Does the model see it? | yes, at each call | never the store itself; a short summary, next to a new question (section 4.14) | no |
 | Who writes it? | the user, the model, the tools, Strands | our code only | our code; Strands adds keys of its own (`request_state`) |
-| How long does it live? | saved in the user's snapshot, cut to the window | saved in the user's snapshot | one request, never saved |
+| How long does it live? | saved in the user's snapshot, cut to the first message and the recent ones | saved in the user's snapshot | one request, never saved |
 | What may enter? | untrusted text, wrapped and capped | small JSON values our code has checked | any Python object, secrets included |
 
 With the memory off there is no snapshot: `agent.state` then lives for one request, and nothing shows it to the model.
@@ -498,12 +509,12 @@ The watchlist is for "propose maintenance for the first one", the trend for "and
 
 It is written by the official `ContextInjector` plugin, which replaces our hand-made text block (2026-12-25). What the plugin does, from its source:
 
-- **It stores an `injected` block** in the user's message. A model with "temporary messages" (some Claude models) gets each one as a system message. **Every other model, Amazon Nova included, gets only the injected text of the latest user message**, as plain text (`_render_injected_blocks`). So old notes do not pile up in what Nova reads. (A snapshot saved before this change holds the old note as plain text: it leaves with the 20-message window, and rule 9 treats it as plain text.)
+- **It stores an `injected` block** in the user's message. A model with "temporary messages" (some Claude models) gets each one as a system message. **Every other model, Amazon Nova included, gets only the injected text of the latest user message**, as plain text (`_render_injected_blocks`). So old notes do not pile up in what Nova reads. (A snapshot saved before this change holds the old note as plain text: such a file is no longer read since the session id became `u2-`.)
 - **Nova therefore sees the block on the first model call of a question only.** After a tool round, the latest user message is the tool result, which has none. This is a change: the old note stayed visible for the whole run. It is the first call that needs it, the one where the model chooses between a tool and its memory. The rules that must hold on every call are in the system prompt (rules 7 and 9).
 - **Why not `trigger="everyTurn"`.** The note would then follow each fresh tool result with "do not reuse an earlier answer or tool result": an invitation to call the tools in a loop.
 - **Why our own trigger.** When the model ends with plain text, Strands adds a user message to force `FleetAnswer`, and the default trigger (`userTurn`) fires for it. `is_new_question` leaves that message out, by its text (`DEFAULT_STRUCTURED_OUTPUT_PROMPT`). A resumed decision starts from a tool result, so nothing is added there either.
 - **The text cannot change during a run.** It is rendered once, before any tool runs, then stored: a retry sends the stored block, even if a tool has changed the state.
-- **Prompt cache.** Strands puts Nova's cache point after the question and before the injected text, so the second call of a run finds the same prefix (checked offline on the formatted request; the hit rate is not measured).
+- **Prompt cache.** Strands puts Nova's cache point after the question and before the injected text, so the second call of a run finds the same prefix, until the window is full (section 4.5) (checked offline on the formatted request; the hit rate is not measured).
 - **Cost.** No extra model call. The example adds about 500 characters to one call per question, and the same to the snapshot file for each remembered question.
 - **Errors.** If the rendering fails, Strands logs a warning (its arguments are dropped by `config/json_logs.py`) and the question goes on without the block.
 
@@ -548,7 +559,7 @@ Keep every answer short: one or two sentences. Never leave out missing data, a r
 
 | Event | The preferences |
 |---|---|
-| the 20-message window drops the turn that set them | stay (state, not messages) |
+| the turn that set them leaves the 20 most recent messages | stay (state, not messages) |
 | the model fails after the tool ran (503) | stay: the state is saved with the failed run |
 | a failed decision is undone (section 4.6) | stay: they were in the snapshot taken before; a decision never gets the tool |
 | M1 reset, unusable snapshot (sections 4.5, 4.6), a value that is not valid | lost |

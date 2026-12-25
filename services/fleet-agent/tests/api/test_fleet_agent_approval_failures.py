@@ -31,6 +31,7 @@ from fleet_agent_fakes import (
 from strands.storage import LocalFileStorage
 from strands.types.exceptions import StorageError
 
+from robofleet_fleet_agent.agents import run_agent
 from robofleet_fleet_agent.agents.run_agent import (
     AgentDeadlineExceededError,
     resume_fleet_agent,
@@ -190,6 +191,33 @@ def test_a_failed_access_check_leaves_the_proposal_pending(
             assert len(backend.robot_checks(ROBOT)) == asked + number
             assert alice.stored_memory() == before
         assert len(model.calls) == 1  # no failed decision reached the model
+        assert_the_decision_can_be_made_again(alice, proposal, decision, store, model)
+
+
+@BOTH_DECISIONS
+def test_a_failed_decision_can_be_made_again_when_the_window_is_full(
+    tmp_path: Path, decision: str
+) -> None:
+    # Old messages are dropped before each model call (ADR-0019): never the proposal.
+    robot_4 = tool_call("get_robot_live_state", {"robot_id": "rbt-sim-amr-0004"})
+    model = ScriptedModel()
+    store = FakeWorkOrderStore()
+    backend = AccessCheckBackend()
+    with copilot(tmp_path, backend, model, work_orders=store, rate_limit=50) as alice:
+        for _ in range(6):
+            model.responses = [[robot_4], [final_answer("Robot 4 is fine.")]]
+            assert alice.ask("How is robot 4?").status_code == 200
+        model.responses = [
+            propose(),
+            [final_answer("Done.")],
+            [final_answer("Robot 4 is fine.")],
+        ]
+        proposal = alice.propose()
+        assert "[Dropped: earlier messages" in json.dumps(model.calls[-1]["messages"])
+        before = alice.stored_memory()
+        backend.next_checks = ["down"]
+        assert alice.decide(proposal, decision).status_code == 503
+        assert alice.stored_memory() == before
         assert_the_decision_can_be_made_again(alice, proposal, decision, store, model)
 
 
@@ -393,6 +421,36 @@ def test_a_failed_restore_is_logged_and_does_not_hide_the_first_error(
     warnings = [json.loads(line) for line in logs.getvalue().splitlines() if "not restored" in line]
     assert [line["error_class"] for line in warnings] == ["StorageError"]
     assert "secret-path" not in logs.getvalue()
+
+
+@BOTH_DECISIONS
+def test_a_decision_can_be_made_again_when_the_restore_never_happened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    """The file then holds the proposal, still pending, and the tool result of the failed run."""
+    model = ScriptedModel(propose(), [final_answer("Not saved.")], [final_answer("Robot 4 is ok.")])
+    store = FakeWorkOrderStore()
+    backend = AccessCheckBackend()
+
+    async def never_happens(*args: Any) -> None:
+        """The process stopped after Strands' own save, before ours."""
+
+    with copilot(tmp_path, backend, model, work_orders=store) as alice:
+        proposal = alice.propose()
+        with monkeypatch.context() as patch:
+            patch.setattr(run_agent, "_restore_memory", never_happens)
+            backend.next_checks = ["down"]
+            assert alice.decide(proposal, decision).status_code == 503
+        assert alice.stored_memory()["data"]["messages"][-1]["role"] == "user"
+
+        assert alice.decide(proposal, decision).status_code == 200
+        assert alice.ask("And robot 4?").status_code == 200  # nothing is pending any more
+    # Strands replays the error it stored: nothing is decided, a new proposal is needed.
+    assert store.orders == []
+    for call in model.calls:
+        roles = [message["role"] for message in call["messages"]]
+        assert roles == (["user", "assistant"] * len(roles))[: len(roles)]
+    assert_one_result_per_tool_use(model)
 
 
 # --- the request log says what was applied ----------------------------------------------------
