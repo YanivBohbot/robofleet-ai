@@ -37,6 +37,7 @@ from ..hooks.audit_log import AuditLog
 from ..hooks.mcp_result_wrapper import McpResultWrapper
 from ..hooks.tool_guard import ToolGuard
 from ..middleware.backend_errors import BackendErrorMiddleware
+from ..middleware.mcp_restart import McpRestartMiddleware
 from ..prompts.loader import load_prompt
 from ..resilience.retry import model_retry_strategy
 from ..tools.mcp.mongodb import PROMPT_NOTE as MCP_PROMPT_NOTE
@@ -87,11 +88,13 @@ def build_fleet_agent(
         agent_id=AGENT_ID,
         session_manager=session_manager,
     )
-    # `Agent.__init__` has no middleware parameter: it is added on the built agent.
+    # `Agent.__init__` has no middleware parameter: it is added on the built agent. Each handler
+    # has its own tool names, so their order does not matter.
     agent.add_middleware(
         ExecuteToolStage,
         BackendErrorMiddleware(own=allowed - mcp_names, retryable=ALLOWED_TOOL_NAMES),
     )
+    agent.add_middleware(ExecuteToolStage, McpRestartMiddleware(mcp_names))
     return agent
 
 

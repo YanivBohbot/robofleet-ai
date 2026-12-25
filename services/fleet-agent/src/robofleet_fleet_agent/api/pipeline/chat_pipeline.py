@@ -31,6 +31,7 @@ from ...memory.conversation_memory import ConversationMemory
 from ...memory.session_ids import user_hash
 from ...tools.backend.backend_client import BackendAuthError, BackendClient
 from ...tools.kafka.kafka_reader import TelemetrySource
+from ...tools.mcp.server import McpServer
 from ...tools.sql.maintenance_store import MaintenanceStore
 from ...tools.sql.work_order_store import WorkOrderStore
 from ..contract.error_mapping import AGENT_RUN_ERRORS, agent_run_problem, too_many
@@ -79,7 +80,8 @@ class ChatPipeline:
     runs: asyncio.Semaphore  # agent runs at once; a request waits for a slot
     verified_tokens: VerifiedTokenCache  # hashes of tokens the backend accepted recently
     memory: ConversationMemory | None = None  # None: no server-side memory (client history)
-    mcp_tools: tuple[AgentTool, ...] = ()  # listed by the app's MCP client (ADR-0019)
+    mcp_tools: tuple[AgentTool, ...] = ()  # listed when the MCP server started (ADR-0019)
+    mcp_server: McpServer | None = None  # restarted when a tool call finds it dead
     work_orders: WorkOrderStore | None = None  # None: no maintenance proposals (ADR-0020)
     overall_timeout_s: float = OVERALL_TIMEOUT_S
     access: AccessCheck = field(init=False, repr=False)  # steps 3b to 3d, the approver check
@@ -167,6 +169,7 @@ class ChatPipeline:
             maintenance=self.maintenance,
             telemetry=self.telemetry,
             work_orders=self.work_orders,
+            mcp_server=self.mcp_server,
             user_hash=None if subject is None else user_hash(subject),
         )
 

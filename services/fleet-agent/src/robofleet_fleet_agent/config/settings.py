@@ -96,7 +96,7 @@ class FleetAgentSettings(BaseSettings):
     memory_dir: str = Field(default=DEFAULT_MEMORY_DIR, min_length=1)
 
     # --- MongoDB through the official MongoDB MCP server (ADR-0019) ------------------------------
-    # Set: the agent starts `mongodb-mcp-server` (stdio, read-only) and gets two document tools.
+    # Set: the agent starts `mongodb-mcp-server` (stdio, read-only) and gets three document tools.
     # Unset: no MongoDB tools. Must log in as `fleet_agent_mcp_reader`. SecretStr: a password.
     mongo_mcp_url: SecretStr | None = None
 

@@ -1,7 +1,7 @@
 """The FastAPI app: `GET /health`, `POST /assistant/v1/chat`, `.../chat/stream`, `.../approve`.
 
 `create_app()` builds the long-lived objects once, in the app lifespan (backend client, shared
-Bedrock model, SQL and Kafka sources, memory, MongoDB MCP client, work-order store, limiters,
+Bedrock model, SQL and Kafka sources, memory, MongoDB MCP server, work-order store, limiters,
 token cache, agent slots), then each request goes through `pipeline/chat_pipeline.py`.
 
 - Every POST route runs through `_serve`: correlation id, problem details, ONE log line per
@@ -23,7 +23,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from strands.models import Model
-from strands.tools.mcp import MCPClient
 
 from ..config.json_logs import correlation_id_var, get_logger
 from ..config.settings import FleetAgentSettings
@@ -31,7 +30,8 @@ from ..memory.conversation_memory import ConversationMemory
 from ..models.bedrock import aws_credentials_available, build_bedrock_model
 from ..tools.backend.backend_client import BackendClient, create_http_client
 from ..tools.kafka.kafka_reader import KafkaTelemetryReader, TelemetrySource
-from ..tools.mcp.mongodb import mongodb_client, start_mcp_tools, stop_mcp_client
+from ..tools.mcp.mongodb import mongodb_server
+from ..tools.mcp.server import McpServer
 from ..tools.registry import allowed_tool_names
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
 from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
@@ -67,7 +67,7 @@ def create_app(
     backend_transport: httpx.AsyncBaseTransport | None = None,
     maintenance: MaintenanceStore | None = None,
     telemetry: TelemetrySource | None = None,
-    mcp_client: MCPClient | None = None,
+    mcp_server: McpServer | None = None,
     work_orders: WorkOrderStore | None = None,
     overall_timeout_s: float = OVERALL_TIMEOUT_S,
     clock: Callable[[], float] = time.monotonic,
@@ -89,61 +89,63 @@ def create_app(
         if orders is None and work_order_url is not None:
             orders = PostgresWorkOrderStore(work_order_url)
         mongo_url = settings.mongo_mcp_url_value()
-        client = mcp_client
-        if client is None and mongo_url is not None:
-            client = mongodb_client(mongo_url)
-        mcp_tools = () if client is None else tuple(await start_mcp_tools(client))
-        per_caller = settings.rate_limit_per_minute
-        app.state.pipeline = ChatPipeline(
-            backend=BackendClient(http),
-            model=model,
-            maintenance=store,
-            telemetry=telemetry or KafkaTelemetryReader(settings.kafka_bootstrap_servers),
-            token_limiter=RateLimiter(per_caller, clock=clock),
-            preauth_limiter=RateLimiter(settings.preauth_per_minute, clock=clock),
-            user_limiter=RateLimiter(per_caller, clock=clock),
-            llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
-            runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
-            verified_tokens=VerifiedTokenCache(settings.token_cache_ttl_s, clock=clock),
-            memory=memory,
-            mcp_tools=mcp_tools,
-            work_orders=orders,
-            overall_timeout_s=overall_timeout_s,
-        )
-        _log.info(
-            "fleet agent ready",
-            extra={
-                "fields": {
-                    "backend_url": settings.backend_url,
-                    "model": settings.bedrock_model_id,
-                    "region": settings.aws_region,
-                    "llm_configured": model is not None,
-                    "maintenance_history_configured": store is not None,
-                    "memory_configured": memory is not None,
-                    # Proposals need both: the memory keeps the pending interrupt (ADR-0020).
-                    "maintenance_proposals_configured": orders is not None and memory is not None,
-                    # The proposal tool is offered only when it can be resumed.
-                    "tools": sorted(
-                        allowed_tool_names(
-                            mcp_tools, propose=orders is not None and memory is not None
-                        )
-                    ),
-                    "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
-                    "rate_limit_per_minute": per_caller,
-                    "preauth_per_minute": settings.preauth_per_minute,
-                    "token_cache_ttl_s": settings.token_cache_ttl_s,
-                    "global_llm_per_minute": settings.global_llm_per_minute,
-                    "max_concurrent_runs": settings.max_concurrent_runs,
-                }
-            },
-        )
+        server = mcp_server
+        if server is None and mongo_url is not None:
+            server = mongodb_server(mongo_url)
         try:
+            mcp_tools = () if server is None else await server.start()
+            per_caller = settings.rate_limit_per_minute
+            app.state.pipeline = ChatPipeline(
+                backend=BackendClient(http),
+                model=model,
+                maintenance=store,
+                telemetry=telemetry or KafkaTelemetryReader(settings.kafka_bootstrap_servers),
+                token_limiter=RateLimiter(per_caller, clock=clock),
+                preauth_limiter=RateLimiter(settings.preauth_per_minute, clock=clock),
+                user_limiter=RateLimiter(per_caller, clock=clock),
+                llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
+                runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
+                verified_tokens=VerifiedTokenCache(settings.token_cache_ttl_s, clock=clock),
+                memory=memory,
+                mcp_tools=mcp_tools,
+                mcp_server=server,
+                work_orders=orders,
+                overall_timeout_s=overall_timeout_s,
+            )
+            _log.info(
+                "fleet agent ready",
+                extra={
+                    "fields": {
+                        "backend_url": settings.backend_url,
+                        "model": settings.bedrock_model_id,
+                        "region": settings.aws_region,
+                        "llm_configured": model is not None,
+                        "maintenance_history_configured": store is not None,
+                        "memory_configured": memory is not None,
+                        # Proposals need both: the memory keeps the pending interrupt (ADR-0020).
+                        "maintenance_proposals_configured": orders is not None
+                        and memory is not None,
+                        # The proposal tool is offered only when it can be resumed.
+                        "tools": sorted(
+                            allowed_tool_names(
+                                mcp_tools, propose=orders is not None and memory is not None
+                            )
+                        ),
+                        "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
+                        "rate_limit_per_minute": per_caller,
+                        "preauth_per_minute": settings.preauth_per_minute,
+                        "token_cache_ttl_s": settings.token_cache_ttl_s,
+                        "global_llm_per_minute": settings.global_llm_per_minute,
+                        "max_concurrent_runs": settings.max_concurrent_runs,
+                    }
+                },
+            )
             yield
         finally:
             # The running streamed runs still use the clients below: stop them first.
             await drain_streams(app.state.stream_tasks)
-            if mcp_tools and client is not None:
-                await stop_mcp_client(client)
+            if server is not None:
+                await server.stop()
             await http.aclose()
 
     app = FastAPI(
