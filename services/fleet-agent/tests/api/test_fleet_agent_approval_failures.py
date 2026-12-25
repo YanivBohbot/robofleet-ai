@@ -168,6 +168,13 @@ def test_a_failed_access_check_leaves_the_proposal_pending(
     with copilot(tmp_path, backend, model, work_orders=store) as alice:
         proposal = alice.propose()
         before = alice.stored_memory()
+        # Confirmed when the proposal was made: undoing a failed decision does not lose it, and
+        # no decision is remembered.
+        assert before["data"]["state"]["fleet"] == {
+            "recent_robot_ids": [ROBOT],
+            "current_site_id": "warehouse-1",
+            "last_decision": None,
+        }
         asked = len(backend.robot_checks(ROBOT))
         backend.next_checks = list(checks)
         for number, status in enumerate(statuses, start=1):
