@@ -209,7 +209,7 @@ The agent remembers each user's conversation on the server (ADR-0019), with the 
 
 ## MongoDB MCP tools
 
-With `FLEET_AGENT_MONGO_MCP_URL` set, the app starts the official [MongoDB MCP server](https://github.com/mongodb-js/mongodb-mcp-server) (npm `mongodb-mcp-server` 3.5.0, pinned in [`mcp-servers/mongodb`](mcp-servers/mongodb/package.json) and installed by `pnpm install`) over stdio, once, and gives every agent three of its read-only tools, under the server's own names and descriptions, prefixed `mongo_`. They read FICTIONAL incident notes and shift reports.
+With `FLEET_AGENT_MONGO_MCP_URL` set, the app starts the official [MongoDB MCP server](https://github.com/mongodb-js/mongodb-mcp-server) (npm `mongodb-mcp-server` 3.5.0, pinned in [`mcp-servers/mongodb`](mcp-servers/mongodb/package.json) and installed by `pnpm install`) over stdio, one process for the whole app, and gives every agent three of its read-only tools, under the server's own names and descriptions, prefixed `mongo_`. They read FICTIONAL incident notes and shift reports.
 - `find`: the notes or reports that match a filter (the details);
 - `count`: the cheapest answer to "how many";
 - `collection-schema`: the model learns the fields from the data (the validator), not from our prompt.
@@ -218,11 +218,13 @@ With `FLEET_AGENT_MONGO_MCP_URL` set, the app starts the official [MongoDB MCP s
 - MongoDB: the user `fleet_agent_mcp_reader` has only the role `read` on the `fleet_agent` database (no writes, so even an aggregation with `$out` or `$merge` would be refused; no other database), and `mongod` runs with `--noscripting`.
 - The server: read-only mode; every other tool disabled; server-side JavaScript off; a 3 s timeout; at most 20 documents or 64 KiB per query; telemetry off; logs to the null device. The child gets only these variables, never our secrets.
 - Strands, as documented: `MCPClient` + `stdio_client`, `tool_filters={"allowed": [the three names]}`, `prefix="mongo"`. The session is opened in the FastAPI lifespan and closed at shutdown.
-- Our code: one hook that wraps every MCP result as `<tool_data>` (escaped, capped, untrusted note), and the tool guard's allow-list.
+- Our code: one hook that wraps every MCP result as `<tool_data>` (escaped, capped, untrusted note), and the tool guard's allow-list. The rest is for a server that dies, which Strands does not handle over stdio: `tools/mcp/server.py` (its life), `tools/mcp/stdio_transport.py` (a start that can be aborted) and `middleware/mcp_restart.py`.
+
+**If the server dies**, the next `mongo_` call restarts it (about 2 s) and runs again; the log has one `mcp server restart` line. A server that keeps dying is restarted at most once every 30 s; in between, the model is told that the source is unavailable and answers with its other tools. Details: [ARCHITECTURE.md](ARCHITECTURE.md), section 4.12.
 
 Cost: the three tool specs add about 6,300 characters to every model call, measured with the real server. A question that does not need MongoDB pays it too. `aggregate` (about 11,400 characters on its own) was dropped on 2026-12-16: with it, a question of two tool rounds went over the token budget, and the eval's total input fell by 68 % without it (ADR-0019).
 
-If Node.js or the package is missing, or the server fails to start, the agent logs a warning and keeps its six built-in tools. Residual risks (every user reads every note, the model writes the `database` argument itself, third-party tool descriptions): ADR-0019.
+If Node.js or the package is missing, or the server fails to start with the agent, the agent logs a warning and keeps its six built-in tools until it is restarted. Residual risks (every user reads every note, the model writes the `database` argument itself, third-party tool descriptions): ADR-0019.
 
 ## Eval
 
@@ -243,6 +245,7 @@ The dataset [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl) holds 15 cases: 7
 uv run pytest services/fleet-agent                       # unit tests: fakes only, no network, no AWS
 uv run pytest -m integration -k fleet_agent              # PostgreSQL 18.7, Kafka 4.4.0, MongoDB 8.0.40
                                                          # + the real MongoDB MCP server (Docker, Node)
+                                                         # + small Python MCP servers that get killed
 ```
 
 Unit tests drive the real Strands `Agent` with a scripted `Model` subclass (`tests/fleet_agent_fakes.py`), so hooks, limits, structured output and tool execution are the library's own code.
@@ -277,13 +280,15 @@ src/robofleet_fleet_agent/
     sql/                   maintenance_history (tool), maintenance_store (fixed query),
                            propose_maintenance (interrupt tool), work_order_store (INSERT only)
     kafka/                 telemetry_trends (tool), kafka_reader, trend_math
-    mcp/                   mongodb.py (MCPClient for the official MongoDB MCP server)
+    mcp/                   mongodb.py (the official MongoDB MCP server's configuration), server.py
+                           (its life: start, health check, restart, stop), stdio_transport.py
   context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py
   hooks/                   tool_guard.py (allow-list + budget), audit_log.py,
                            mcp_result_wrapper.py (MCP results -> <tool_data>)
   middleware/              backend_errors.py (wraps a tool call: maps backend errors, one retry).
                            A hook can also change a result or ask for a retry, but its retry fires
-                           the Before/After hooks again; middleware retries inside one hook pair
+                           the Before/After hooks again; middleware retries inside one hook pair.
+                           mcp_restart.py (a dead MCP server: restart it, call once more)
   memory/                  conversation_memory.py (SnapshotSessionManager + LocalFileStorage,
                            per-user lock), session_ids.py
   mongo_setup/             apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents

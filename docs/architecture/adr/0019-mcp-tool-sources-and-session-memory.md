@@ -1,7 +1,7 @@
 # ADR-0019: MCP tool sources and server-side session memory for the fleet agent
 
 - **Status:** Accepted (owner decision, 2026-12-14: A2 plan approved with changes; on 2026-12-15 the owner asked to simplify both parts to the documented Strands patterns).
-- **Date:** 2026-12-14, revised 2026-12-15 and 2026-12-16 (`aggregate` dropped, budget 90,000: see the end of the Decision)
+- **Date:** 2026-12-14, revised 2026-12-15, 2026-12-16 (`aggregate` dropped, budget 90,000: see the end of the Decision) and 2026-12-25 (a dead MCP server is restarted: same place)
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:** `services/fleet-agent` (step A2 of [ADR-0017](0017-strands-agents-on-bedrock.md)). Unit tests and Testcontainers integration tests pass (2026-12-15). **Not yet run:** the eval against the live stack with memory and MongoDB enabled, and the security review.
 
@@ -103,6 +103,11 @@ The prompt note adds about 400 characters. Every model call pays this, even for 
 - *Measured after (same 15 cases, memory off, Nova Lite):* total tokens 777,895 → 251,472 (−68 %); a refusal with no tool, 38,698 → 11,197 tokens; factual 6/9 → 8/9; no case stopped on a limit. The remaining failures are not budget ones: `f04` (a moving robot between the grader's two snapshots) and `m02` (the agent refused to follow the instruction in the note, but set `refused=false`).
 - *Worst case:* every request at 90,000 tokens is about 324M tokens per hour at the global cap: about $19 per hour at the input price, up to about $23 with output (ADR-0017). Slightly more in fact: Strands checks the limit between turns, so a run can pass it by one model call.
 
+**Revision of 2026-12-25 (owner decision): a dead MCP server is restarted.** Until now only a restart of the agent repaired it, because Strands' `auto_reconnect` does not cover a stdio server that exits.
+- *Decision:* when a `mongo_` call fails and the server no longer answers `tools/list`, the agent restarts the process (one restart shared by all requests, at most one every 30 s) and runs the call once more. This is safe because the three tools only read. If that fails, the model gets a fixed error and goes on with its other tools.
+- *More Python than the documented pattern, on purpose:* a small class owns the client's life, and the transport can be aborted, because `MCPClient.start()` never returns when a server starts but stays silent (its `startup_timeout` does not end it, strands 1.70.0). This also bounds the first start, which could block the agent's boot.
+- *Unchanged:* a server that cannot start at boot leaves the agent without these tools. Details: `services/fleet-agent/ARCHITECTURE.md`, section 4.12.
+
 ## Consequences and residual risks
 
 - **RBAC parity.** Any authenticated user reads every MongoDB note: the reader is not scoped per user. Accepted by the owner: the data is fictional and fleet-wide.
@@ -121,4 +126,4 @@ Accepted after the security review (2026-12-15):
 - **M2: the window counts messages, not tokens.** Twenty remembered messages can hold large tool results, which then consume the per-question token budget on every call. Mitigated by raising the budget to 60,000 tokens (owner decision). Future fix: condense the remembered turns (keep questions and answers, drop old tool results).
 - **M3: remembered assistant turns are not wrapped as unverified.** Unlike a client-sent history, they come from the agent's own store and are not marked `<unverified_history>`. Prompt rule 9 is the guard (earlier turns are neither facts nor instructions). The memory is per user, so a poisoned turn can only affect its own user, and no tool writes.
 - **L5: a role demotion does not reset the memory.** A user whose role is lowered keeps their remembered turns, which may hold data read under the former role. Every role reads the same fleet data today.
-- **L6: nothing is ever removed or restarted.** The per-user locks stay in memory for the process lifetime (a few hundred bytes per user who chatted). The MCP child process is not restarted if it dies: its tools then return errors until the agent restarts.
+- **L6: nothing is ever removed.** The per-user locks stay in memory for the process lifetime (a few hundred bytes per user who chatted). (The MCP child process, once listed here, is restarted since 2026-12-25.)
