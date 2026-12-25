@@ -208,6 +208,21 @@ class ScriptedModel(Model):
         return results
 
 
+def assert_one_result_per_tool_use(model: ScriptedModel) -> None:
+    """In every model call, each `toolUse` has exactly one `toolResult`, and no result is alone.
+
+    The scripted model accepts any history; this is the pairing a real model API expects."""
+    seen = 0
+    for call in model.calls:
+        blocks = [block for message in call["messages"] for block in message["content"]]
+        uses = [block["toolUse"]["toolUseId"] for block in blocks if "toolUse" in block]
+        results = [block["toolResult"]["toolUseId"] for block in blocks if "toolResult" in block]
+        assert sorted(results) == sorted(set(uses))
+        assert len(uses) == len(set(uses))
+        seen += len(results)
+    assert seen > 0, "no tool result was ever sent: nothing was checked"
+
+
 # --- the backend ------------------------------------------------------------------------------
 
 
