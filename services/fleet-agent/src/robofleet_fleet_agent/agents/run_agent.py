@@ -12,6 +12,8 @@ page shows (strandsagents.com).
 - The streaming route adds `on_event` (sees every event, forwards none) and its `cancel_signal`.
 - Errors: model errors propagate (503), a backend failure in a tool is re-raised (401 / 503), a
   deadline becomes `AgentDeadlineExceededError` (504). Interrupt details: ARCHITECTURE.md 4.6.
+- A decision that fails before it is applied is undone in the memory (`take_snapshot`, then
+  `load_snapshot`): the proposal stays pending.
 """
 
 import contextlib
@@ -20,7 +22,7 @@ import threading
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from typing import Any, cast
 
-from strands import Agent
+from strands import Agent, Snapshot
 from strands.agent import AgentResult
 from strands.models import Model
 from strands.session import SnapshotSessionManager
@@ -144,16 +146,39 @@ async def resume_fleet_agent(
                 }
             }
         )
+    before = agent.take_snapshot(preset="session")  # a deep copy: the run cannot change it
     try:
         return await _run(
             agent, responses, request, deadline_s, language_of=str(pending[0].reason["summary"])
         )
+    except BaseException:  # also `CancelledError`, the API's hard timeout
+        if request.decision is None:
+            await _restore_memory(agent, session_manager, before)
+        raise
     finally:
         if request.decision is not None and pending_approvals(agent):
             # Cancelled after the tool applied the decision: Strands kept the interrupt open
             # (ARCHITECTURE.md 4.6). The decision is done and reported; start the memory afresh.
             _log.warning("decided proposal left open by a cancelled run: conversation reset")
             await session_manager.delete_session()
+
+
+async def _restore_memory(
+    agent: Agent, session_manager: SnapshotSessionManager, before: Snapshot
+) -> None:
+    """Put the user's memory back as it was before a decision that was not applied.
+
+    Strands has already saved the failed run, with the tool's error as its result: the next
+    decision would replay that error instead of running the tool (ARCHITECTURE.md 4.6). Never
+    raises: the error that ended the run must reach the API."""
+    try:
+        agent.load_snapshot(before)
+        await session_manager.save_snapshot(agent, is_latest=True)
+    except Exception as error:
+        _log.warning(
+            "memory not restored after a failed decision",
+            extra={"fields": {"error_class": type(error).__name__}},
+        )
 
 
 async def _run(
