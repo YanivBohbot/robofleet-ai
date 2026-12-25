@@ -16,13 +16,6 @@ from strands import ToolContext, tool
 
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
-from .backend_client import (
-    BackendAuthError,
-    BackendForbiddenError,
-    BackendRejectedError,
-    BackendUnavailableError,
-)
-from .backend_failure import forbidden_tool_error, stop_for_backend_failure
 from .fleet_live import optional_ascii_id
 from .records import sanitize_items, sanitize_robot
 
@@ -51,30 +44,23 @@ async def list_registered_robots(
     raw_items: list[Any] = []
     cursor: str | None = None
     more_pages = False
-    try:
-        for _ in range(MAX_ROBOT_PAGES):
-            page = await request.backend.robots_page(
-                token=request.token,
-                correlation_id=request.correlation_id,
-                site_id=site,
-                model=robot_model,
-                cursor=cursor,
-                limit=ROBOTS_PAGE_LIMIT,
-            )
-            page_items = page.get("items")
-            if isinstance(page_items, list):
-                raw_items.extend(page_items)
-            next_cursor = page.get("next_cursor")
-            more_pages = isinstance(next_cursor, str) and bool(next_cursor)
-            if not more_pages:
-                break
-            cursor = next_cursor
-    except BackendRejectedError:
-        return render_tool_error(REGISTRY_SOURCE, "the backend rejected the parameters")
-    except BackendForbiddenError:
-        return forbidden_tool_error(REGISTRY_SOURCE)
-    except (BackendAuthError, BackendUnavailableError) as error:
-        return stop_for_backend_failure(request, tool_context, error, REGISTRY_SOURCE)
+    for _ in range(MAX_ROBOT_PAGES):
+        page = await request.backend.robots_page(
+            token=request.token,
+            correlation_id=request.correlation_id,
+            site_id=site,
+            model=robot_model,
+            cursor=cursor,
+            limit=ROBOTS_PAGE_LIMIT,
+        )
+        page_items = page.get("items")
+        if isinstance(page_items, list):
+            raw_items.extend(page_items)
+        next_cursor = page.get("next_cursor")
+        more_pages = isinstance(next_cursor, str) and bool(next_cursor)
+        if not more_pages:
+            break
+        cursor = next_cursor
     items, dropped = sanitize_items(raw_items, sanitize_robot)
     data: dict[str, Any] = {"robots": items, "robots_total": len(items)}
     if more_pages:

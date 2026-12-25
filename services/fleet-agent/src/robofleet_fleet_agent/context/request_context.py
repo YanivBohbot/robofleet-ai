@@ -53,7 +53,8 @@ class FleetRequest:
     max_tool_calls: int = MAX_TOOL_CALLS
     tools_used: list[str] = field(default_factory=list)
     tool_calls_spent: int = 0
-    # Set by a tool when the backend refused the token or was down; the API maps it to 401/503.
+    # Set by `middleware/backend_errors.py` when the backend refused the token or was down during
+    # a tool call; the API maps it to 401/503.
     failure: BackendError | None = None
 
     def take_budget(self) -> bool:
