@@ -1,119 +1,138 @@
-"""The agent's state: `FleetState`, what we remember about a user besides the messages.
+"""The agent's state: a few facts and settings about one user, for example
 
-Written by code only, from facts the backend or our own tool confirmed, never from the model's
-text. `context/turn_context.py` turns it into a short hint for the model.
+    {"recent_robot_ids": ["rbt-sim-amr-0005"], "current_site_id": "warehouse-1",
+     "trend_minutes": 10, "preferences": {"answer_length": "short", "language": "auto"}, ...}
 
-Strands concept: `agent.state`, a JSON key-value store that Strands never sends to the model and
-that the session snapshot saves (strands 1.70.0, `strands/types/json_dict.py`). Our state is ONE
-key, read by `load_state` and written by `save_state`; no other file touches `agent.state`.
+- Who writes it: our tools, with the functions at the end of this file. Never the model's text.
+- Who saves it: the memory (`memory/`), one file per user, together with the messages.
+- Who shows it to the model: `turn_context.py` (hints) and `display_preferences.py`.
 
-- The defaults are in the schema, not in `Agent(state={...})`: a restored snapshot replaces the
-  whole state, so a default given to the constructor would be lost.
-- The snapshot is a file somebody can edit: every read is validated, and a malformed field falls
-  back to its default without losing the others.
-- The `remember_*` functions have no `await`, so no other tool of the turn can run between their
-  read and their write.
-- A hint, not a permission: our per-robot tools still ask the backend; the MongoDB tools never do.
+Strands concept: `agent.state`, a small key-value store that the model does not see (strands
+1.70.0, `strands/types/json_dict.py`). The reasons behind the choices: ARCHITECTURE.md 4.13.
 """
 
-from typing import Annotated, Any, Literal
+from datetime import UTC, datetime
+from typing import Annotated, Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationError,
-    ValidationInfo,
-    ValidatorFunctionWrapHandler,
-    field_validator,
-)
-from strands.agent.state import AgentState
+from pydantic import BaseModel, Field, ValidationError
 from strands.types.agent import LocalAgent
 
 from ..tools.backend.records import ASCII_ID_PATTERN
 from ..tools.validation import ROBOT_ID_PATTERN
 from .request_context import Decision
 
-STATE_KEY = "fleet"
+STATE_KEY = "fleet"  # everything is stored under this one key of `agent.state`
 MAX_RECENT_ROBOTS = 3
+MAX_WATCHLIST_ROBOTS = 5
 
-# `.pattern`: Pydantic's own engine then checks it, whose `$` does not accept a final newline.
 RobotId = Annotated[str, Field(pattern=ROBOT_ID_PATTERN.pattern)]
-SiteId = Annotated[str, Field(pattern=ASCII_ID_PATTERN.pattern)]
 
 
 class LastDecision(BaseModel):
-    """What `propose_maintenance` did with the last human decision (not its text: model text)."""
-
-    model_config = ConfigDict(strict=True)
+    """The last decision on a maintenance proposal: four answers about the same event."""
 
     robot_id: RobotId
     decision: Literal["approve", "reject"]
     work_order_created: bool
+    decided_at: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")  # UTC
+
+
+class Preferences(BaseModel):
+    """How the user wants the answers displayed: what `set_user_preference` may change."""
+
+    answer_length: Literal["short", "normal", "detailed"] = "normal"
+    language: Literal["auto", "fr", "en"] = "auto"  # auto: the language of each question
 
 
 class FleetState(BaseModel):
-    """Every field of the state. A new one only needs a type and a default."""
+    """The whole state. To add a field: give it a type and a default."""
 
-    model_config = ConfigDict(strict=True)
-
-    recent_robot_ids: list[RobotId] = Field(default_factory=list, max_length=MAX_RECENT_ROBOTS)
-    current_site_id: SiteId | None = None
+    # The last robots looked up one by one, newest first.
+    recent_robot_ids: list[RobotId] = Field(default=[], max_length=MAX_RECENT_ROBOTS)
+    # The last site the backend returned a robot of.
+    current_site_id: str | None = Field(default=None, pattern=ASCII_ID_PATTERN.pattern)
+    # The last maintenance watchlist, critical first. `is_cut`: it had more robots than we keep.
+    watchlist_robot_ids: list[RobotId] = Field(default=[], max_length=MAX_WATCHLIST_ROBOTS)
+    watchlist_is_cut: bool = False
+    # The window of the last telemetry trend that was read (the limits of `get_telemetry_trend`).
+    trend_minutes: int | None = Field(default=None, ge=1, le=15)
+    # None: no decision yet, or a newer proposal was made.
     last_decision: LastDecision | None = None
-
-    @field_validator("*", mode="wrap")
-    @classmethod
-    def _malformed_is_default(
-        cls, value: Any, validate: ValidatorFunctionWrapHandler, info: ValidationInfo
-    ) -> Any:
-        try:
-            return validate(value)
-        except ValidationError:
-            field = cls.model_fields[str(info.field_name)]
-            return field.get_default(call_default_factory=True)
+    # The display the user asked for.
+    preferences: Preferences = Preferences()
 
 
 def load_state(agent: LocalAgent) -> FleetState:
-    stored = agent.state.get(STATE_KEY)  # a copy: a change counts only after `save_state`
-    return FleetState.model_validate(stored if isinstance(stored, dict) else {})
+    """Call it to read the state. Nothing saved yet, or not valid: an empty state."""
+    try:
+        return FleetState.model_validate(agent.state.get(STATE_KEY) or {})
+    except ValidationError:
+        return FleetState()
 
 
 def save_state(agent: LocalAgent, state: FleetState) -> None:
+    """Call it after a change: `load_state` returns a copy."""
     agent.state.set(STATE_KEY, state.model_dump())
 
 
-def empty_broken_state(agent: LocalAgent) -> None:
-    """After a restore: Strands accepts any JSON value as the state, but `get` needs an object."""
-    if not isinstance(agent.state.get(), dict):
-        agent.state = AgentState()
-
-
-def remember_robot(agent: LocalAgent, robot_id: str) -> None:
-    """Newest first. Call it only after the backend answered 200 for this ONE robot."""
+def add_recent_robot(agent: LocalAgent, robot_id: str) -> None:
+    """Call it when the backend answered 200 for this one robot."""
     state = load_state(agent)
     others = [other for other in state.recent_robot_ids if other != robot_id]
     state.recent_robot_ids = [robot_id, *others][:MAX_RECENT_ROBOTS]
     save_state(agent, state)
 
 
-def remember_site(agent: LocalAgent, site_id: object) -> None:
-    """Call it only when the backend returned a robot OF this site.
-
-    A 200 is not enough: a filter on an unknown site also answers 200, with no robot."""
+def set_current_site(agent: LocalAgent, site_id: object) -> None:
+    """Call it when the backend returned a robot of this site. A malformed id is ignored."""
     if isinstance(site_id, str) and ASCII_ID_PATTERN.fullmatch(site_id):
         state = load_state(agent)
         state.current_site_id = site_id
         save_state(agent, state)
 
 
-def remember_decision(agent: LocalAgent, decided: Decision | None) -> None:
-    """None when a new proposal starts: an older decision must not pass for its result."""
+def set_watchlist(agent: LocalAgent, robot_ids: list[str]) -> None:
+    """Call it with every robot of a new watchlist, in its order. An empty list empties it."""
+    state = load_state(agent)
+    state.watchlist_robot_ids = robot_ids[:MAX_WATCHLIST_ROBOTS]
+    state.watchlist_is_cut = len(robot_ids) > MAX_WATCHLIST_ROBOTS
+    save_state(agent, state)
+
+
+def set_trend_minutes(agent: LocalAgent, minutes: int) -> None:
+    """Call it when a telemetry trend was read, with its window."""
+    state = load_state(agent)
+    state.trend_minutes = minutes
+    save_state(agent, state)
+
+
+def utc_now() -> datetime:
+    """The clock of `set_last_decision` (the tests replace it)."""
+    return datetime.now(UTC)
+
+
+def set_last_decision(agent: LocalAgent, decided: Decision) -> None:
+    """Call it when `propose_maintenance` has applied a human decision."""
+    state = load_state(agent)
+    state.last_decision = LastDecision(
+        robot_id=decided.robot_id,
+        decision=decided.decision,
+        work_order_created=decided.work_order_created,
+        decided_at=utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    save_state(agent, state)
+
+
+def clear_last_decision(agent: LocalAgent) -> None:
+    """Call it when a new proposal starts: the old decision must not pass for its result."""
     state = load_state(agent)
     state.last_decision = None
-    if decided is not None:
-        state.last_decision = LastDecision(
-            robot_id=decided.robot_id,
-            decision=decided.decision,
-            work_order_created=decided.work_order_created,
-        )
     save_state(agent, state)
+
+
+def set_display_preferences(agent: LocalAgent, changes: dict[str, str]) -> Preferences:
+    """Call it with only the preferences the user asked to change. Returns all of them."""
+    state = load_state(agent)
+    state.preferences = Preferences.model_validate(state.preferences.model_dump() | changes)
+    save_state(agent, state)
+    return state.preferences

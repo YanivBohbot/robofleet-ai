@@ -1,7 +1,7 @@
 # Fleet agent (Strands Agents on Amazon Bedrock)
 
 > **Status: Implemented (step A1, 2026-12-13); the dashboard's AI assistant since 2026-12-14.** A read-only AI fleet agent built with [Strands Agents](https://strandsagents.com) 1.70.0 (since 2026-12-24; first built on 1.69.0) on Amazon Bedrock (Nova Lite by default), per [ADR-0017](../../docs/architecture/adr/0017-strands-agents-on-bedrock.md). It serves the dashboard's chat contract (`POST /assistant/v1/chat` on 127.0.0.1:8100) and `pnpm demo` starts it. The earlier LangChain/OpenAI assistant (`services/ai-assistant`, ADR-0016) was removed on 2026-12-14 (owner decision).
-> **It never controls a robot.** Its six tools only read: three backend GET endpoints (with the caller's own token), its own PostgreSQL schema, and the telemetry Kafka topic (no consumer group, no commits). Clear control requests are refused **before** the model is called.
+> **It never controls a robot.** Its six data tools only read: three backend GET endpoints (with the caller's own token), its own PostgreSQL schema, and the telemetry Kafka topic (no consumer group, no commits). Clear control requests are refused **before** the model is called.
 
 > **Verification status (2026-12-13):** the unit tests pass (`pnpm verify`). A live check with real Nova Lite and faked data sources answered 3 of 3 tool questions with the right tool and refused the control request before the model. The Testcontainers integration tests pass (PostgreSQL 18.7 with the reader role, Kafka 4.4.0; re-run after the security-review fixes). **Not yet run:** the live smoke against the real stack after those fixes, and the eval. No eval score is claimed yet.
 
@@ -128,7 +128,7 @@ AWS credentials never go in `.env`. A bad value stops the start with exit code 2
 
 **No telemetry leaves the machine.** Strands creates OpenTelemetry spans through the OTel API, but they go nowhere: no exporter package is installed (`uv.lock` has `opentelemetry-api` and `opentelemetry-sdk` 1.46.1 as Strands dependencies, and no `opentelemetry-exporter-*` package; the `otel` extra is not used), `StrandsTelemetry` is never constructed so the global tracer provider stays the no-op proxy, `main.py` sets `OTEL_SDK_DISABLED=true`, and the service **refuses to start** (exit 2) when `LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2`, `OTEL_EXPORTER_OTLP_*`, `OTEL_*_EXPORTER` or `LANGFUSE_BASE_URL` is set. (Strands 1.70.0, like 1.69.0, has no Langfuse exporter: `Tracer.is_langfuse` in `strands/telemetry/tracer.py` only looks for "langfuse" in `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `LANGFUSE_BASE_URL` to shape span attributes. The variable is refused because setting it means someone meant to export.) A test checks the provider type.
 
-## Tools (read-only, plus one proposal tool)
+## Tools (read-only, plus one proposal tool and one display-preference tool)
 
 | Tool | Source | What it answers |
 |---|---|---|
@@ -139,6 +139,7 @@ AWS credentials never go in `.env`. A bad value stops the start with exit code 2
 | `get_maintenance_history` | `fleet_agent.maintenance_event` (PostgreSQL) | Past maintenance of one robot. **The rows are fictional demo data** |
 | `get_telemetry_trend` | Kafka `robot.telemetry.v1` | Battery and temperature trend of one robot over 1 to 15 minutes |
 | `propose_maintenance` | interrupt, then `fleet_agent.maintenance_work_order` | PROPOSES a work order; written only after a human approves ([below](#maintenance-proposals-human-approval)) |
+| `set_user_preference` | the user's own state (`FleetState`) | Saves how the user wants the answers displayed: length and language. No approval; offered only when the user's own message asks for it ([Memory](#memory), ADR-0024) |
 
 The maintenance table lives in the agent's **own schema** `fleet_agent` (single writer per store, constraint 4). In dev it shares the compose PostgreSQL instance, **not its user**:
 
@@ -205,7 +206,8 @@ The agent remembers each user's conversation on the server (ADR-0019), with the 
 - Old answers are not current facts: once something is remembered, each new question goes to the model with a note, `CURRENT_FACTS_NOTE` (`context/turn_context.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16). Since 2026-12-25 the official `ContextInjector` plugin adds it, and Nova sees it on the first model call of the question only. **Pending: `fleet_proposal_eval.jsonl` live again (`r01`/`r02`, and `p01`-`p03` because the prompt changed), before the merge.**
 - Kept steps: the system prompt is set again from code after the restore (the snapshot stores it too), an unanswered question left by a failed run is dropped, and an unreadable snapshot is deleted (warning logged) so the user starts afresh.
 - One lock per user: the Strands docs say the built-in managers "take no distributed lock" and two live agents on one session "overwrite each other's turns".
-- The agent also has a state, `FleetState` (`context/agent_state.py`): the last 3 robots the backend confirmed, the last site, and the last decision on a maintenance proposal. Only code writes it. The snapshot keeps it, and the model gets a short summary next to each new question, as hints: "and its battery?" then has a robot to refer to. Details: [ARCHITECTURE.md](ARCHITECTURE.md), sections 4.13 and 4.14.
+- The agent also has a state, `FleetState` (`context/agent_state.py`): the last 3 robots looked up, the last site, the last maintenance watchlist, the window of the last trend, the last decision on a proposal, and the display preferences. Only our tools write it. This memory saves it with the messages, and the model gets a short summary next to each new question, as hints: "and its battery?" then has a robot to refer to. Details: [ARCHITECTURE.md](ARCHITECTURE.md), sections 4.13 and 4.14.
+- **Display preferences** ([ADR-0024](../../docs/architecture/adr/0024-user-display-preferences.md)): "réponds plus court à partir de maintenant" or "answer in English from now on" is saved and applied to every later answer; "remets les réponses normales" resets it. The length (`short`, `normal`, `detailed`) and the language (`auto`, `fr`, `en`) of the answers, nothing else. A phrase the check does not know is not saved. The fixed answers (refusals, limits) keep the language of the message. Details: [ARCHITECTURE.md](ARCHITECTURE.md), section 4.15. **Pending: a live check.**
 - The files are plain JSON on the local disk, never purged automatically. To forget, delete the directory (or one user's `session/u-...` folder). There is no "forget me" endpoint and no conversation id: one conversation per user.
 
 ## MongoDB MCP tools
@@ -268,7 +270,8 @@ src/robofleet_fleet_agent/
     contract/              schemas, request_body (413/422), responses (200 bodies, log
                            record), problems (RFC 9457), error_mapping (exceptions -> HTTP),
                            stream_events (the allow-listed SSE events)
-  guardrails/              refusal.py (pre-model control-request check), fixed_answers.py
+  guardrails/              refusal.py (pre-model control-request check), fixed_answers.py,
+                           preference_request.py (does the message ask to change the display?)
   agents/                  build_agent.py (assembles the Strands Agent), run_agent.py (runs
                            it: a question or a decision), answer.py
                            (FleetAnswer, a result read as an answer), approval_state.py
@@ -281,9 +284,11 @@ src/robofleet_fleet_agent/
     sql/                   maintenance_history (tool), maintenance_store (fixed query),
                            propose_maintenance (interrupt tool), work_order_store (INSERT only)
     kafka/                 telemetry_trends (tool), kafka_reader, trend_math
+    state/                 user_preference (tool: the user's own display preferences)
     mcp/                   mongodb.py (the official MongoDB MCP server's configuration), server.py
                            (its life: start, health check, restart, stop), stdio_transport.py
-  context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py,
+  context/                 display_preferences.py (the saved preferences, in the system prompt),
+                           tool_data.py (<tool_data> wrapping), conversation.py, request_context.py,
                            agent_state.py (FleetState, kept in agent.state), turn_context.py (the note
                            and the hints added to a new question, ContextInjector)
   hooks/                   tool_guard.py (allow-list + budget), audit_log.py,

@@ -24,6 +24,7 @@ from ...agents.answer import AgentAnswer
 from ...agents.run_agent import StreamEventHandler, run_fleet_agent, run_tool_names
 from ...context.conversation import HistoryRole
 from ...guardrails.fixed_answers import refusal_answer
+from ...guardrails.preference_request import requested_preferences
 from ...guardrails.refusal import drop_control_turns, is_control_request
 from ...memory.conversation_memory import ConversationMemory
 from ..contract.request_body import parse_body
@@ -64,6 +65,7 @@ async def answer(
     history, session_manager, user_lock = _conversation(pipeline.memory, chat_request, token)
     outcome.memory = session_manager is not None
     fleet_request = pipeline.new_fleet_request(token, correlation_id)
+    fleet_request.preference_fields = requested_preferences(message)
     if on_tools is not None:
         on_tools(run_tool_names(fleet_request, session_manager, pipeline.mcp_tools))
 

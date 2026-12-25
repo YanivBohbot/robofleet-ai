@@ -96,7 +96,7 @@ E-stop is accepted **from any authenticated operator, with no lease required**, 
 
 ## 6. AI-specific controls (Phase 7)
 
-- Agents call **domain APIs** (or narrow MCP tools that wrap them), never databases directly. Tools are read-only by default.
+- Agents call **domain APIs** (or narrow MCP tools that wrap them), never databases directly. Tools are read-only by default. Two exceptions in the fleet agent: a maintenance work order, written after a human approves ([ADR-0020](adr/0020-maintenance-proposals-human-approval.md)), and the user's own display preferences, written without approval but only when code finds the request in the user's message ([ADR-0024](adr/0024-user-display-preferences.md), Proposed).
 - `propose_mission_reassignment` creates a *Proposal* record. A human approves it, and the normal Mission/Control validation then runs it.
 - There is **no tool that issues motion commands**. This is enforced by the tool registry, not by prompting.
 - RAG documents carry `source`, `classification` and `simulated: true|false` metadata. Retrieval filters by the caller's role. Retrieved text sits in a delimited, untrusted section of the prompt.

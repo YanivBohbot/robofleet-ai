@@ -52,7 +52,7 @@ _FR_TARGET = (
 # mission"); prepositions are excluded so "the change in mission progress" stays a question.
 _GAP = r"(?:\s+(?!(?:in|of|on|at|by|for|from|en|de|du|dans|sur|pour|par)\b)[\w'#-]+){0,2}?"
 
-_REQUEST_PREFIX = re.compile(
+REQUEST_PREFIX = re.compile(
     r"^(?:(?:please|pls|kindly|now|ok|okay|so|alors|bon|maintenant|hey|hi|salut|immediately"
     r"|right now|go ahead and|can you|could you|would you|will you|i want you to|i need you to"
     r"|i'd like you to|you must|you should|peux-tu|peux tu|pouvez-vous|pouvez vous|tu peux"
@@ -97,7 +97,7 @@ _FR_PUT_INTO = re.compile(
     rf"^(?:mets|mettez|mettre)\s+(?:{_FR_TARGET})\s+"
     r"(?:en pause|hors (?:service|ligne)|en maintenance|a l'arret|en charge)"
 )
-_CLAUSE_SPLIT = re.compile(r"[.!?;:\n]+|,|\b(?:and|then|et|puis|ensuite)\b")
+CLAUSE_SPLIT = re.compile(r"[.!?;:\n]+|,|\b(?:and|then|et|puis|ensuite)\b")
 
 
 def normalize(text: str) -> str:
@@ -112,8 +112,8 @@ def is_control_request(message: str) -> bool:
     """True when the message clearly asks to control a robot or a mission (FR or EN)."""
     text = normalize(message)
     has_request_marker = _REQUEST_MARKER.search(text) is not None
-    for raw_clause in _CLAUSE_SPLIT.split(text):
-        clause = _REQUEST_PREFIX.sub("", raw_clause.strip())
+    for raw_clause in CLAUSE_SPLIT.split(text):
+        clause = REQUEST_PREFIX.sub("", raw_clause.strip())
         if not clause:
             continue
         if (

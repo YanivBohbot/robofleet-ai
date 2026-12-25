@@ -16,6 +16,7 @@ from typing import Any
 
 from strands import ToolContext, tool
 
+from ...context.agent_state import set_trend_minutes
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
 from ..backend.robot_access import robot_access_error
@@ -53,6 +54,7 @@ async def get_telemetry_trend(
         window = await request.telemetry.read_window(candidate, window_minutes)
     except TelemetryUnavailableError:
         return render_tool_error(SOURCE, "telemetry history is unavailable right now")
+    set_trend_minutes(tool_context.agent, window_minutes)
     data = {
         "robot_id": candidate,
         "window_minutes": window_minutes,
