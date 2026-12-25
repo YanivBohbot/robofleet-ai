@@ -9,7 +9,7 @@ Role in the test suite: every unit test builds the real app or the real agent wi
 - `FakeBackend` is an `httpx.MockTransport` handler that mimics the backend's GET endpoints
   (including `GET /api/v1/robots/{id}`, the access check of the SQL and Kafka tools), checks the
   bearer token (401 unknown, 403 for `forbidden_tokens` and `forbidden_robots`) and records
-  every request.
+  every request. `fail_next = N` makes the next N data requests fail, then it recovers.
 - `FakeMaintenanceStore` and `FakeTelemetrySource` replace PostgreSQL and Kafka;
   `FakeWorkOrderStore` replaces the INSERT-only work-order table (ADR-0020) and records the rows.
 - `FakeBackend` also serves the PROPOSED `GET /api/v1/auth/me` (`{sub, role}`, the role from
@@ -295,15 +295,25 @@ class FakeBackend:
         self.down = False
         self.down_after_token_check = False
         self.refuse_after_token_check = False
+        # A blip: the next N data requests fail to connect, then the backend answers again (the
+        # token check and the role check of the API layer are not counted).
+        self.fail_next = 0
         self.transport = httpx.MockTransport(self)
 
     def paths(self) -> list[str]:
         return [request.url.path for request in self.requests]
 
+    def robot_checks(self, robot_id: str) -> list[httpx.Request]:
+        """The access checks of one robot (`GET /api/v1/robots/{id}`)."""
+        return [r for r in self.requests if r.url.path == f"/api/v1/robots/{robot_id}"]
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         token_check = request.url.path == "/api/v1/robots" and request.url.query == b"limit=1"
         if self.down or (self.down_after_token_check and not token_check):
+            raise httpx.ConnectError("connection refused", request=request)
+        if self.fail_next > 0 and not token_check and request.url.path != "/api/v1/auth/me":
+            self.fail_next -= 1
             raise httpx.ConnectError("connection refused", request=request)
         if request.method != "GET":
             return httpx.Response(405)
