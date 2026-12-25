@@ -107,9 +107,10 @@ testpaths = [
   "services/fleet-agent/tests",
   "services/telemetry-worker/tests",
 ]
-# Integration tests need Docker (Testcontainers), so the default run (and `pnpm verify`) skips
-# them. Run them with `uv run pytest -m integration`: a later -m on the command line wins.
+# Integration tests need Docker (Testcontainers) or start real child processes, so the default run
+# (and `pnpm verify`) skips them. Run them with `uv run pytest -m integration`: a later -m on the
+# command line wins.
 addopts = "-ra --strict-markers -m 'not integration'"
 markers = [
-  "integration: needs Docker (Testcontainers); excluded by default, run with -m integration",
+  "integration: needs Docker (Testcontainers) or real child processes; excluded by default, run with -m integration",
 ]

@@ -18,7 +18,8 @@ Role in the test suite: every unit test builds the real app or the real agent wi
   `strands/tools/mcp/mcp_client.py`: `start`, `list_tools_sync`, `stop`, `call_tool_async`): it
   lists MCP tools and answers calls with MCP-shaped results (`content`, `structuredContent`,
   `metadata`, `isError`), recording the arguments it received. Like the real client with
-  `prefix="mongo"`, it lists the tools as `mongo_find` and `mongo_count`.
+  `prefix="mongo"`, it lists the tools as `mongo_find` and `mongo_count`. `die()` makes it behave
+  like the real client whose server process was killed; `stop()` then `start()` repairs it.
 """
 
 import asyncio
@@ -26,6 +27,7 @@ import base64
 import io
 import json
 import re
+import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -47,7 +49,7 @@ from robofleet_fleet_agent.agents.answer import AgentAnswer
 from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
 from robofleet_fleet_agent.api.app import create_app
 from robofleet_fleet_agent.api.security.rate_limits import jwt_subject
-from robofleet_fleet_agent.config.json_logs import configure_logging
+from robofleet_fleet_agent.config.json_logs import configure_logging, correlation_id_var
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
 from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
@@ -56,6 +58,7 @@ from robofleet_fleet_agent.tools.kafka.kafka_reader import (
     TelemetryUnavailableError,
     TelemetryWindow,
 )
+from robofleet_fleet_agent.tools.mcp.server import McpServer
 from robofleet_fleet_agent.tools.sql.maintenance_store import (
     MaintenanceEvent,
     MaintenanceStoreUnavailableError,
@@ -514,7 +517,7 @@ def make_app(
         telemetry=telemetry if telemetry is not None else FakeTelemetrySource(),
         overall_timeout_s=overall_timeout_s,
         clock=clock,
-        mcp_client=cast(MCPClient | None, mcp_client),
+        mcp_server=None if mcp_client is None else mcp_server(mcp_client),
         work_orders=work_orders,
     )
     return app
@@ -577,6 +580,9 @@ def default_mongo_documents() -> list[dict[str, Any]]:
     ]
 
 
+DEAD_TEXT = "Connection closed"  # the MCP SDK's own words, which the model must never see
+
+
 class FakeMcpClient:
     def __init__(
         self,
@@ -591,14 +597,45 @@ class FakeMcpClient:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.started = False
         self.stopped = False
+        self.starts = 0  # attempts, failed ones included
+        self.health_checks = 0
+        self.dead = False
+        self.dies_at_once = False  # every new process exits right after its start
+        self.on_call: Callable[[], None] | None = None  # runs at the start of each tool call
+        # A start can be held back: `starting` tells the test it began, `may_start` lets it go on.
+        self.starting = threading.Event()
+        self.may_start = threading.Event()
+        self.may_start.set()
+        self.aborted = False
+        self.start_correlation_ids: list[str | None] = []  # what Strands' own thread would inherit
+
+    def die(self) -> None:
+        self.dead = True
+
+    def abort(self) -> None:
+        """What `StdioTransport.abort` does to a start in progress."""
+        self.aborted = True
+        self.may_start.set()
 
     def start(self) -> "FakeMcpClient":
-        if self.fail_start:
-            raise MCPClientInitializationError("the client initialization failed")
+        self.starts += 1
+        self.start_correlation_ids.append(correlation_id_var.get())
+        self.starting.set()
+        assert self.may_start.wait(10), "the test never released this start"
+        if self.fail_start or self.aborted:
+            self.stopped = True  # the real client stops itself
+            raise MCPClientInitializationError(f"the client initialization failed: {DEAD_TEXT}")
         self.started = True
+        self.stopped = False
+        self.dead = self.dies_at_once
         return self
 
     def list_tools_sync(self) -> list[MCPAgentTool]:
+        self.health_checks += 1
+        if self.stopped:
+            raise MCPClientInitializationError("the client session is not running")
+        if self.dead:
+            raise RuntimeError(DEAD_TEXT)
         return [
             MCPAgentTool(
                 McpTool.model_validate({"name": name, "inputSchema": {"type": "object"}}),
@@ -615,6 +652,13 @@ class FakeMcpClient:
         self, tool_use_id: str, name: str, arguments: dict[str, Any] | None = None, **_: Any
     ) -> dict[str, Any]:
         self.calls.append((name, dict(arguments or {})))
+        if self.on_call is not None:
+            self.on_call()
+        if self.stopped:
+            raise MCPClientInitializationError("the client session is not running")
+        if self.dead:
+            text = f"Tool execution failed: {DEAD_TEXT}"
+            return {"toolUseId": tool_use_id, "status": "error", "content": [{"text": text}]}
         if name in self.results:
             result = self.results[name]
         elif name == "count":
@@ -622,6 +666,11 @@ class FakeMcpClient:
         else:
             result = mongo_find_result()
         return {"toolUseId": tool_use_id, **result}
+
+
+def mcp_server(client: FakeMcpClient, *, clock: Callable[[], float] = time.monotonic) -> McpServer:
+    """The real lifecycle class around the fake client."""
+    return McpServer(cast(MCPClient, client), client.abort, clock=clock)
 
 
 # --- a direct agent run (no HTTP layer) -------------------------------------------------------
@@ -638,6 +687,7 @@ def run_agent(
     without_maintenance: bool = False,
     deadline_s: float = 10.0,
     mcp_tools: Sequence[AgentTool] = (),
+    mcp_server: McpServer | None = None,
 ) -> tuple[AgentAnswer, FleetRequest]:
     """Run the agent once with the fakes, as the chat pipeline would, and return its answer."""
     fake_backend = backend or FakeBackend()
@@ -652,6 +702,7 @@ def run_agent(
                 if without_maintenance
                 else (maintenance if maintenance is not None else FakeMaintenanceStore()),
                 telemetry=telemetry if telemetry is not None else FakeTelemetrySource(),
+                mcp_server=mcp_server,
             )
             answer = await run_fleet_agent(
                 model,

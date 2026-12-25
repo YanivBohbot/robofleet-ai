@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 from ..tools.backend.backend_client import BackendClient, BackendError
 from ..tools.kafka.kafka_reader import TelemetrySource
+from ..tools.mcp.server import McpServer
 from ..tools.sql.maintenance_store import MaintenanceStore
 from ..tools.sql.work_order_store import WorkOrderStore
 
@@ -46,6 +47,7 @@ class FleetRequest:
     maintenance: MaintenanceStore | None  # None when FLEET_AGENT_DATABASE_URL is not set
     telemetry: TelemetrySource
     work_orders: WorkOrderStore | None = None  # None: the copilot is off (no proposal tool)
+    mcp_server: McpServer | None = None  # `middleware/mcp_restart.py` restarts it; None: no MCP
     user_hash: str | None = None  # `memory/session_ids.py` user_hash of the caller's `sub`
     may_approve: bool = False  # True only on an approval the backend's role check allowed
     proposal_made: bool = False  # one proposal per run: a second one in the run is refused

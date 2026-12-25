@@ -1,30 +1,28 @@
 """The official MongoDB MCP server as a tool source for the agent (ADR-0019).
 
-Starts `mongodb-mcp-server` 3.5.0 (pinned in `services/fleet-agent/mcp-servers/mongodb`, stdio)
-once per process and gives the agent THREE of its read-only tools, prefixed `mongo_`: `find`,
-`count` and `collection-schema`. Why these three: ARCHITECTURE.md 4.8.
+Configures `mongodb-mcp-server` 3.5.0 (pinned in `services/fleet-agent/mcp-servers/mongodb`,
+stdio) and gives the agent THREE of its read-only tools, prefixed `mongo_`: `find`, `count` and
+`collection-schema`. Why these three: ARCHITECTURE.md 4.8. Its life (start, restart when it
+died, stop) is in `tools/mcp/server.py`.
 
 Strands concept: `MCPClient` turns another process's MCP tools into `MCPAgentTool`s the agent
-uses like its own. Used as documented: `MCPClient(lambda: stdio_client(...))`, `tool_filters`,
-`prefix`, and the manual lifecycle, opened once for the app with `start()` / `stop()` (what
-`with` calls), in `asyncio.to_thread` because both block (strands 1.70.0,
-`strands/tools/mcp/mcp_client.py`).
+uses like its own. Used as documented: a transport callable (`tools/mcp/stdio_transport.py`),
+`tool_filters` and `prefix` (strands 1.70.0, `strands/tools/mcp/mcp_client.py`).
 
 - Least privilege below our code: a MongoDB user with `read` on one database, the server in
   read-only mode, the child process given only the variables it needs (ARCHITECTURE.md 4.8).
 - Fail-closed but not fatal: if the server does not start, the agent runs without these tools.
 """
 
-import asyncio
-import os
 import shutil
 from pathlib import Path
-from typing import TextIO
 
-from mcp import StdioServerParameters, stdio_client
-from strands.tools.mcp import MCPAgentTool, MCPClient, MCPTransport
+from mcp import StdioServerParameters
+from strands.tools.mcp import MCPClient
 
 from ...config.json_logs import get_logger
+from .server import McpServer
+from .stdio_transport import StdioTransport
 
 _log = get_logger("mcp")
 
@@ -87,42 +85,19 @@ def server_environment(connection_string: str) -> dict[str, str]:
     }
 
 
-def mongodb_client(connection_string: str) -> MCPClient | None:
-    """The MCP client, or None (logged) when Node.js or the npm package is missing."""
+def mongodb_server(connection_string: str) -> McpServer | None:
+    """The server, not started yet, or None (logged) when Node.js or the npm package is missing."""
     node = shutil.which("node")
     if node is None or not SERVER_ENTRY.is_file():
         found = {"node_found": node is not None, "server_found": SERVER_ENTRY.is_file()}
         _log.warning("mongodb mcp server not available", extra={"fields": found})
         return None
-    parameters = StdioServerParameters(
-        command=node, args=[str(SERVER_ENTRY)], env=server_environment(connection_string)
+    transport = StdioTransport(
+        StdioServerParameters(
+            command=node, args=[str(SERVER_ENTRY)], env=server_environment(connection_string)
+        )
     )
-
-    def transport() -> MCPTransport:
-        errlog: TextIO = open(os.devnull, "w")  # noqa: SIM115 - lives as long as the server
-        # strands 1.70 widened MCPTransport to the MCP SDK's stream types: no ignore needed.
-        return stdio_client(parameters, errlog=errlog)
-
-    return MCPClient(transport, tool_filters={"allowed": list(ALLOWED_TOOLS)}, prefix=PREFIX)
-
-
-async def start_mcp_tools(client: MCPClient) -> list[MCPAgentTool]:
-    """Open the session and list its tools; on any failure, log, stop and return no tools."""
-    try:
-        await asyncio.to_thread(client.start)
-        tools = list(await asyncio.to_thread(client.list_tools_sync))
-    except Exception as error:
-        failure = {"error_class": type(error).__name__}
-        _log.warning("mcp server not started", extra={"fields": failure})
-        await stop_mcp_client(client)
-        return []
-    _log.info("mcp server started", extra={"fields": {"tools": [t.tool_name for t in tools]}})
-    return tools
-
-
-async def stop_mcp_client(client: MCPClient) -> None:
-    try:
-        await asyncio.to_thread(client.stop, None, None, None)
-    except Exception as error:
-        failure = {"error_class": type(error).__name__}
-        _log.warning("mcp server stop failed", extra={"fields": failure})
+    client = MCPClient(
+        transport.connect, tool_filters={"allowed": list(ALLOWED_TOOLS)}, prefix=PREFIX
+    )
+    return McpServer(client, transport.abort)

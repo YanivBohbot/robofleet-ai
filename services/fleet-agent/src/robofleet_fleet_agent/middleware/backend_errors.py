@@ -13,7 +13,7 @@ inside one pair of hooks.
 - A `BackendTransientError` is retried ONCE, for the read-only tools only: `propose_maintenance`
   marks its one proposal before it asks the backend, so a second attempt would refuse itself.
 - `FleetAnswer` (the model needs its validation errors) and the MCP tools (never a
-  `BackendError`; `hooks/mcp_result_wrapper.py` wraps their errors) pass through untouched.
+  `BackendError`; `mcp_restart.py` handles their failures) pass through untouched.
 - Never `try/except` around `next_fn`: it would swallow the interrupt of a proposal.
 """
 

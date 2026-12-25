@@ -10,6 +10,7 @@ import io
 import json
 from typing import Any
 
+import pytest
 from fleet_agent_fakes import (
     FakeBackend,
     FakeMcpClient,
@@ -20,6 +21,7 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
+from robofleet_fleet_agent.api import app as app_module
 from robofleet_fleet_agent.tools.mcp.mongodb import PROMPT_NOTE
 
 MONGO_TOOLS = {"mongo_find", "mongo_count"}
@@ -93,6 +95,23 @@ def test_the_server_is_stopped_when_the_app_shuts_down() -> None:
     with agent_client(FakeBackend(), ScriptedModel(), mcp_client=fake):
         assert fake.started
         assert not fake.stopped
+    assert fake.stopped
+
+
+def test_the_server_is_stopped_when_the_rest_of_the_startup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(**_: Any) -> None:
+        raise RuntimeError("startup failed")
+
+    monkeypatch.setattr(app_module, "ChatPipeline", broken)
+    fake = FakeMcpClient()
+    with (
+        pytest.raises(RuntimeError, match="startup failed"),
+        agent_client(FakeBackend(), ScriptedModel(), mcp_client=fake),
+    ):
+        pass
+    assert fake.started
     assert fake.stopped
 
 
