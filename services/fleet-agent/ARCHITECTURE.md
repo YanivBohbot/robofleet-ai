@@ -352,7 +352,7 @@ the user's first message | [Dropped: earlier messages, ~N tokens] + the 20 most 
 - At most 21 messages, or 23 when the current question is older than the 20 most recent (a long run, then an approved proposal, which starts the 8 turns again): the question is kept, between two markers.
 - A tool call and its result always leave together. The marker is replaced each time, so there is never one per question.
 - When the model answers "too long", Strands removes a fifth of the messages and calls again, at most 3 times per turn. (In the 23-message case it may only replace the marker, so these calls can send almost the same request.) These calls are not counted as turns; the deadline stops them. Then: 503.
-- Once the window is full, each call changes the start of the conversation, so the prompt cache misses on the messages. The system prompt keeps its own cache point. Measured in one conversation: about 5,000 tokens read from the cache per call before, about 1,800 after.
+- Once the window is full, each call changes the start of the conversation, so the prompt cache misses on the messages. The system prompt keeps its own cache point. Measured in one conversation: about 5,000 tokens read from the cache per call before, about 1,800 after. The old manager showed the same drop (to about 1,700).
 - Without the memory: the same with 40 messages, which a request never reaches (10 history items, 8 turns).
 
 ### 4.6 Interrupts: proposal, decision, resume (`agents/run_agent.py`, `agents/approval_state.py`, `tools/sql/propose_maintenance.py`)
