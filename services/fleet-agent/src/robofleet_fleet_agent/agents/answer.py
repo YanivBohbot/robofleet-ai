@@ -10,14 +10,16 @@ the Pydantic model as a tool and validates its input as the final answer, readab
 
 - `answer_from_result` reads `stop_reason`, `interrupts`, `structured_output` and
   `metrics.accumulated_usage` into an `AgentAnswer`, the way the docs' interrupt loop does
-  (ARCHITECTURE.md 4.6): a proposal, the model's answer, or a fixed text (refusal, limit, empty).
+  (ARCHITECTURE.md 4.6): a proposal, the model's answer, or a fixed text (refusal, limit).
+- A blank `answer` is invalid: Strands sends the validation error back to the model; after
+  `MAX_STRUCTURED_OUTPUT_ATTEMPTS` failed attempts (`resilience/limits.py`) the run stops.
 - `AgentAnswer.approval` (ADR-0020) is the Strands `Interrupt` a run stopped on, as is.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from strands.agent import AgentResult
 from strands.interrupt import Interrupt
 
@@ -41,6 +43,14 @@ class FleetAnswer(BaseModel):
         description="true only if you declined the request (a request to control a robot or a "
         "mission, or anything outside read-only fleet questions); false otherwise."
     )
+
+    # A validator, not `min_length`: the schema sent to the model stays the same.
+    @field_validator("answer")
+    @classmethod
+    def _not_blank(cls, answer: str) -> str:
+        if not answer.strip():
+            raise ValueError("the answer must not be blank: write the text shown to the user")
+        return answer
 
 
 ANSWER_TOOL_NAME = FleetAnswer.__name__  # Strands names the structured-output tool after the class
@@ -98,15 +108,14 @@ def answer_from_result(
     structured = result.structured_output
     if isinstance(structured, FleetAnswer):
         answer = structured.answer.strip()[:MAX_ANSWER_CHARS]
-        if answer:
-            return AgentAnswer(
-                answer, structured.refused, tools_used, True, result.stop_reason, *tokens
-            )
+        return AgentAnswer(
+            answer, structured.refused, tools_used, True, result.stop_reason, *tokens
+        )
     if result.stop_reason in PROVIDER_REFUSAL_STOP_REASONS:
         return AgentAnswer(
             refusal_answer(language_of), True, tools_used, True, result.stop_reason, *tokens
         )
-    # A limit ended the run, or the answer was empty: a fixed, safe answer.
+    # A limit ended the run (two invalid or blank answers included): a fixed, safe answer.
     return AgentAnswer(
         incomplete_answer(language_of), False, tools_used, False, result.stop_reason, *tokens
     )
