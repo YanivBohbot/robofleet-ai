@@ -1169,6 +1169,7 @@ version = "0.1.0"
 source = { editable = "services/fleet-agent" }
 dependencies = [
     { name = "aiokafka" },
+    { name = "anyio" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "mcp" },
@@ -1184,6 +1185,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiokafka", specifier = "==0.15.0" },
+    { name = "anyio", specifier = "==4.16.0" },
     { name = "fastapi", specifier = "==0.168.3" },
     { name = "httpx", specifier = "==0.29.0" },
     { name = "mcp", specifier = "==2.3.0" },
