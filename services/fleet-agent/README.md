@@ -202,9 +202,10 @@ The agent remembers each user's conversation on the server (ADR-0019), with the 
 - The session id is a hash of the JWT `sub` of a token the backend accepted (`memory/session_ids.py`): the client never chooses it, so a user cannot read another user's memory.
 - The client's `history` is ignored, so a client cannot forge earlier turns.
 - What a question re-sends is bounded by the window: the last 20 messages (about 3 or 4 questions with their tool calls and results).
-- Old answers are not current facts: once something is remembered, each new question goes to the model with a second text block, `CURRENT_FACTS_NOTE` (`agents/run_agent.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16).
+- Old answers are not current facts: once something is remembered, each new question goes to the model with a note, `CURRENT_FACTS_NOTE` (`context/turn_context.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16). Since 2026-12-25 the official `ContextInjector` plugin adds it, and Nova sees it on the first model call of the question only. **Pending: `fleet_proposal_eval.jsonl` live again (`r01`/`r02`, and `p01`-`p03` because the prompt changed), before the merge.**
 - Kept steps: the system prompt is set again from code after the restore (the snapshot stores it too), an unanswered question left by a failed run is dropped, and an unreadable snapshot is deleted (warning logged) so the user starts afresh.
 - One lock per user: the Strands docs say the built-in managers "take no distributed lock" and two live agents on one session "overwrite each other's turns".
+- The agent also has a state, `FleetState` (`context/agent_state.py`): the last 3 robots the backend confirmed, the last site, and the last decision on a maintenance proposal. Only code writes it. The snapshot keeps it, and the model gets a short summary next to each new question, as hints: "and its battery?" then has a robot to refer to. Details: [ARCHITECTURE.md](ARCHITECTURE.md), sections 4.13 and 4.14.
 - The files are plain JSON on the local disk, never purged automatically. To forget, delete the directory (or one user's `session/u-...` folder). There is no "forget me" endpoint and no conversation id: one conversation per user.
 
 ## MongoDB MCP tools
@@ -282,9 +283,12 @@ src/robofleet_fleet_agent/
     kafka/                 telemetry_trends (tool), kafka_reader, trend_math
     mcp/                   mongodb.py (the official MongoDB MCP server's configuration), server.py
                            (its life: start, health check, restart, stop), stdio_transport.py
-  context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py
+  context/                 tool_data.py (<tool_data> wrapping), conversation.py, request_context.py,
+                           agent_state.py (FleetState, kept in agent.state), turn_context.py (the note
+                           and the hints added to a new question, ContextInjector)
   hooks/                   tool_guard.py (allow-list + budget), audit_log.py,
-                           mcp_result_wrapper.py (MCP results -> <tool_data>)
+                           mcp_result_wrapper.py (MCP results -> <tool_data>),
+                           model_calls.py (one log line per model call: ms, tokens, no text)
   middleware/              backend_errors.py (wraps a tool call: maps backend errors, one retry).
                            A hook can also change a result or ask for a retry, but its retry fires
                            the Before/After hooks again; middleware retries inside one hook pair.

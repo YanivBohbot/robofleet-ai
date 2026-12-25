@@ -7,7 +7,8 @@ Role in the test suite: every unit test builds the real app or the real agent wi
   prove what the model saw and did not see. Checked against strands 1.70.0
   `strands/models/model.py` (abstract methods) and `strands/event_loop/streaming.py` (events).
 - `FakeBackend` is an `httpx.MockTransport` handler that mimics the backend's GET endpoints
-  (including `GET /api/v1/robots/{id}`, the access check of the SQL and Kafka tools), checks the
+  (including `GET /api/v1/robots/{id}`, the access check of the SQL and Kafka tools), filters the
+  lists by `site_id` (an unknown site is a 200 with no robot, as in the real backend), checks the
   bearer token (401 unknown, 403 for `forbidden_tokens` and `forbidden_robots`) and records
   every request. `fail_next = N` makes the next N data requests fail, then it recovers.
 - `FakeMaintenanceStore` and `FakeTelemetrySource` replace PostgreSQL and Kafka;
@@ -99,12 +100,14 @@ class ScriptedModel(Model):
         *responses: list[Block],
         delay_s: float = 0.0,
         error: Exception | None = None,
+        first_errors: Sequence[Exception] = (),  # one per call, then the responses
         usage: tuple[int, int] = (100, 20),
         cache_usage: tuple[int, int] | None = None,  # (read, write) prompt-cache tokens
     ) -> None:
         self.responses = list(responses)
         self.delay_s = delay_s
         self.error = error
+        self.first_errors = list(first_errors)
         self.usage = usage
         self.cache_usage = cache_usage
         self.calls: list[dict[str, Any]] = []
@@ -147,6 +150,8 @@ class ScriptedModel(Model):
         try:
             if self.delay_s:
                 await asyncio.sleep(self.delay_s)
+            if self.first_errors:
+                raise self.first_errors.pop(0)
             if self.error is not None:
                 raise self.error
             if not self.responses:
@@ -356,8 +361,12 @@ class FakeBackend:
         if path == "/api/v1/robots":
             return self._robots_page(query)
         if path == "/api/v1/robots/live":
+            site_robots = {robot.get("robot_id") for robot in self._robots_of(query)}
+            items = self.live_items
+            if "site_id" in query:
+                items = [item for item in items if item.get("robot_id") in site_robots]
             return httpx.Response(
-                200, json={"items": self.live_items, "generated_at": "2026-12-09T10:00:00.000Z"}
+                200, json={"items": items, "generated_at": "2026-12-09T10:00:00.000Z"}
             )
         match = re.fullmatch(r"/api/v1/robots/(rbt-[a-z0-9-]{1,40})/live", path)
         if match:
@@ -373,12 +382,17 @@ class FakeBackend:
             return httpx.Response(404, json={"status": 404, "title": "Not Found"})
         return httpx.Response(404)
 
+    def _robots_of(self, query: dict[str, str]) -> list[dict[str, Any]]:
+        site = query.get("site_id")
+        return [robot for robot in self.robots if site is None or robot.get("site_id") == site]
+
     def _robots_page(self, query: dict[str, str]) -> httpx.Response:
+        robots = self._robots_of(query)
         limit = int(query.get("limit", "50"))
         start = int(query.get("cursor", "0"))
-        page = self.robots[start : start + limit]
+        page = robots[start : start + limit]
         next_start = start + limit
-        next_cursor = str(next_start) if next_start < len(self.robots) else None
+        next_cursor = str(next_start) if next_start < len(robots) else None
         return httpx.Response(200, json={"items": page, "next_cursor": next_cursor})
 
 

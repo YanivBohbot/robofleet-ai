@@ -45,7 +45,7 @@ async def get_telemetry_trend(
     candidate = normalize_robot_id(robot_id)
     if candidate is None:
         return render_tool_error(SOURCE, "invalid robot_id format: expected rbt-sim-amr-0003")
-    denied = await robot_access_error(request, candidate, SOURCE)
+    denied = await robot_access_error(tool_context, candidate, SOURCE)
     if denied is not None:
         return denied
     window_minutes = min(max(minutes, MIN_MINUTES), MAX_MINUTES)

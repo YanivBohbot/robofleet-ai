@@ -27,7 +27,6 @@ from strands.agent import AgentResult
 from strands.models import Model
 from strands.session import SnapshotSessionManager
 from strands.types.agent import AgentInput
-from strands.types.content import ContentBlock
 from strands.types.interrupt import InterruptResponseContent
 from strands.types.tools import AgentTool
 
@@ -50,18 +49,6 @@ StreamEventHandler = Callable[[Mapping[str, Any]], None]
 
 class AgentDeadlineExceededError(Exception):
     """The per-request deadline cancelled the run (the API answers 504)."""
-
-
-# Sent with each new question when the memory is on, as a second text block of the user turn.
-# Measured on 2026-12-16 (eval cases r01/r02): with only the system prompt's rule 9, Nova Lite
-# answered a repeated live-state question by copying its remembered answer, without a tool call.
-# A note next to the question is what the model weighs most; it is stored with the turn, which is
-# harmless (it is ours, not the client's).
-CURRENT_FACTS_NOTE = (
-    "<turn_note>Earlier turns of this conversation are out of date. For any current fact in "
-    "this question, call your tools again now; do not reuse an earlier answer or tool result."
-    "</turn_note>"
-)
 
 
 def can_propose(request: FleetRequest, session_manager: SnapshotSessionManager | None) -> bool:
@@ -108,10 +95,6 @@ async def run_fleet_agent(
         pending = pending_approvals(agent)
         if pending:
             raise ApprovalPendingError(pending[0])
-        if agent.messages:  # something is remembered: it may be copied instead of re-read
-            blocks: list[ContentBlock] = [{"text": message}, {"text": CURRENT_FACTS_NOTE}]
-            prompt: AgentInput = blocks
-            return await run(agent, prompt, request, deadline_s, language_of=message)
     return await run(agent, message, request, deadline_s, language_of=message)
 
 
