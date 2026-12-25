@@ -125,10 +125,13 @@ def create_app(
                         # Proposals need both: the memory keeps the pending interrupt (ADR-0020).
                         "maintenance_proposals_configured": orders is not None
                         and memory is not None,
-                        # The proposal tool is offered only when it can be resumed.
+                        # Every tool a run may get; the writing ones only under conditions
+                        # (`agents/run_agent.py`).
                         "tools": sorted(
                             allowed_tool_names(
-                                mcp_tools, propose=orders is not None and memory is not None
+                                mcp_tools,
+                                propose=orders is not None and memory is not None,
+                                preferences=memory is not None,
                             )
                         ),
                         "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,

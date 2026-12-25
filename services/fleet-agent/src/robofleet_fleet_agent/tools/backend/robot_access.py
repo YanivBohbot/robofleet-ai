@@ -20,7 +20,7 @@ from typing import Any
 
 from strands import ToolContext
 
-from ...context.agent_state import remember_robot, remember_site
+from ...context.agent_state import add_recent_robot, set_current_site
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_error
 
@@ -37,6 +37,6 @@ async def robot_access_error(
     )
     if robot is None:
         return render_tool_error(source, f"robot not found: no registered robot {robot_id}")
-    remember_robot(tool_context.agent, robot_id)
-    remember_site(tool_context.agent, robot.get("site_id"))
+    add_recent_robot(tool_context.agent, robot_id)
+    set_current_site(tool_context.agent, robot.get("site_id"))
     return None

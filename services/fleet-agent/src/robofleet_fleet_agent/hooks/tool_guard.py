@@ -1,7 +1,7 @@
 """Hook: cancel any tool call that is not on the allow-list, and cap tool calls per question.
 
 A defence-in-depth check BEFORE every tool call, outside the model's control. The agent is only
-given read-only tools (`tools/registry.py`), but this guard does not trust that: a name that is
+given the tools of `tools/registry.py`, but this guard does not trust that: a name that is
 not allowed (a hallucinated tool, a tool added by mistake) is cancelled, and the per-request
 budget (`FleetRequest.max_tool_calls`) is enforced.
 

@@ -60,13 +60,24 @@ def can_propose(request: FleetRequest, session_manager: SnapshotSessionManager |
     )
 
 
+def can_set_preferences(
+    request: FleetRequest, session_manager: SnapshotSessionManager | None
+) -> bool:
+    """Memory on, and the user's own message asks for it (ADR-0024). Never on a decision."""
+    return session_manager is not None and bool(request.preference_fields)
+
+
 def run_tool_names(
     request: FleetRequest,
     session_manager: SnapshotSessionManager | None,
     mcp_tools: Sequence[AgentTool],
 ) -> frozenset[str]:
     """The tools this run's agent is given and allowed (the same rule as `run_fleet_agent`)."""
-    return allowed_tool_names(mcp_tools, propose=can_propose(request, session_manager))
+    return allowed_tool_names(
+        mcp_tools,
+        propose=can_propose(request, session_manager),
+        preferences=can_set_preferences(request, session_manager),
+    )
 
 
 async def run_fleet_agent(
@@ -87,11 +98,16 @@ async def run_fleet_agent(
     from the user's remembered snapshot instead. `on_event` and `cancel_signal`: the streaming
     route's (see the module header); None on the JSON route."""
     run = functools.partial(_run, on_event=on_event, cancel_signal=cancel_signal)
-    propose = can_propose(request, session_manager)
     if session_manager is None:
         agent = build_fleet_agent(model, history_to_messages(history), mcp_tools=mcp_tools)
     else:
-        agent = await build_remembering_agent(model, session_manager, mcp_tools, propose=propose)
+        agent = await build_remembering_agent(
+            model,
+            session_manager,
+            mcp_tools,
+            propose=can_propose(request, session_manager),
+            preferences=can_set_preferences(request, session_manager),
+        )
         pending = pending_approvals(agent)
         if pending:
             raise ApprovalPendingError(pending[0])
