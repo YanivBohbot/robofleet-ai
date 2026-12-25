@@ -14,6 +14,7 @@ from typing import Any
 
 from strands import ToolContext, tool
 
+from ...context.agent_state import remember_site
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
 from .fleet_live import optional_ascii_id
@@ -62,6 +63,8 @@ async def list_registered_robots(
             break
         cursor = next_cursor
     items, dropped = sanitize_items(raw_items, sanitize_robot)
+    if items:
+        remember_site(tool_context.agent, site)
     data: dict[str, Any] = {"robots": items, "robots_total": len(items)}
     if more_pages:
         data["more_robots_not_listed"] = True

@@ -10,8 +10,9 @@ concurrent calls, so each request gets a NEW agent; only the model is shared. Wi
 `strands/agent/agent.py`, `strands/session/snapshot_session_manager.py`).
 
 - The restore reads a file, so `build_remembering_agent` builds the agent in `asyncio.to_thread`.
-- After the restore: the prompt is set again from code, a dangling question is dropped, and an
-  unreadable snapshot is reset (the reasons: ARCHITECTURE.md 4.5).
+- After the restore: the prompt is set again from code, a dangling question is dropped, a broken
+  agent state is emptied and an unreadable snapshot is reset (the reasons: ARCHITECTURE.md 4.5).
+- With the memory on, a plugin adds context to each new question (`context/turn_context.py`).
 - `callback_handler=None`: the default handler would print the model's text to stdout.
 """
 
@@ -28,13 +29,16 @@ from strands.types.exceptions import SnapshotException
 from strands.types.tools import AgentTool
 
 from ..config.json_logs import get_logger
+from ..context.agent_state import empty_broken_state
 from ..context.conversation import (
     MEMORY_WINDOW_MESSAGES,
     WINDOW_MESSAGES,
     build_conversation_manager,
 )
+from ..context.turn_context import turn_context_injector
 from ..hooks.audit_log import AuditLog
 from ..hooks.mcp_result_wrapper import McpResultWrapper
+from ..hooks.model_calls import ModelCallLog
 from ..hooks.tool_guard import ToolGuard
 from ..middleware.backend_errors import BackendErrorMiddleware
 from ..middleware.mcp_restart import McpRestartMiddleware
@@ -49,6 +53,7 @@ _log = get_logger("memory")
 
 PROMPT_NAME = "fleet_assistant"
 AGENT_ID = "fleet_assistant"  # part of the memory's storage keys: keep it stable
+NOT_JSON = "Value is not JSON serializable"
 
 
 def system_prompt(mcp_tools: Sequence[AgentTool]) -> str:
@@ -82,7 +87,9 @@ def build_fleet_agent(
             ToolGuard(allowed, ANSWER_TOOL_NAME),
             AuditLog(allowed, ANSWER_TOOL_NAME),
             McpResultWrapper(mcp_names),
+            ModelCallLog(),
         ],
+        plugins=[] if session_manager is None else [turn_context_injector()],
         retry_strategy=model_retry_strategy(),
         name="fleet_assistant",
         agent_id=AGENT_ID,
@@ -96,6 +103,15 @@ def build_fleet_agent(
     )
     agent.add_middleware(ExecuteToolStage, McpRestartMiddleware(mcp_names))
     return agent
+
+
+def _is_broken_snapshot(error: Exception) -> bool:
+    """Only an error the stored file causes: anything else must never delete a user's memory.
+
+    A state that holds encoded bytes makes `load_snapshot` raise a plain `ValueError` (strands
+    1.70.0, `strands/types/json_dict.py`). The text is the only way to tell it from the
+    `ValueError` of a wrong setting, such as another conversation manager class."""
+    return isinstance(error, SnapshotException) or str(error).startswith(NOT_JSON)
 
 
 async def build_remembering_agent(
@@ -116,7 +132,9 @@ async def build_remembering_agent(
     )
     try:
         agent = await asyncio.to_thread(build)
-    except SnapshotException as error:
+    except (SnapshotException, ValueError) as error:
+        if not _is_broken_snapshot(error):
+            raise
         # The stored snapshot is unreadable (an edited or truncated file, a schema Strands no
         # longer reads). Forget it and start this user's conversation afresh, instead of
         # failing every one of their requests until someone deletes the file by hand.
@@ -131,6 +149,7 @@ async def build_remembering_agent(
         await session_manager.delete_session()
         agent = await asyncio.to_thread(build)
     agent.system_prompt = system_prompt(mcp_tools)
+    empty_broken_state(agent)
     while (
         agent.messages
         and agent.messages[-1]["role"] == "user"

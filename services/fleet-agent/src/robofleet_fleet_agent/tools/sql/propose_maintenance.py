@@ -19,6 +19,7 @@ from typing import Any, Literal
 from strands import tool
 from strands.types.tools import ToolContext  # the import of the docs' example
 
+from ...context.agent_state import remember_decision
 from ...context.request_context import Decision, fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
 from ..backend.robot_access import robot_access_error
@@ -51,6 +52,12 @@ def is_proposal_reason(reason: object) -> bool:
         and 0 < len(reason["summary"]) <= MAX_SUMMARY_CHARS
         and reason["priority"] in PRIORITIES
     )
+
+
+def _record(tool_context: ToolContext, decided: Decision) -> None:
+    """What was done: for the API's `decision_outcome`, and for the user's next questions."""
+    fleet_request_from(tool_context.invocation_state).decision = decided
+    remember_decision(tool_context.agent, decided)
 
 
 @tool(context=True)
@@ -86,17 +93,17 @@ async def propose_maintenance(
     # Set before the first `await`: Strands runs a turn's tool calls concurrently by default
     # (ConcurrentToolExecutor), so two calls in one turn must not both pass the check above.
     request.proposal_made = True
-    denied = await robot_access_error(request, candidate, SOURCE)
+    denied = await robot_access_error(tool_context, candidate, SOURCE)
     if denied is not None:
         return denied
 
+    remember_decision(tool_context.agent, None)
     # First run: raises (the agent stops, the API asks a human). Resume: returns the answer.
     approval = tool_context.interrupt(
         APPROVAL_INTERRUPT, reason={"robot_id": candidate, "summary": text, "priority": priority}
     )
     if approval != APPROVE or not request.may_approve:
-        # What the API reports as `decision_outcome` (never the model's wording of it).
-        request.decision = Decision("reject", candidate, False, text)
+        _record(tool_context, Decision("reject", candidate, False, text))
         return render_tool_data(
             SOURCE, {"status": "rejected", "robot_id": candidate, "work_order_created": False}
         )
@@ -113,10 +120,10 @@ async def propose_maintenance(
     try:
         await request.work_orders.insert(order)
     except WorkOrderStoreUnavailableError:
-        request.decision = Decision("approve", candidate, False, text)
+        _record(tool_context, Decision("approve", candidate, False, text))
         return render_tool_error(SOURCE, "the approved work order could not be saved right now")
     # Inserted now, or already by an earlier run of this approval (ON CONFLICT DO NOTHING).
-    request.decision = Decision("approve", candidate, True, text)
+    _record(tool_context, Decision("approve", candidate, True, text))
     return render_tool_data(
         SOURCE, {"status": "approved", "robot_id": candidate, "work_order_created": True}
     )

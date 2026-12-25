@@ -16,6 +16,7 @@ from typing import Any
 
 from strands import ToolContext, tool
 
+from ...context.agent_state import remember_robot, remember_site
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
 from ..validation import normalize_robot_id
@@ -80,7 +81,10 @@ async def get_fleet_live_state(
     body = await request.backend.fleet_live(
         token=request.token, correlation_id=request.correlation_id, site_id=site
     )
-    return render_tool_data(FLEET_LIVE_SOURCE, fleet_live_data(body), list_key="robots")
+    data = fleet_live_data(body)
+    if data["robots"]:  # an unknown site also answers 200, with no robot
+        remember_site(tool_context.agent, site)
+    return render_tool_data(FLEET_LIVE_SOURCE, data, list_key="robots")
 
 
 @tool(context=True)
@@ -105,6 +109,7 @@ async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str 
     )
     if body is None:
         return render_tool_error(source, f"robot not found: no registered robot {candidate}")
+    remember_robot(tool_context.agent, candidate)  # the backend answered 200 for this robot
     clean = sanitize_live_state(body)
     if clean is None:
         return render_tool_error(source, "the backend returned invalid data for this robot")

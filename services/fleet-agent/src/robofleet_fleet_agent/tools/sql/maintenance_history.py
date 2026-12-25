@@ -55,7 +55,7 @@ async def get_maintenance_history(
         return render_tool_error(SOURCE, "invalid robot_id format: expected rbt-sim-amr-0003")
     if request.maintenance is None:
         return render_tool_error(SOURCE, "maintenance history is not configured")
-    denied = await robot_access_error(request, candidate, SOURCE)
+    denied = await robot_access_error(tool_context, candidate, SOURCE)
     if denied is not None:
         return denied
     count = min(max(limit, 1), MAX_EVENTS)

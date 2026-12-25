@@ -16,6 +16,7 @@ from typing import Any
 
 from strands import ToolContext, tool
 
+from ...context.agent_state import remember_site
 from ...context.request_context import fleet_request_from
 from ...context.tool_data import render_tool_data, render_tool_error
 from .fleet_live import FLEET_LIVE_SOURCE, fleet_live_data, optional_ascii_id
@@ -106,6 +107,8 @@ async def get_maintenance_watchlist(
         token=request.token, correlation_id=request.correlation_id, site_id=site
     )
     live = fleet_live_data(body)
+    if live["robots"]:
+        remember_site(tool_context.agent, site)
     entries = watchlist(live["robots"])
     data = {
         "generated_at": live["generated_at"],
