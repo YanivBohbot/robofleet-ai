@@ -1,7 +1,7 @@
 """Build the Strands `Agent` of one request, fresh or restored from the user's memory.
 
 Called by `agents/run_agent.py` for each question or decision. Everything an agent is made of is
-assembled here (model, prompt, tools, hooks, middleware, conversation manager, structured output,
+assembled here (model, prompt, tools, hooks, middleware, context manager, structured output,
 retries, session manager); the parameter-by-parameter map is in `ARCHITECTURE.md`, section 4.5.
 
 Strands concept: the `Agent` constructor. A Strands agent keeps its own `messages` and refuses
@@ -10,8 +10,9 @@ concurrent calls, so each request gets a NEW agent; only the model is shared. Wi
 `strands/agent/agent.py`, `strands/session/snapshot_session_manager.py`).
 
 - The restore reads a file, so `build_remembering_agent` builds the agent in `asyncio.to_thread`.
-- After the restore: the prompt is set again from code, a dangling question is dropped, and a
-  snapshot that cannot be used is reset (the reasons: ARCHITECTURE.md 4.5).
+- After the restore: the prompt is set again from code, a dangling question is dropped, a last
+  tool result is closed by a short assistant message, and a snapshot that cannot be used is
+  reset (the reasons: ARCHITECTURE.md 4.5).
 - With the memory on, a plugin adds context to each new question (`context/turn_context.py`), and
   a middleware the saved display preferences to each call (`context/display_preferences.py`).
 - `callback_handler=None`: the default handler would print the model's text to stdout.
@@ -25,15 +26,15 @@ from strands import Agent
 from strands.middleware import ExecuteToolStage, InvokeModelStage
 from strands.models import Model
 from strands.session import SnapshotSessionManager
-from strands.types.content import Messages
+from strands.types.content import Message, Messages
 from strands.types.exceptions import SnapshotException
 from strands.types.tools import AgentTool
 
 from ..config.json_logs import get_logger
 from ..context.conversation import (
-    MEMORY_WINDOW_MESSAGES,
-    WINDOW_MESSAGES,
-    build_conversation_manager,
+    MEMORY_RECENT_MESSAGES,
+    RECENT_MESSAGES,
+    build_context_manager,
 )
 from ..context.display_preferences import add_display_preferences
 from ..context.turn_context import turn_context_injector
@@ -48,13 +49,15 @@ from ..resilience.retry import model_retry_strategy
 from ..tools.mcp.mongodb import PROMPT_NOTE as MCP_PROMPT_NOTE
 from ..tools.registry import ALL_TOOLS, ALLOWED_TOOL_NAMES, allowed_tool_names, writing_tools
 from .answer import ANSWER_TOOL_NAME, FleetAnswer
-from .approval_state import interrupt_state_ok
+from .approval_state import interrupt_state_ok, pending_approvals
 
 _log = get_logger("memory")
 
 PROMPT_NAME = "fleet_assistant"
 AGENT_ID = "fleet_assistant"  # part of the memory's storage keys: keep it stable
 NOT_JSON = "Value is not JSON serializable"
+# The words Strands uses for the same purpose (`strands/models/bedrock.py`, 1.70.0).
+TOOL_RESULT_RECEIVED = "Tool result received."
 
 
 def system_prompt(mcp_tools: Sequence[AgentTool]) -> str:
@@ -82,8 +85,8 @@ def build_fleet_agent(
         system_prompt=system_prompt(mcp_tools),
         structured_output_model=FleetAnswer,
         callback_handler=None,
-        conversation_manager=build_conversation_manager(
-            WINDOW_MESSAGES if session_manager is None else MEMORY_WINDOW_MESSAGES
+        context_manager=build_context_manager(
+            RECENT_MESSAGES if session_manager is None else MEMORY_RECENT_MESSAGES
         ),
         hooks=[
             ToolGuard(allowed, ANSWER_TOOL_NAME),
@@ -114,7 +117,7 @@ def _is_broken_snapshot(error: Exception) -> bool:
 
     A state that holds encoded bytes makes `load_snapshot` raise a plain `ValueError` (strands
     1.70.0, `strands/types/json_dict.py`). The text is the only way to tell it from the
-    `ValueError` of a wrong setting, such as another conversation manager class."""
+    `ValueError` of a wrong setting, such as a file saved with `conversation_manager=`."""
     return isinstance(error, SnapshotException) or str(error).startswith(NOT_JSON)
 
 
@@ -169,4 +172,13 @@ async def build_remembering_agent(
         and not any("toolResult" in block for block in agent.messages[-1]["content"])
     ):
         agent.messages.pop()  # an unanswered question (ARCHITECTURE.md 4.5)
+    if agent.messages and agent.messages[-1]["role"] == "user":  # a tool result
+        if pending_approvals(agent):
+            # Left by a failed decision that was not undone: the next decision adds it again.
+            agent.messages.pop()
+        else:
+            # Without an assistant message after it, the context manager would merge it with the
+            # next question (ARCHITECTURE.md 4.5).
+            closing = Message(role="assistant", content=[{"text": TOOL_RESULT_RECEIVED}])
+            agent.messages.append(closing)
     return agent
