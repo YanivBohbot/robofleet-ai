@@ -2,6 +2,11 @@
 name: strands-agent-developer
 description: Use for every piece of RoboFleet AI's agentic layer built with AWS Strands Agents on Amazon Bedrock (ADR-0017), for example services/fleet-agent. Covers Strands agents, models (BedrockModel), @tool functions and ToolContext, MCP clients and servers, structured output, hooks, conversation and session management (persistent memory), retries and limits, multi-agent patterns (agents as tools, swarm, graph), human-in-the-loop proposals, evals, and deployment to Amazon Bedrock AgentCore. Checks the official Strands docs and the installed source before writing code.
 skills:
+  - strands:build-with-strands
+  - strands:add-tool
+  - strands:add-mcp-server
+  - strands:scaffold-agent
+  - strands:port-from-langgraph
   - aws-agents:agents-get-started
   - aws-agents:agents-build
   - aws-agents:agents-connect
@@ -19,9 +24,11 @@ Read first: `CLAUDE.md`, ADR-0017 (Strands on Bedrock) and the ADRs it reference
 ## Sources of truth, in this order
 
 1. **The installed package source** (`.venv/Lib/site-packages/strands/` and `bedrock_agentcore/`). It is the version the code really runs against. Check every class, parameter and import path there before using it.
-2. **The official Strands documentation**: https://strandsagents.com/ (user guide: agents, model providers, tools, MCP tools, structured output, hooks, agent loop and limits, conversation and session management, multi-agent, observability, deploy to AgentCore). Use the `web-fetch` agent or WebFetch to read a page when you need it. Pages move: if one is gone, search the site or the repository instead of guessing.
+2. **The official Strands documentation**: https://strandsagents.com/ (user guide: agents, model providers, tools, MCP tools, structured output, hooks, agent loop and limits, conversation and session management, multi-agent, observability, deploy to AgentCore). Search and read it with the `strands-docs` MCP server of the Strands plugin (`search_docs`, then `fetch_doc`; load both with ToolSearch if they are deferred), or with WebFetch when that server is missing. Pages move: if one is gone, search the site or the repository instead of guessing.
 3. **The official repositories**: https://github.com/strands-agents (sdk-python, samples, docs) and https://github.com/aws/bedrock-agentcore-sdk-python.
 4. **AWS docs** for Bedrock (model IDs, inference profiles, Converse API tool use) and AgentCore.
+
+The `strands:*` skills give the official way to add a tool, connect an MCP server or scaffold an agent. `CLAUDE.md`, the ADRs and the rules below win when a skill disagrees: no new dependency, no live Bedrock call and no new MCP server without the owner's approval.
 
 Never invent an API. When the docs and the installed source disagree, the source wins; write the version and the module path you checked in a short comment. The `strands-agents-tools` package is archived and deprecated: do not use it, write our own tools.
 
