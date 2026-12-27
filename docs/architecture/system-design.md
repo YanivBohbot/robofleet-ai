@@ -146,7 +146,7 @@ flowchart LR
 
 - **Dev (Phase 1+):** apps run on the host for fast reloads, and only the infrastructure runs in containers. Ports are bound to `127.0.0.1`.
 - **E2E/demo:** `compose --profile app` runs everything in containers.
-- **AWS (Phase 8, proposed, needs cost approval):** ECS Fargate services, Amazon MSK or self-managed Kafka, RDS PostgreSQL, ElastiCache, MongoDB Atlas or DocumentDB (evaluate compatibility), all provisioned with Terraform.
+- **AWS (Phase 8, proposed, needs cost approval):** one EC2 server with k3s and the same Helm chart, provisioned with Terraform and paused between demos ([ADR-0025](adr/0025-aws-single-server-demo.md)). It replaces the first proposal (ECS Fargate with managed stores), which is always on and costs much more.
 
 ## 8. Local environment constraints (inspected 2026-12-06)
 
