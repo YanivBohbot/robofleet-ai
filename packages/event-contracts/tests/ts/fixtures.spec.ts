@@ -18,6 +18,7 @@ const EXAMPLES = join(ROOT, 'examples');
 const GROUPS = [
   { fixtures: '', schemas: 'events' },
   { fixtures: 'read-models', schemas: 'read-models' },
+  { fixtures: 'robot-channel', schemas: 'robot-channel' },
 ] as const;
 
 type Json = Record<string, unknown>;
@@ -94,8 +95,8 @@ function validate(fixture: string): boolean {
 }
 
 describe('event contracts (Ajv 2020, strict)', () => {
-  it('compiles every event and read-model schema', () => {
-    expect(schemaIds.size).toBe(7);
+  it('compiles every schema', () => {
+    expect(schemaIds.size).toBe(11);
     for (const id of schemaIds.values()) {
       expect(ajv.getSchema(id)).toBeDefined();
     }

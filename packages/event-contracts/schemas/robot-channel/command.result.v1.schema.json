@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/robot-channel/command.result.v1.schema.json",
+  "title": "RobotCommandResultV1",
+  "description": "Robot to backend, WebSocket event `command_result` (ADR-0026): the robot's answer to one command. ACCEPTED means that it is executing the command.",
+  "type": "object",
+  "required": ["command_id", "robot_id", "result", "reason"],
+  "properties": {
+    "command_id": {
+      "$ref": "../common.v1.schema.json#/$defs/Uuid"
+    },
+    "robot_id": {
+      "$ref": "../common.v1.schema.json#/$defs/RobotId"
+    },
+    "result": {
+      "type": "string",
+      "enum": ["ACCEPTED", "REJECTED"]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "Why the robot rejected the command. Null when it accepted.",
+          "enum": [
+            "outside_warehouse",
+            "emergency_stop_active",
+            "low_battery",
+            "charging_or_returning",
+            "another_mission_active",
+            "unknown_mission",
+            "expired",
+            "invalid_command",
+            "unknown_robot"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

@@ -8,6 +8,7 @@ Determinism (ADR-0009, plan rules):
 - no wall clock, no OS randomness, no iteration over unordered collections.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -102,6 +103,13 @@ class Simulation:
             self._id_rngs.append(np.random.Generator(np.random.PCG64(id_seed)))
         self._telemetry_every = scenario.period_steps(scenario.telemetry_hz)
         self._heartbeat_every = scenario.period_steps(scenario.heartbeat_hz)
+        # The command channel looks at the robots here (ADR-0026). It must not wait.
+        self.before_step: Callable[[], None] | None = None
+
+    def is_online(self, robot_id: str) -> bool:
+        """False during a simulated network drop of this robot."""
+        online, _ = self._active(robot_id, self.clock.now_ms)
+        return online
 
     def _active(self, robot_id: str, now_ms: int) -> tuple[bool, frozenset[Sensor]]:
         """(network up?, faulted sensors) for a robot at an instant. Windows are [start, end)."""
@@ -125,6 +133,8 @@ class Simulation:
         try:
             for _ in range(total_steps):
                 await self.clock.tick()
+                if self.before_step is not None:
+                    self.before_step()
                 step, now_ms = self.clock.step_index, self.clock.now_ms
                 for robot, id_rng in zip(self.robots, self._id_rngs, strict=True):
                     robot.step(self.clock.dt_s)

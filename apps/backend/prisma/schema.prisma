@@ -1,5 +1,6 @@
 // Prisma schema of the backend (ADR-0014 §3). One PostgreSQL schema per owning module: each module is
-// the single writer of its schema: `identity` belongs to the auth module, `fleet` to the fleet module.
+// the single writer of its schema: `identity` belongs to the auth module, `fleet` to the fleet module,
+// `control` to the control module.
 
 generator client {
   provider            = "prisma-client"
@@ -13,7 +14,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  schemas  = ["identity", "fleet"]
+  schemas  = ["identity", "fleet", "control"]
 }
 
 /// Mirrors `Role` in docs/contracts/openapi.yaml.
@@ -78,4 +79,49 @@ model Robot {
 
   @@map("robots")
   @@schema("fleet")
+}
+
+/// Mirrors `type` in packages/event-contracts/schemas/robot-channel/command.v1.schema.json.
+enum CommandType {
+  START_MISSION
+  CANCEL_MISSION
+  EMERGENCY_STOP
+  RESET_EMERGENCY_STOP
+
+  @@schema("control")
+}
+
+enum CommandResult {
+  /// Stored, no outcome yet. It stays PENDING if the backend stops at that moment.
+  PENDING
+  ACCEPTED
+  REJECTED
+  /// Sent, but the robot did not answer in time. A late answer replaces it.
+  NOT_CONFIRMED
+  /// Not sent: no connection held the robot.
+  NOT_CONNECTED
+  /// Not sent: a newer emergency stop was requested while this command was being stored.
+  SUPERSEDED
+
+  @@schema("control")
+}
+
+/// Audit trail of every command sent to a robot (ADR-0026). Written only by the control module.
+/// robot_id and requested_by have no foreign key: `fleet` and `identity` belong to other modules.
+model RobotCommand {
+  commandId   String        @id @map("command_id") @db.Uuid
+  robotId     String        @map("robot_id")
+  type        CommandType
+  missionId   String?       @map("mission_id") @db.Uuid
+  /// The user id (`identity.users.id`) of the operator.
+  requestedBy String        @map("requested_by") @db.Uuid
+  requestedAt DateTime      @map("requested_at") @db.Timestamptz(3)
+  result      CommandResult
+  /// Why the robot rejected it (`reason` of command.result.v1).
+  reason      String?
+  answeredAt  DateTime?     @map("answered_at") @db.Timestamptz(3)
+
+  @@index([robotId, requestedAt(sort: Desc)])
+  @@map("commands")
+  @@schema("control")
 }

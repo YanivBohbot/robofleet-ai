@@ -1,6 +1,6 @@
 # Security Architecture
 
-> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control-plane security arrives in Phase 4. Last updated 2026-12-07. Decision record: [ADR-0011](adr/0011-security-model.md).
+> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control plane is implemented for the emergency stop and the robot channel (§4, ADR-0026); manual driving is still proposed. Last updated 2026-12-27. Decision record: [ADR-0011](adr/0011-security-model.md).
 > **Disclaimer:** RoboFleet AI is a simulation and learning project. Its safety mechanisms are **simulated** and are not certified functional safety (ISO 13849 / IEC 61508 / ISO 10218).
 
 ## 1. Threat model (STRIDE, summary)
@@ -39,14 +39,15 @@
 
   Only `@Public()` routes skip both: `/health/*` and login.
 - **Fail-closed rule (implemented):** every non-public route must declare `@Roles(...)`. A route without it is denied to **every** role, `ADMIN` included (403, and a warning in the logs). A forgotten decorator therefore closes a route instead of opening it. `@Roles(...ALL_ROLES)` is the explicit way to say "any authenticated role". `@Roles()` with an empty list denies everyone.
-- **Not yet:** WebSocket connections authenticate in the handshake (Phase 3).
+- **Not yet:** WebSocket connections of the dashboard authenticate in the handshake (Phase 3). The robot channel does (section 4).
 
 **Known Phase 1 limitations** (accepted for a localhost-only MVP; revisit before any non-local exposure):
 - **Login throttle is per client IP only.** Behind a reverse proxy every client shares the proxy's IP, so one attacker can lock everyone out, and distributed guessing is not limited. Before any non-local exposure: set Express `trust proxy` to the exact hop count and add a per-account limit stored in Redis.
 - **argon2 cost is bounded per IP, not globally.** Each login verification holds 19 MiB for about 20 to 50 ms; many IPs together can still exhaust memory and CPU. A global concurrency cap on hashing would bound it.
 - **No token revocation.** A token stays valid for its 15 minutes after logout, a password change or a role change, and the role is trusted from the token for that time. When user management ships: a `token_version` claim checked per request, or a per-request role lookup.
 - **`JWT_SECRET` is checked for length (32+ characters), not entropy.** Generate it as 32 random bytes (the command is in `.env.example`).
-- **The global guards do not cover WebSocket `handleConnection`.** Nest guards run on message handlers, not on the connection itself, so the Phase 3 gateway must verify the token in the handshake explicitly.
+- **The global guards do not cover WebSocket connections.** Nest guards run on message handlers, not on the connection itself. The robot channel therefore checks the token at the upgrade (section 4); a gateway for browsers will need its own check.
+- **The simulator's account can also stop robots and reset stops** (ADR-0026), because it is ADMIN. This is the "Phase 4 commands" trigger above: a narrower role for this account is now due.
 - **No rate limit on the `/api/v1/robots` routes** (robot registry, P1-07, and live state, P1-11). Only login is throttled. Any authenticated caller can send list and get requests as fast as the server answers, and an ADMIN can do the same with registrations. Each registry request is bounded: `limit` ≤ 200, a body of at most 100 KB, and validation in linear time. `GET /robots/live` costs more: up to 11 keyset queries on the registry and one Redis pipeline of up to 2,000 `HGETALL`. Before any non-local exposure: a per-user limit on the API, stored in Redis, with a tighter one on `/robots/live`.
 - **Live-state reads under a stalled Redis** (P1-11, security review L2). Each read times out after 1 s (503), but node-redis keeps a command it already wrote in its reply queue until Redis answers. If Redis stalls without dropping the connection, repeated snapshot requests grow that queue, and the `/health/ready` PING waits behind it. Fix before any load test: coalesce concurrent snapshot reads (single-flight) or cap the live reads in flight.
 - **One warning per invalid live hash, per request** (P1-11, review L3). If the worker and the validator drift apart, every poll logs one line per robot. Fix with the dashboard's polling in production: one aggregated warning per request, or a per-robot dedupe window.
@@ -66,7 +67,15 @@
 
 ## 4. Command security (Phase 4)
 
-A command is accepted only if **all** of these checks pass, both in the Control module and again in the simulator's safety controller (defense in depth):
+**Implemented** for the emergency stop and its reset ([ADR-0026](adr/0026-robot-command-channel.md)):
+- **Opening the channel:** the Bearer token is checked before the WebSocket upgrade is accepted, and only the simulator's service account (`ROBOT_CHANNEL_EMAIL`) passes: 401 without a valid token, 403 for any other account, even an ADMIN. A token in the URL is refused. A refusal is logged without the token.
+- **Robot messages are untrusted:** each one is validated against its contract. An invalid one, one above 512 KB, or no `hello` within 5 seconds closes the connection; the log names the failed field, never the content. A connection can only speak for the robots it holds.
+- **Sending a command:** `ADMIN` or `FLEET_OPERATOR`. Every command has a unique id, expires after 2 seconds and is checked again by the robot. A reset or a mission requested before an emergency stop is never sent after it.
+- **Audit:** every command is stored in `control.commands`. An emergency stop never waits for the database; if its row cannot be written, error logs carry who asked what and the robot's answer.
+- **Limit:** the token is checked when the connection opens, not after. An open connection outlives its 15-minute token and a deleted account, until it closes.
+- **Accepted:** `command_result` messages have no flood limit. Only the simulator's account can send them.
+
+**Proposed**, with manual driving (leases and teleoperation). A motion command is accepted only if **all** of these checks pass, both in the Control module and again in the simulator's safety controller (defense in depth):
 1. The JWT is valid, and the role is `FLEET_OPERATOR` or `ADMIN`.
 2. The caller holds the **active lease** for that robot (`lease_id` matches, not expired).
 3. `sequence` is greater than the session's `last_sequence` (replay protection).
@@ -74,7 +83,7 @@ A command is accepted only if **all** of these checks pass, both in the Control 
 5. Parameters are within limits (max linear 1.0 m/s and angular 1.5 rad/s, proposed and configurable per robot model).
 6. The robot is not E-stopped (the latch needs a local reset).
 
-E-stop is accepted **from any authenticated operator, with no lease required**, and it is always audited. Stopping is always allowed. Moving requires authority.
+The emergency stop needs **no lease**: any `ADMIN` or `FLEET_OPERATOR` may send it, and it is always audited. Stopping is always allowed. Moving requires authority.
 
 ## 5. Input validation
 

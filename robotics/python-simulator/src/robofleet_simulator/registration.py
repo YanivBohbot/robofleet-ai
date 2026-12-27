@@ -58,6 +58,12 @@ class ApiCredentials:
 
 
 @dataclass(frozen=True)
+class AccessToken:
+    value: str = field(repr=False)
+    lifetime_s: float
+
+
+@dataclass(frozen=True)
 class RetryPolicy:
     max_attempts: int = 5
     base_delay_s: float = 0.5
@@ -99,6 +105,7 @@ class _LoginResponse(BaseModel):
     model_config = ConfigDict(extra="ignore")
     access_token: str
     token_type: Literal["Bearer"]
+    expires_in_s: float
     role: str
 
 
@@ -189,13 +196,14 @@ def _retry_after_s(response: httpx.Response) -> float | None:
     return float(value) if value.isascii() and value.isdigit() else None
 
 
-async def _login(
+async def login(
     client: httpx.AsyncClient,
     credentials: ApiCredentials,
     headers: dict[str, str],
     retry: RetryPolicy,
     sleep: Sleep,
-) -> str:
+) -> AccessToken:
+    """The command channel uses it too."""
     body = {"email": credentials.email, "password": credentials.password}
     for attempt in range(1, retry.max_attempts + 1):
         try:
@@ -225,11 +233,11 @@ async def _login(
         hint = " (check SIM_API_EMAIL and SIM_API_PASSWORD)" if response.status_code == 401 else ""
         raise RegistrationError(f"login failed: {_describe(response)}{hint}")
     try:
-        login = _LoginResponse.model_validate_json(response.content)
+        accepted = _LoginResponse.model_validate_json(response.content)
     except ValidationError as error:
         raise RegistrationError("login failed: unexpected response body") from error
-    _log.info("logged in", extra={"fields": {"email": credentials.email, "role": login.role}})
-    return login.access_token
+    _log.info("logged in", extra={"fields": {"email": credentials.email, "role": accepted.role}})
+    return AccessToken(accepted.access_token, lifetime_s=accepted.expires_in_s)
 
 
 async def _register_one(
@@ -315,6 +323,6 @@ async def register_robots(
     """Log in once, then register every robot in order. Raises RegistrationError on failure."""
     policy = retry if retry is not None else RetryPolicy()
     headers = {"X-Correlation-Id": correlation_id}
-    token = await _login(client, credentials, headers, policy, sleep)
-    auth_headers = {**headers, "Authorization": f"Bearer {token}"}
+    token = await login(client, credentials, headers, policy, sleep)
+    auth_headers = {**headers, "Authorization": f"Bearer {token.value}"}
     return [await _register_one(client, robot, auth_headers, policy, sleep) for robot in robots]

@@ -1,6 +1,6 @@
 # Robotics Integration
 
-> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink **Implemented** (P1-09). "Go to this point" missions and a simulated emergency stop **Implemented** in the simulator only (2026-12-27): no channel sends commands yet. The command channel, teleoperation, leases and the watchdog are Proposed (see section 4). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-27. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink **Implemented** (P1-09). "Go to this point" missions, a simulated emergency stop and the robot side of the command channel **Implemented** in the simulator (2026-12-27, [ADR-0026](adr/0026-robot-command-channel.md)). Teleoperation, leases and the watchdog are Proposed (see section 4). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-27. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
 
 ## 1. Staged strategy
 
@@ -33,7 +33,7 @@ flowchart TB
   ENG --> PORT{{"TelemetrySink port"}}
   PORT --> KS["KafkaSink (runtime)"]
   PORT --> MS["InMemorySink (tests)"]
-  CH["Command channel (P4, Proposed)"] -.-> SAFE
+  CH["Command channel (WebSocket, ADR-0026)"] --> SAFE
 ```
 
 **Determinism:**
@@ -89,8 +89,10 @@ This is a simulated safety controller, not certified functional safety.
 | Speed limit applied to every motion | **Implemented** in the simulator |
 | "Go to this point" missions: accepted or refused locally, cancelled, failed on a stop or a low battery | **Implemented** in the simulator |
 | Geofence | **Partly implemented**: a destination outside the warehouse is refused, and the robot model never leaves the map. No finer zones |
-| Command channel, Control and Mission modules, `command.*` audit | Proposed. Today only the tests call the robot's methods |
-| Teleoperation, leases, sequence and expiry checks, 300 ms watchdog, acceleration limit | Proposed |
+| Command channel, robot side: expired and repeated commands are not executed (a late emergency stop is), reconnection, simulated network drop | **Implemented** in the simulator (`command_channel.py`) |
+| Command channel, backend side | See [ADR-0026](adr/0026-robot-command-channel.md) |
+| `command.*` and `mission.*` Kafka events | Proposed, with their first consumer |
+| Teleoperation, leases, sequence checks, 300 ms watchdog, acceleration limit | Proposed |
 
 The robot reports a mission ended by a stop or a low battery as `FAILED` with a reason. That is the robot's own outcome: how the platform maps it to the [mission state machine](domain-model.md#5-mission-state-machine-phase-4), where these cases are `INTERRUPTED`, is decided with the backend module.
 
@@ -124,9 +126,9 @@ sequenceDiagram
 - It never waits on Kafka, the backend or an LLM.
 - When in doubt, it stops.
 
-Proposed tests (with the channel) kill the backend and Kafka mid-teleop and assert the robot stops within the watchdog window.
+Proposed tests (with teleoperation) kill the backend and Kafka mid-teleop and assert the robot stops within the watchdog window.
 
-**Channel:** a robot-initiated persistent connection to the Control module, either WebSocket or a gRPC bidirectional stream. The final ADR is written at the start of Phase 4. In Phase 6 the same channel terminates in the Robotics Gateway, which converts commands into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
+**Channel:** a WebSocket opened by the robot side to the backend, one connection for all the robots of a simulator ([ADR-0026](adr/0026-robot-command-channel.md)). Today it carries missions and the emergency stop, whose reset comes from the dashboard. A real robot must keep a physical stop and reset. In Phase 6 the same channel terminates in the Robotics Gateway, which converts commands into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
 
 ## 5. Stage B: Robotics Gateway (Phase 6)
 

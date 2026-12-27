@@ -12,14 +12,16 @@ schemas/
   envelope.v1.schema.json      versioned event envelope
   events/<event_type>.v1.schema.json   envelope + payload for one event type
   read-models/live.v1.schema.json      Redis hash live:v1:robot:{id} (HGETALL result)
+  robot-channel/<message>.v1.schema.json   WebSocket messages between the backend and the robots (ADR-0026)
 examples/
   valid/<event_type>[--case].json      must validate
   invalid/<event_type>--<reason>.json  must be rejected
   read-models/{valid,invalid}/live.v1--<case>.json
+  robot-channel/{valid,invalid}/<message>.v1--<case>.json
 scripts/generate.mts           the generator (pnpm gen)
 gen/                           GENERATED, committed, never edited by hand
-  ts/index.ts                  root types: RobotTelemetryReceived, ..., LiveRobotStateV1
-  python/robofleet_contracts/  Pydantic v2 models (events/, read_models/)
+  ts/index.ts                  root types: RobotTelemetryReceived, ..., LiveRobotStateV1, RobotCommandV1, ...
+  python/robofleet_contracts/  Pydantic v2 models (events/, read_models/, robot_channel/)
 ```
 
 The prefix of a fixture's file name, up to `--`, picks the schema it is validated against.

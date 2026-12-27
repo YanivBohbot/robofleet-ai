@@ -369,3 +369,32 @@ def test_a_robot_stopped_on_its_dock_reports_the_stop_and_the_charge() -> None:
     _, payload = _payloads(sink, robot.robot_id, "robot.telemetry.received")[-1]
     assert payload["operational_status"] == "EMERGENCY_STOPPED"
     assert payload["battery"]["charging"] is True
+
+
+# --- hook of the command channel ----------------------------------------------------------------
+
+
+def test_the_hook_runs_before_each_step_and_changes_no_event() -> None:
+    sink = InMemorySink()
+    simulation = Simulation(load_scenario(SCENARIO), sink, real_time_factor=0)
+    first_robot = simulation.robots[0]
+    seen: list[tuple[int, float]] = []
+    simulation.before_step = lambda: seen.append((simulation.clock.now_ms, first_robot.state.x_m))
+    asyncio.run(simulation.run(10.0))
+    assert [now_ms for now_ms, _ in seen] == list(range(50, 10_001, 50))
+    assert seen[0][1] == 2.0  # the robot has not moved yet
+    assert sink.messages == _run(load_scenario(SCENARIO), 10.0).messages
+
+
+def test_a_robot_is_online_except_during_its_network_drop() -> None:
+    simulation = Simulation(load_scenario(SCENARIO), InMemorySink(), real_time_factor=0)
+    offline_ms: list[int] = []
+
+    def before_step() -> None:
+        assert simulation.is_online("rbt-sim-amr-0001")
+        if not simulation.is_online("rbt-sim-amr-0003"):
+            offline_ms.append(simulation.clock.now_ms)
+
+    simulation.before_step = before_step
+    asyncio.run(simulation.run(100.0))
+    assert offline_ms == list(range(60_000, 90_000, 50))

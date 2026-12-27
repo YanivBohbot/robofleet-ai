@@ -76,6 +76,16 @@ describe('FleetRegisteredRobots (fleet registry -> live-state RegisteredRobots p
     expect(await adapter.isRegistered('rbt-sim-0002')).toBe(false);
   });
 
+  it('tells which robots of a list are registered, on any page', async () => {
+    const { adapter } = setup(
+      Array.from({ length: FLEET_PAGE_SIZE + 5 }, (_, i) => robot(i, 'w1')),
+    );
+
+    expect(await adapter.registeredAmong(['rbt-sim-0001', 'rbt-ghost', 'rbt-sim-0204'])).toEqual(
+      new Set(['rbt-sim-0001', 'rbt-sim-0204']),
+    );
+  });
+
   it('lets other registry errors through', async () => {
     const repository = new InMemoryRobotRepository();
     jest.spyOn(repository, 'findById').mockRejectedValue(new Error('db down'));

@@ -1,6 +1,6 @@
 # @robofleet/backend
 
-> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review).
+> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review). Robot command channel and emergency stop **implemented** (2026-12-27, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)); missions are not built yet.
 
 NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-modular-monolith-first.md)). It compiles to CommonJS with plain `tsc` ([ADR-0014](../../docs/architecture/adr/0014-toolchain-version-pins.md)).
 
@@ -8,7 +8,7 @@ NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-m
 
 ```bash
 pnpm infra:up                                   # PostgreSQL + Redis (and Kafka) on 127.0.0.1
-pnpm --filter @robofleet/backend db:migrate     # apply prisma/migrations (identity and fleet schemas)
+pnpm --filter @robofleet/backend db:migrate     # apply prisma/migrations (identity, fleet and control schemas)
 pnpm --filter @robofleet/backend db:seed        # one dev user per role + the simulator service account, SEED_*_PASSWORD from .env
 pnpm --filter @robofleet/backend build          # runs prisma generate, then tsc
 pnpm --filter @robofleet/backend start          # reads the root .env (see .env.example)
@@ -19,6 +19,7 @@ curl -i -X POST http://127.0.0.1:3000/api/v1/robots   -H "authorization: Bearer 
 curl -i 'http://127.0.0.1:3000/api/v1/robots?limit=2' -H "authorization: Bearer $TOKEN"
 curl -i 'http://127.0.0.1:3000/api/v1/robots/live?site_id=warehouse-1' -H "authorization: Bearer $TOKEN"
 curl -i http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/live -H "authorization: Bearer $TOKEN"
+curl -i -X POST http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/emergency-stop -H "authorization: Bearer $TOKEN"
 ```
 
 The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` and the six `SEED_*_PASSWORD` (one per role, plus `SEED_SIMULATOR_PASSWORD` for the simulator's service account). Prisma 7 does not read `.env` by itself; `prisma.config.ts` loads the root one when `DATABASE_URL` is not already set.
@@ -43,13 +44,13 @@ Both run as uid 10001 with `NODE_ENV=production`, so the published example `JWT_
 | `src/config/` | `config`: environment validation | `config` |
 | `src/common/` | `common`: correlation id, logging, problem details | `common`, `config` |
 | `src/infrastructure/<name>/` | `infrastructure`: PostgreSQL pool, Redis client, Prisma Client | `config`, `common` |
-| `src/modules/<name>/` | `module`: features (health, auth, fleet, live-state) | `config`, `common`, `infrastructure`, **its own files only** |
+| `src/modules/<name>/` | `module`: features (health, auth, fleet, live-state, control) | `config`, `common`, `infrastructure`, **its own files only** |
 
 `eslint-plugin-boundaries` enforces this table (root `eslint.config.mjs`). When one module needs another, it declares a port and the composition root implements it: `src/wiring/fleet-registered-robots.ts` adapts the fleet module's exported `RobotRegistryService` to the live-state module's `RegisteredRobots` port, and `AppModule` passes it to `LiveStateModule.forRoot(...)`. Only robot ids and booleans cross over; live-state never imports fleet. A second rule there keeps each module on its own Prisma models: `prisma.user` is an error in `fleet`, `prisma.robot` in `auth`. `src/seed.ts` is a second composition root (the `db:seed` entry point).
 
 Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and ports) → `adapters/` (Prisma, argon2, JWT, HTTP). The route decorators `@Public()`, `@Roles()` and `ALL_ROLES` live in `src/common/auth/`, because every module declares them and no module may import `auth`.
 
-**Prisma** (ADR-0014): `prisma/schema.prisma`, one PostgreSQL schema per owning module (`identity` owned by `auth`, `fleet` owned by `fleet`), committed migrations in `prisma/migrations`. The client is generated into `src/infrastructure/prisma/generated/` (gitignored) by `db:generate`, which `build`, `typecheck`, `test:int`, the root `pnpm verify` and CI run first.
+**Prisma** (ADR-0014): `prisma/schema.prisma`, one PostgreSQL schema per owning module (`identity` owned by `auth`, `fleet` by `fleet`, `control` by `control`), committed migrations in `prisma/migrations`. The client is generated into `src/infrastructure/prisma/generated/` (gitignored) by `db:generate`, which `build`, `typecheck`, `test:int`, the root `pnpm verify` and CI run first.
 
 ## Behaviour
 
@@ -81,13 +82,24 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
   - Redis unreachable, timed out (1 s per read) or answering an error other than WRONGTYPE: 503 problem details with no cause; the error class and message are logged server-side with the correlation id.
   - **Phase 1 limitation:** `connectivity` becomes `ONLINE` on a heartbeat and never turns `STALE` or `OFFLINE` (liveness monitor: Phase 2, P2-06). A robot that stopped sending keeps its last values and `ONLINE`; `last_seen_at` shows how old they are.
   - **Validator:** the backend does not depend on Ajv, so `live-hash.ts` is a hand-written validator of the schema's small keyword set. `live-hash.contract.spec.ts` checks it against `packages/event-contracts` (same fields, order, required list, patterns, enums and keywords; every golden fixture gets the Ajv/Pydantic verdict), so a schema change fails CI until the validator follows.
-- **Business routes** live under `/api/v1` (login, `auth/me`, robots, live state).
+- **Robot command channel** (`src/modules/control`, ADR-0026, owns the `control` schema):
+  - The simulator opens a WebSocket on `/api/v1/robot-channel`. `RobotChannelAdapter` checks its token before the upgrade: only the account `ROBOT_CHANNEL_EMAIL` passes (401 or 403 otherwise). The gateway declares no `@SubscribeMessage` handler, so the global guards do not run on robot messages; `JwtAuthGuard` refuses any such handler added later.
+  - `domain/robot-message.ts` validates every message by hand, like `live-hash.ts`, and `robot-message.contract.spec.ts` ties it to the schemas and fixtures. An invalid message, or one above 512 KB, closes the connection.
+  - When the listener (or the robot registry) fails, the same message is tried again every 5 s and the next ones wait behind it, up to 2000. The connection stays open, and commands and their answers are never delayed. Closing the connection drops the waiting messages: the next `hello` repairs the state.
+  - A robot belongs to the connection whose `hello` listed it last. A `hello` may be repeated: it adds or refreshes robots and removes none. Unregistered robots are ignored with a warning. The holders are kept in memory, so this works with **one** backend process.
+  - `POST /api/v1/robots/{robot_id}/emergency-stop` and `.../emergency-stop/reset` (ADMIN, FLEET_OPERATOR): 200 only when the robot confirmed; 409 with the robot's reason, or when a newer emergency stop overtook the command; 503 not connected (nothing sent); 504 no confirmation within 2 s, the robot may still be moving. Never retried.
+  - **Without the database**, an emergency stop still reaches a robot that is already connected, and the missing audit row is logged as an error. Every other command answers 503 and is not sent. A robot cannot open a new connection until the database is back.
+  - **A stop beats older commands.** It does not wait for the database, so it can overtake a reset or a mission that does. The older command is then not sent (`SUPERSEDED`).
+  - Every command is a row of `control.commands`. `PENDING` means that the outcome is unknown: the backend stopped, or the database was too slow, at that moment.
+  - For the missions module: `RobotCommandService.send(robotId, command, requestedBy)` and `RobotChannelService.setListener(listener)`, called from `src/wiring`.
+- **5xx details:** hidden, except for `ExplainedHttpException`, an expected failure whose message was written for the caller.
+- **Business routes** live under `/api/v1` (login, `auth/me`, robots, live state, emergency stop).
 
 ## Tests
 
 | Command | Needs |
 |---|---|
 | `pnpm --filter @robofleet/backend test`: unit + in-process e2e with fake dependencies | nothing |
-| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, `GET /auth/me` including a role changed in the database after login, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, a 503 after Redis stops) | Docker |
+| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, `GET /auth/me` including a role changed in the database after login, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, the emergency stop over a real WebSocket with its row in `control.commands`, also while that table is locked, a 503 after Redis stops) | Docker |
 
 Details: [testing strategy](../../docs/testing/testing-strategy.md).

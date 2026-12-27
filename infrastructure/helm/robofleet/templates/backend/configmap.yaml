@@ -20,4 +20,7 @@ data:
   LOG_LEVEL: {{ .Values.apps.backend.logLevel | quote }}
   # No credentials in the URL: the password is REDIS_PASSWORD (from the Secret).
   REDIS_URL: "redis://{{ $c.redisHost }}:{{ $c.redisPort }}"
+  # The only account that may open the robot command channel (ADR-0026): the one the simulator logs
+  # in with (SIM_API_EMAIL), from the same value, so that both change together.
+  ROBOT_CHANNEL_EMAIL: {{ .Values.apps.simulator.email | quote }}
 {{- end }}

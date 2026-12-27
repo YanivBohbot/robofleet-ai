@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/robot-channel/mission.finished.v1.schema.json",
+  "title": "RobotMissionFinishedV1",
+  "description": "Robot to backend, WebSocket event `mission_finished` (ADR-0026): a mission ended on the robot.",
+  "type": "object",
+  "required": ["mission_id", "robot_id", "outcome", "reason"],
+  "properties": {
+    "mission_id": {
+      "$ref": "../common.v1.schema.json#/$defs/Uuid"
+    },
+    "robot_id": {
+      "$ref": "../common.v1.schema.json#/$defs/RobotId"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["COMPLETED", "FAILED", "CANCELLED"]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": ["emergency_stop", "low_battery"],
+          "description": "Why the mission failed. Null unless the outcome is FAILED."
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

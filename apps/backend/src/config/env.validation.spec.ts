@@ -40,6 +40,12 @@ describe('validateEnv', () => {
     expect(env.BACKEND_HOST).toBe('127.0.0.1');
     expect(env.BACKEND_PORT).toBe(3000);
     expect(env.LOG_LEVEL).toBe('info');
+    expect(env.ROBOT_CHANNEL_EMAIL).toBe('simulator@robofleet.local');
+  });
+
+  it('refuses a ROBOT_CHANNEL_EMAIL that is not an email', () => {
+    expect(problemsOf({ ...VALID, ROBOT_CHANNEL_EMAIL: '' })).toHaveLength(1);
+    expect(problemsOf({ ...VALID, ROBOT_CHANNEL_EMAIL: '*' })).toHaveLength(1);
   });
 
   it('converts the port from a string to a number', () => {

@@ -142,8 +142,9 @@ spec:
 {{- end }}
 {{- if .Values.apps.simulator.enabled }}
 ---
-# simulator: no ingress (it serves nothing). Out: the backend (login, registration; its init
-# container too, same pod) and Kafka (telemetry).
+# simulator: no ingress (it serves nothing). Out: the backend (login, registration and the robot
+# command channel, a WebSocket on the same port; its init container too, same pod) and Kafka
+# (telemetry).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

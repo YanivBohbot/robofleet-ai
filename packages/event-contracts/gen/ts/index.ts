@@ -6,3 +6,7 @@ export type { RobotRegistered } from './events/robot.registered.v1.js';
 export type { RobotStatusChanged } from './events/robot.status.changed.v1.js';
 export type { RobotTelemetryReceived } from './events/robot.telemetry.received.v1.js';
 export type { LiveRobotStateV1 } from './read-models/live.v1.js';
+export type { RobotCommandResultV1 } from './robot-channel/command.result.v1.js';
+export type { RobotCommandV1 } from './robot-channel/command.v1.js';
+export type { RobotHelloV1 } from './robot-channel/hello.v1.js';
+export type { RobotMissionFinishedV1 } from './robot-channel/mission.finished.v1.js';

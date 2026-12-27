@@ -1,6 +1,6 @@
 # robofleet-simulator
 
-> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented** as Python methods of `Robot`, but **no channel sends them yet**: only the tests call them. The command channel, teleoperation, leases and the watchdog are **proposed**. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented**, and so is the simulator side of the command channel that carries them ([ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)), tested against a local WebSocket server. Teleoperation, leases and the watchdog are **proposed**. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
 
 This is a Stage A simulator: a deterministic, multi-robot telemetry source that runs without hardware, ROS or a GPU. **It simulates; it is not certified functional safety.**
 
@@ -20,10 +20,11 @@ Needs `pnpm infra:up` and the backend running (see the root CLAUDE.md). uv loads
 uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --sink kafka
 ```
 
-1. The simulator logs in **once** with its service account (ADMIN role, ADR-0011).
+1. The simulator logs in with its service account (ADMIN role, ADR-0011): **once** for the registration, then for the command channel, which keeps its token between connections.
 2. It registers each scenario robot with `POST /api/v1/robots`. A restart creates no duplicates: the backend answers 200 for an identical robot. A 409 (same serial, different attributes) stops the run.
 3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode run with the same `--boot-epoch`. Every Kafka-mode event carries `payload.boot_epoch`: the Unix time in ms at which the run started (or `--boot-epoch N`), so a restarted simulator updates the live state at once while its sequences start again at 0 (ADR-0018). The boot epoch also seeds the `event_id`s, so a new run never reuses an id of an earlier run (see Determinism). Stdout mode leaves the field out unless `--boot-epoch` is given, so its output stays reproducible.
-4. At the end it flushes. If any event failed or stayed undelivered, it exits 1.
+4. During the run it keeps the [command channel](#command-channel) open to the backend. Losing it never stops the run.
+5. At the end it flushes. If any event failed or stayed undelivered, it exits 1.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -62,7 +63,7 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 
 ## Missions and emergency stop
 
-> A simulated stop, **not certified functional safety**. No channel sends these commands yet: a normal run never receives one, and its events are unchanged.
+> A simulated stop, **not certified functional safety**. The commands arrive through the [command channel](#command-channel), in Kafka mode only. A run without commands gives the same events as before.
 
 | `Robot` method | Behaviour |
 |---|---|
@@ -79,6 +80,26 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 
 `safety.py` owns the stop, the speed limit and the mission acceptance. It does no I/O and reads no clock, so it works without Kafka, the backend or the network.
 
+## Command channel
+
+Only with `--sink kafka` ([ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)). The simulator opens one WebSocket for all its robots, to `SIM_API_BASE_URL` + `/api/v1/robot-channel` (`http` becomes `ws`, `https` becomes `wss`, with the same rules on hosts). It needs no new variable. The token goes in the `Authorization` header only. Proxies of the environment and redirects are ignored.
+
+| Situation | What the simulator does |
+|---|---|
+| New connection | Sends `hello` with the state of each robot. The access token of the last login is reused |
+| A command | Answers with one `command_result`. If the command ended a mission, `mission_finished` comes after the answer. A mission that ended before the command is reported before the answer |
+| Late command (`expires_at`, compared with the wall clock) | `expired`, except an emergency stop, which is always executed. The clocks of the backend and the simulator must agree |
+| Same `command_id` again | Same answer, not executed again (the last 256 are remembered) |
+| `START_MISSION` for a mission that already ended | `invalid_command`, on every robot |
+| Invalid message | Logged without its content, then the connection is closed (code 1008) and opened again |
+| Robot in a simulated `network_drop` | It neither receives nor answers, and the command is not executed. When the drop ends, a new `hello` with this robot only tells its state. The other robots keep the same connection |
+| Connection lost | The robots go on: a mission finishes, an emergency stop holds. The next `hello` tells the last mission. Nothing else is sent again |
+
+- **Waits between two attempts:** 1, 2, 5, then 10 s. They start again at 1 s after a connection of at least 60 s.
+- **Logins:** a new one only when the token (15 minutes) has less than 60 s left, or when the backend refused it with 401. Two logins are at least 20 s apart, failed ones included, because all the programs of the same address share 5 logins per minute.
+- **Dead connection:** a ping every 2 s with 3 s to answer, so it is noticed in at most 5 s.
+- **The simulation never waits for the channel.** Messages go through a queue, and commands run between two steps on the same event loop.
+
 ## Layout
 
 | Module | Role |
@@ -93,7 +114,8 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 | `kafka_sink.py` | `KafkaSink`: classic `confluent_kafka.Producer`, `acks=all`, idempotence, a `poll(0)` task, flush in a thread at close |
 | `registration.py` | Login and idempotent robot registration over `httpx`, with bounded retries |
 | `config.py` | Kafka-mode settings from environment variables |
-| `kafka_mode.py` | Wiring: register, then check the topic, then run on the `KafkaSink` |
+| `command_channel.py` | The WebSocket to the backend: commands, answers, ends of missions, reconnection (ADR-0026) |
+| `kafka_mode.py` | Wiring: register, then check the topic, then run on the `KafkaSink` with the command channel open |
 | `logs.py` | JSON log lines on stderr carrying `correlation_id` |
 | `engine.py` | The step loop: robots in scenario order, failure windows `[start, end)`, network drops |
 
@@ -111,5 +133,5 @@ If you change a model on purpose, update `GOLDEN_SHA256` in the same PR and give
 
 ## Tests
 
-- `uv run pytest`: the unit tests. The registration tests use `httpx.MockTransport`, and the `KafkaSink` tests use a fake producer. No Docker needed.
+- `uv run pytest`: the unit tests. The registration tests use `httpx.MockTransport`, the `KafkaSink` tests use a fake producer, and the command channel tests use a real WebSocket server on the loopback. No Docker needed.
 - `uv run pytest -m integration`: the `KafkaSink` against a real `apache/kafka:4.4.0` broker (Testcontainers, needs Docker). It checks the count, keys, headers, per-robot ordering and contract validity of the records it reads back, and that their bytes match an in-memory run. CI runs it in the Python job.

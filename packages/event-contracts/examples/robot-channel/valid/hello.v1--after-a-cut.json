@@ -1,0 +1,20 @@
+{
+  "robots": [
+    {
+      "robot_id": "rbt-sim-amr-0001",
+      "emergency_stopped": false,
+      "active_mission_id": null,
+      "last_mission": null
+    },
+    {
+      "robot_id": "rbt-sim-amr-0002",
+      "emergency_stopped": false,
+      "active_mission_id": "0193b0a0-0000-7000-8000-0000000000aa",
+      "last_mission": {
+        "mission_id": "0193b0a0-0000-7000-8000-000000000001",
+        "outcome": "FAILED",
+        "reason": "emergency_stop"
+      }
+    }
+  ]
+}

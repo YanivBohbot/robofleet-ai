@@ -1,0 +1,8 @@
+{
+  "command_id": "0193b0a0-0000-7000-8000-000000000001",
+  "robot_id": "rbt-sim-amr-0001",
+  "type": "EMERGENCY_STOP",
+  "expires_at": "2026-12-28T10:00:02.000Z",
+  "mission_id": null,
+  "target": null
+}

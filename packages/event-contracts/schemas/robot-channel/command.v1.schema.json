@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/robot-channel/command.v1.schema.json",
+  "title": "RobotCommandV1",
+  "description": "Backend to robot, WebSocket event `command` (ADR-0026). The robot answers with one `command_result`. mission_id is set for START_MISSION and CANCEL_MISSION, target for START_MISSION only; the robot rejects any other combination as invalid_command.",
+  "type": "object",
+  "required": ["command_id", "robot_id", "type", "expires_at", "mission_id", "target"],
+  "properties": {
+    "command_id": {
+      "$ref": "../common.v1.schema.json#/$defs/Uuid",
+      "description": "Unique per command. A repeated id is answered again but not executed twice."
+    },
+    "robot_id": {
+      "$ref": "../common.v1.schema.json#/$defs/RobotId"
+    },
+    "type": {
+      "type": "string",
+      "enum": ["START_MISSION", "CANCEL_MISSION", "EMERGENCY_STOP", "RESET_EMERGENCY_STOP"]
+    },
+    "expires_at": {
+      "$ref": "../common.v1.schema.json#/$defs/Timestamp",
+      "description": "Wall-clock time after which the robot rejects the command as expired. An EMERGENCY_STOP is executed even when it is late."
+    },
+    "mission_id": {
+      "anyOf": [
+        {
+          "$ref": "../common.v1.schema.json#/$defs/Uuid"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "target": {
+      "anyOf": [
+        {
+          "type": "object",
+          "description": "Destination in the map frame (REP-103), metres.",
+          "required": ["x_m", "y_m"],
+          "properties": {
+            "x_m": {
+              "type": "number"
+            },
+            "y_m": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

@@ -10,10 +10,12 @@ import { validationExceptionFactory } from './common/validation/validation-error
 import type { AppConfig } from './config/app-config';
 import { validateEnv } from './config/env.validation';
 import { AuthModule } from './modules/auth/auth.module';
+import { ControlModule } from './modules/control/control.module';
 import { FleetModule } from './modules/fleet/fleet.module';
 import { HealthModule } from './modules/health/health.module';
 import { LiveStateModule } from './modules/live-state/live-state.module';
 import { liveStateWiring } from './wiring/fleet-registered-robots';
+import { controlWiring } from './wiring/robot-control';
 
 export interface AppModuleOptions {
   /** Log sink. stdout when omitted; tests pass an in-memory stream to assert on log lines. */
@@ -48,6 +50,7 @@ export class AppModule {
         // Before FleetModule: Nest mounts routes in module order, and the fleet route
         // GET /robots/:robot_id would otherwise answer GET /robots/live (robot_id "live" -> 400).
         LiveStateModule.forRoot(liveStateWiring),
+        ControlModule.forRoot(controlWiring),
         FleetModule,
         HealthModule,
       ],

@@ -9,6 +9,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
 
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
@@ -17,8 +18,10 @@ import { Client } from 'pg';
 import { createClient } from 'redis';
 
 import { createPrismaClient } from '../src/infrastructure/prisma/prisma.module';
+import { PrismaCommandRepository } from '../src/modules/control/adapters/prisma-command.repository';
 import { PrismaRobotRepository } from '../src/modules/fleet/adapters/prisma-robot.repository';
 import type { Robot } from '../src/modules/fleet/domain/robot';
+import { RobotClient, eventually } from './fakes/robot-client';
 
 const APP_ROOT = join(__dirname, '..');
 const MAIN = join(APP_ROOT, 'dist', 'main.js');
@@ -238,7 +241,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
     });
   });
 
-  describe('schemas (identity, fleet) and seed', () => {
+  describe('schemas (identity, fleet, control) and seed', () => {
     it('matches prisma/schema.prisma after the committed migrations (no drift)', async () => {
       const diff = await runNode(
         [
@@ -644,6 +647,171 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
           }
         },
       );
+    });
+
+    describe('robot command channel and emergency stop (the test plays the simulator)', () => {
+      const ROBOT_ID = 'rbt-sim-amr-0001';
+      let database: Client;
+      let robot: RobotClient;
+
+      interface CommandRow {
+        type: string;
+        result: string;
+        reason: string | null;
+        requested_by: string;
+        answered_at: Date | null;
+      }
+
+      const channelUrl = () => `${backend.baseUrl.replace('http', 'ws')}/api/v1/robot-channel`;
+
+      async function rowOf(commandId: string): Promise<CommandRow | undefined> {
+        const { rows } = await database.query<CommandRow>(
+          `SELECT type, result, reason, requested_by, answered_at
+           FROM control.commands WHERE command_id = $1`,
+          [commandId],
+        );
+        return rows[0];
+      }
+
+      beforeAll(async () => {
+        database = new Client({ connectionString: databaseUrl });
+        await database.connect();
+        robot = await RobotClient.connect(channelUrl(), simulator);
+        robot.answer = { result: 'ACCEPTED', reason: null };
+        robot.hello(ROBOT_ID);
+        await waitForLog(backend.logs, (l) => String(l.msg).startsWith('Robots connected'));
+      });
+
+      afterAll(async () => {
+        await robot.disconnect();
+        await database.end();
+      });
+
+      it('refuses another ADMIN account before the upgrade', async () => {
+        const refused = await RobotClient.refused(channelUrl(), {
+          authorization: `Bearer ${admin}`,
+        });
+
+        expect(refused.status).toBe(403);
+      });
+
+      it('stops a robot, and stores who asked and what the robot answered', async () => {
+        const res = await call('POST', `/robots/${ROBOT_ID}/emergency-stop`, admin);
+
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as { command_id: string; result: string };
+        expect(body.result).toBe('ACCEPTED');
+        const row = await eventually(async () => {
+          const current = await rowOf(body.command_id);
+          return current?.result === 'ACCEPTED' ? current : undefined;
+        });
+        const { rows } = await database.query<{ id: string }>(
+          "SELECT id FROM identity.users WHERE email = 'admin@robofleet.local'",
+        );
+        expect(row).toMatchObject({
+          type: 'EMERGENCY_STOP',
+          reason: null,
+          requested_by: rows[0]?.id,
+          answered_at: expect.any(Date) as Date,
+        });
+      });
+
+      it('stores a refusal with its reason (409)', async () => {
+        robot.answer = { result: 'REJECTED', reason: 'unknown_robot' };
+
+        const res = await call('POST', `/robots/${ROBOT_ID}/emergency-stop/reset`, admin);
+
+        robot.answer = { result: 'ACCEPTED', reason: null };
+        expect(res.status).toBe(409);
+        const commandId = robot.commands.at(-1)?.command_id ?? '';
+        expect(await rowOf(commandId)).toMatchObject({
+          type: 'RESET_EMERGENCY_STOP',
+          result: 'REJECTED',
+          reason: 'unknown_robot',
+        });
+      });
+
+      it('still stops the robot while the database hangs, but refuses the reset', async () => {
+        // An exclusive lock makes every write to the table wait, like a database that hangs.
+        const blocker = new Client({ connectionString: databaseUrl });
+        await blocker.connect();
+        await blocker.query('BEGIN');
+        await blocker.query('LOCK TABLE control.commands IN ACCESS EXCLUSIVE MODE');
+        const sentBefore = robot.commands.length;
+        try {
+          const stop = await call('POST', `/robots/${ROBOT_ID}/emergency-stop`, admin);
+          expect(stop.status).toBe(200);
+
+          const reset = await call('POST', `/robots/${ROBOT_ID}/emergency-stop/reset`, admin);
+          expect(reset.status).toBe(503);
+
+          expect(robot.commands.slice(sentBefore).map((c) => c.type)).toEqual(['EMERGENCY_STOP']);
+          const missing = await waitForLog(
+            backend.logs,
+            (l) => l.type === 'EMERGENCY_STOP' && String(l.msg).includes('audit row is missing'),
+          );
+          expect(missing).toMatchObject({ level: 50, robot_id: ROBOT_ID });
+        } finally {
+          await blocker.query('ROLLBACK');
+          await blocker.end();
+        }
+      });
+
+      it('never lets a timeout replace an answer, nor another robot answer (Prisma adapter)', async () => {
+        const prisma = createPrismaClient(databaseUrl);
+        try {
+          const repository = new PrismaCommandRepository(prisma);
+          const commandId = '0193b0a0-0000-7000-8000-000000000001';
+          await repository.create({
+            commandId,
+            robotId: ROBOT_ID,
+            type: 'START_MISSION',
+            missionId: '0193b0a0-0000-7000-8000-0000000000aa',
+            requestedBy: '11111111-1111-4111-8111-111111111111',
+            requestedAt: new Date(),
+          });
+          const answer = { commandId, reason: null, answeredAt: new Date() } as const;
+
+          await repository.saveNoAnswer(commandId, 'NOT_CONFIRMED');
+          await repository.saveAnswer({ ...answer, robotId: 'rbt-other', result: 'REJECTED' });
+          expect(await rowOf(commandId)).toMatchObject({ result: 'NOT_CONFIRMED' });
+
+          await repository.saveAnswer({ ...answer, robotId: ROBOT_ID, result: 'ACCEPTED' });
+          await repository.saveNoAnswer(commandId, 'NOT_CONFIRMED');
+          expect(await rowOf(commandId)).toMatchObject({ result: 'ACCEPTED' });
+
+          const overtakenId = '0193b0a0-0000-7000-8000-000000000002';
+          await repository.create({
+            commandId: overtakenId,
+            robotId: ROBOT_ID,
+            type: 'RESET_EMERGENCY_STOP',
+            missionId: null,
+            requestedBy: '11111111-1111-4111-8111-111111111111',
+            requestedAt: new Date(),
+          });
+          await repository.saveNoAnswer(overtakenId, 'SUPERSEDED');
+          expect(await rowOf(overtakenId)).toMatchObject({
+            result: 'SUPERSEDED',
+            answered_at: null,
+          });
+        } finally {
+          await prisma.$disconnect();
+        }
+      });
+
+      it('sends the stop to the robot quickly (time from HTTP request to socket)', async () => {
+        const delaysMs: number[] = [];
+        for (let i = 0; i < 100; i += 1) {
+          const startedAtMs = performance.now();
+          const res = await call('POST', `/robots/${ROBOT_ID}/emergency-stop`, admin);
+          expect(res.status).toBe(200);
+          delaysMs.push((robot.arrivalTimesMs.at(-1) ?? Infinity) - startedAtMs);
+        }
+
+        delaysMs.sort((a, b) => a - b);
+        // Far above the expected value: it only catches a stop that waits for something.
+        expect(delaysMs[50]).toBeLessThan(200);
+      });
     });
 
     describe('live robot state (the test plays the telemetry worker, the single writer)', () => {
