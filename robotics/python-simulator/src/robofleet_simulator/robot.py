@@ -1,4 +1,5 @@
-"""One simulated robot: kinematics, waypoint following, battery and thermal models (ADR-0009).
+"""One simulated robot: kinematics, waypoint following, missions, battery and thermal models
+(ADR-0009). Every motion goes through its local safety controller (safety.py, ADR-0008).
 
 Conventions (REP-103/105): SI units, pose (x_m, y_m, yaw_rad) in the `map` frame, yaw
 counter-clockwise in [-pi, pi], velocity in the body frame (base_link).
@@ -10,14 +11,14 @@ telemetry that a fleet platform can be built and tested against.
 import math
 from dataclasses import dataclass, field
 from enum import StrEnum
+from uuid import UUID
 
 import numpy as np
 
+from .safety import MAX_LINEAR_MPS, Refusal, SafetyController
 from .scenario import Point, RobotSpec
 
-# Motion limits and controller gains (sim-amr-v1).
-MAX_LINEAR_MPS = 1.2
-MAX_ANGULAR_RADPS = 1.5
+# Controller gains (sim-amr-v1).
 HEADING_GAIN = 2.5
 ARRIVAL_RADIUS_M = 0.3
 SLOWDOWN_RADIUS_M = 1.5
@@ -37,8 +38,33 @@ CHARGING_HEAT_C = 6.0
 
 class Mode(StrEnum):
     PATROLLING = "PATROLLING"
+    EXECUTING_MISSION = "EXECUTING_MISSION"
     RETURNING_TO_DOCK = "RETURNING_TO_DOCK"
     CHARGING = "CHARGING"
+
+
+class MissionStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class FailureReason(StrEnum):
+    EMERGENCY_STOP = "emergency_stop"
+    LOW_BATTERY = "low_battery"
+
+
+@dataclass
+class Mission:
+    """Go to one point of the warehouse."""
+
+    mission_id: UUID
+    target: Point
+    start_distance_m: float
+    progress_percent: float = 0.0
+    status: MissionStatus = MissionStatus.ACTIVE
+    failure_reason: FailureReason | None = None
 
 
 def wrap_angle(angle_rad: float) -> float:
@@ -69,8 +95,12 @@ class Robot:
     ambient_c: float
     rng: np.random.Generator
     state: RobotState = field(init=False)
+    safety: SafetyController = field(init=False)
+    mission: Mission | None = field(init=False, default=None)
+    last_mission: Mission | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
+        self.safety = SafetyController(width_m=self.bounds[0], height_m=self.bounds[1])
         start = self.spec.start
         self.state = RobotState(
             x_m=start.x_m, y_m=start.y_m, yaw_rad=start.yaw_rad, temperature_c=self.ambient_c
@@ -82,15 +112,57 @@ class Robot:
 
     @property
     def target(self) -> Point:
+        if self.mission is not None:
+            return self.mission.target
         if self.state.mode is Mode.PATROLLING:
             return self.waypoints[self.spec.route[self.state.route_index]]
         return self.dock
 
+    @property
+    def battery_low(self) -> bool:
+        return self.state.battery_pct <= LOW_BATTERY_PCT
+
+    def start_mission(self, mission_id: UUID, x_m: float, y_m: float) -> Refusal | None:
+        """Drive to a point. Returns why the mission is refused, or None when it is accepted."""
+        target = (x_m, y_m)
+        if self._is_active(mission_id) and self.target == target:
+            return None  # sent twice: already on its way, do not restart
+        refusal = self.safety.check_mission(
+            x_m,
+            y_m,
+            docking=self.state.mode in (Mode.RETURNING_TO_DOCK, Mode.CHARGING),
+            battery_low=self.battery_low,
+            mission_active=self.mission is not None,
+        )
+        if refusal is None:
+            self.mission = Mission(mission_id, target, start_distance_m=self._distance_to(target))
+            self.state.mode = Mode.EXECUTING_MISSION
+        return refusal
+
+    def cancel_mission(self, mission_id: UUID) -> Refusal | None:
+        """Give up the active mission. Returns a refusal when this mission is not active."""
+        if not self._is_active(mission_id):
+            return Refusal.UNKNOWN_MISSION
+        self._end_mission(MissionStatus.CANCELLED)
+        return None
+
+    def emergency_stop(self) -> None:
+        """Stand still from the next step until the reset. The active mission fails at once."""
+        self.safety.trigger_emergency_stop()
+        self._end_mission(MissionStatus.FAILED, FailureReason.EMERGENCY_STOP)
+
+    def reset_emergency_stop(self) -> None:
+        """Allow motion again. A failed mission stays failed."""
+        self.safety.reset_emergency_stop()
+
     def step(self, dt_s: float) -> None:
         """Advance the robot by one fixed step."""
         s = self.state
-        self._update_mode()
-        linear, angular = (0.0, 0.0) if s.mode is Mode.CHARGING else self._follow(self.target)
+        # A stopped robot makes no decision: it keeps its mode until the reset.
+        if not self.safety.emergency_stopped:
+            self._update_mode()
+        wanted = (0.0, 0.0) if s.mode is Mode.CHARGING else self._follow(self.target)
+        linear, angular = self.safety.limit_speed(*wanted)
         s.acceleration_mps2 = (linear - s.linear_mps) / dt_s
         s.linear_mps, s.angular_radps = linear, angular
 
@@ -113,16 +185,41 @@ class Robot:
 
     def _update_mode(self) -> None:
         s = self.state
+        # First, because a mission that ends gives the mode back to the patrol below.
+        if self.mission is not None:
+            self._update_mission(self.mission)
         if s.mode is Mode.PATROLLING:
-            if s.battery_pct <= LOW_BATTERY_PCT:
+            if self.battery_low:
                 s.mode = Mode.RETURNING_TO_DOCK
             elif self._distance_to(self.target) <= ARRIVAL_RADIUS_M:
                 s.route_index = (s.route_index + 1) % len(self.spec.route)
         elif s.mode is Mode.RETURNING_TO_DOCK:
             if self._distance_to(self.dock) <= ARRIVAL_RADIUS_M:
                 s.mode = Mode.CHARGING
-        elif s.battery_pct >= RESUME_BATTERY_PCT:
+        elif s.mode is Mode.CHARGING and s.battery_pct >= RESUME_BATTERY_PCT:
             s.mode = Mode.PATROLLING
+
+    def _update_mission(self, mission: Mission) -> None:
+        remaining_m = self._distance_to(mission.target)
+        if remaining_m <= ARRIVAL_RADIUS_M:
+            mission.progress_percent = 100.0
+            self._end_mission(MissionStatus.COMPLETED)
+        elif self.battery_low:
+            self._end_mission(MissionStatus.FAILED, FailureReason.LOW_BATTERY)
+        else:
+            covered = 1 - remaining_m / mission.start_distance_m
+            mission.progress_percent = max(mission.progress_percent, 100 * covered)
+
+    def _end_mission(self, status: MissionStatus, reason: FailureReason | None = None) -> None:
+        if self.mission is None:
+            return
+        self.mission.status = status
+        self.mission.failure_reason = reason
+        self.last_mission, self.mission = self.mission, None
+        self.state.mode = Mode.PATROLLING
+
+    def _is_active(self, mission_id: UUID) -> bool:
+        return self.mission is not None and self.mission.mission_id == mission_id
 
     def _distance_to(self, point: Point) -> float:
         return math.hypot(point[0] - self.state.x_m, point[1] - self.state.y_m)
@@ -132,7 +229,7 @@ class Robot:
         s = self.state
         bearing = math.atan2(point[1] - s.y_m, point[0] - s.x_m)
         error = wrap_angle(bearing - s.yaw_rad)
-        angular = max(-MAX_ANGULAR_RADPS, min(MAX_ANGULAR_RADPS, HEADING_GAIN * error))
+        angular = HEADING_GAIN * error  # limited by the safety controller
         distance = self._distance_to(point)
         speed = MAX_LINEAR_MPS * min(1.0, distance / SLOWDOWN_RADIUS_M)
         linear = speed * max(0.0, math.cos(error))

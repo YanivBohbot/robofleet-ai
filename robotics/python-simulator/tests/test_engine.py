@@ -8,6 +8,7 @@ from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -18,6 +19,7 @@ from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotH
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 from robofleet_simulator.engine import Simulation, run_correlation_id
 from robofleet_simulator.ids import unix_ms
+from robofleet_simulator.robot import Mode
 from robofleet_simulator.scenario import Scenario, load_scenario
 from robofleet_simulator.sinks import InMemorySink
 
@@ -95,12 +97,16 @@ def test_golden_run_matches_recorded_hash() -> None:
 
 
 def test_every_event_matches_the_contracts() -> None:
+    _assert_matches_the_contracts(_golden())
+
+
+def _assert_matches_the_contracts(sink: InMemorySink) -> None:
     models: dict[str, type[BaseModel]] = {
         "robot.telemetry.received": RobotTelemetryReceived,
         "robot.heartbeat.received": RobotHeartbeatReceived,
     }
     validators = _validators()
-    for key, value in _golden().messages:
+    for key, value in sink.messages:
         event = json.loads(value)
         errors = [e.message for e in validators[event["event_type"]].iter_errors(event)]
         assert errors == [], (event["event_type"], errors)
@@ -273,3 +279,93 @@ def test_without_an_injected_boot_epoch_the_field_is_left_out() -> None:
 def test_a_boot_epoch_outside_the_contract_is_refused(boot_epoch: int) -> None:
     with pytest.raises(ValueError, match="boot_epoch"):
         Simulation(load_scenario(SCENARIO), InMemorySink(), boot_epoch=boot_epoch)
+
+
+# --- missions and emergency stop ----------------------------------------------------------------
+
+MISSION_ID = UUID("019b0000-0000-7000-8000-000000000001")
+STOP_MS, RESET_MS = 8_000, 12_000
+
+
+async def _send_commands(simulation: Simulation) -> None:
+    """Commands at fixed simulated times, sent like the later channel: another task on the loop."""
+
+    async def wait_until(now_ms: int) -> None:
+        while simulation.clock.now_ms < now_ms:  # noqa: ASYNC110 - follows the simulated clock
+            await asyncio.sleep(0)
+
+    on_a_mission, stopped = simulation.robots[0], simulation.robots[1]
+    await wait_until(2_000)
+    assert on_a_mission.start_mission(MISSION_ID, 8.0, 2.0) is None
+    assert stopped.start_mission(MISSION_ID, 30.0, 20.0) is None
+    await wait_until(STOP_MS)
+    stopped.emergency_stop()
+    await wait_until(RESET_MS)
+    stopped.reset_emergency_stop()
+
+
+def _run_with_commands() -> InMemorySink:
+    sink = InMemorySink()
+    simulation = Simulation(load_scenario(SCENARIO), sink, real_time_factor=0)
+
+    async def run() -> None:
+        await asyncio.gather(simulation.run(20.0), _send_commands(simulation))
+
+    asyncio.run(run())
+    return sink
+
+
+def _payloads(sink: InMemorySink, robot_id: str, event_type: str) -> list[tuple[int, Event]]:
+    return [
+        (_t_ms(e), e["payload"])
+        for e in _events(sink)
+        if e["aggregate_id"] == robot_id and e["event_type"] == event_type
+    ]
+
+
+def test_the_same_commands_at_the_same_times_give_byte_identical_events() -> None:
+    first = _run_with_commands()
+    assert first.messages == _run_with_commands().messages
+    assert first.messages != _run(load_scenario(SCENARIO), 20.0).messages
+
+
+def test_events_of_a_run_with_commands_match_the_contracts() -> None:
+    _assert_matches_the_contracts(_run_with_commands())
+
+
+def test_telemetry_shows_the_mission_only_while_it_is_active() -> None:
+    telemetry = _payloads(_run_with_commands(), "rbt-sim-amr-0001", "robot.telemetry.received")
+    on_a_mission = [p for _, p in telemetry if p["operational_status"] == "EXECUTING_MISSION"]
+    assert len(on_a_mission) > 5
+    assert {p["mission"]["mission_id"] for p in on_a_mission} == {str(MISSION_ID)}
+    progress = [p["mission"]["progress_percent"] for p in on_a_mission]
+    assert progress == sorted(progress)
+    assert progress[-1] > progress[0]
+
+    others = [p for _, p in telemetry if p["operational_status"] != "EXECUTING_MISSION"]
+    assert {p["mission"] for p in others} == {None}
+    assert telemetry[-1][1]["operational_status"] == "MOVING"  # back on patrol
+
+
+@pytest.mark.parametrize("event_type", ["robot.telemetry.received", "robot.heartbeat.received"])
+def test_events_show_the_emergency_stop_until_the_reset(event_type: str) -> None:
+    payloads = _payloads(_run_with_commands(), "rbt-sim-amr-0002", event_type)
+    for t_ms, payload in payloads:
+        stopped = payload["operational_status"] == "EMERGENCY_STOPPED"
+        assert stopped is (STOP_MS <= t_ms < RESET_MS)
+        if stopped and event_type == "robot.telemetry.received":
+            assert payload["velocity"] == {"linear_x_mps": 0.0, "angular_z_radps": 0.0}
+            assert payload["mission"] is None
+
+
+def test_a_robot_stopped_on_its_dock_reports_the_stop_and_the_charge() -> None:
+    sink = InMemorySink()
+    simulation = Simulation(load_scenario(SCENARIO), sink, real_time_factor=0)
+    robot = simulation.robots[0]
+    robot.state.mode = Mode.CHARGING
+    robot.state.battery_pct = 50.0
+    robot.emergency_stop()
+    asyncio.run(simulation.run(1.0))
+    _, payload = _payloads(sink, robot.robot_id, "robot.telemetry.received")[-1]
+    assert payload["operational_status"] == "EMERGENCY_STOPPED"
+    assert payload["battery"]["charging"] is True
