@@ -597,6 +597,11 @@ def default_mongo_documents() -> list[dict[str, Any]]:
 DEAD_TEXT = "Connection closed"  # the MCP SDK's own words, which the model must never see
 
 
+# As the real server declares them (3.6.0): an object, without saying which fields it may hold.
+ANY_OBJECT = {"type": "object", "properties": {}, "additionalProperties": True}
+MCP_ARGUMENTS = {"find": {"filter": ANY_OBJECT}, "count": {"query": ANY_OBJECT}}
+
+
 class FakeMcpClient:
     def __init__(
         self,
@@ -652,7 +657,15 @@ class FakeMcpClient:
             raise RuntimeError(DEAD_TEXT)
         return [
             MCPAgentTool(
-                McpTool.model_validate({"name": name, "inputSchema": {"type": "object"}}),
+                McpTool.model_validate(
+                    {
+                        "name": name,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": dict(MCP_ARGUMENTS.get(name, {})),
+                        },
+                    }
+                ),
                 cast(MCPClient, self),
                 name_override=f"mongo_{name}",
             )
