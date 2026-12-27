@@ -33,9 +33,23 @@ def _round(value: float, digits: int) -> float:
 
 
 def _status(robot: Robot) -> str:
+    # First, so that an operator always sees the stop, even on the dock.
+    if robot.safety.emergency_stopped:
+        return "EMERGENCY_STOPPED"
     if robot.state.mode is Mode.CHARGING:
         return "CHARGING"
+    if robot.mission is not None:
+        return "EXECUTING_MISSION"
     return "MOVING" if robot.state.linear_mps > 0.01 else "IDLE"
+
+
+def _mission(robot: Robot) -> Json | None:
+    if robot.mission is None:
+        return None
+    return {
+        "mission_id": str(robot.mission.mission_id),
+        "progress_percent": _round(robot.mission.progress_percent, 2),
+    }
 
 
 class EventFactory:
@@ -158,7 +172,7 @@ class EventFactory:
                 "transport": "simulated",
             },
             "operational_status": _status(robot),
-            "mission": None,
+            "mission": _mission(robot),
             "error_codes": [],
             "sensor_faults": sorted(sensor.value for sensor in faulted),
         }

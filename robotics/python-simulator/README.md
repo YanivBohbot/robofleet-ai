@@ -1,6 +1,6 @@
 # robofleet-simulator
 
-> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. The safety controller and missions are **proposed** for Phase 4. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented** as Python methods of `Robot`, but **no channel sends them yet**: only the tests call them. The command channel, teleoperation, leases and the watchdog are **proposed**. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
 
 This is a Stage A simulator: a deterministic, multi-robot telemetry source that runs without hardware, ROS or a GPU. **It simulates; it is not certified functional safety.**
 
@@ -60,13 +60,33 @@ docker run --rm robofleet/simulator:dev                                         
 
 The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and it runs as uid 10001. Pass your own arguments to run it against Kafka (`scenarios/warehouse-1.yaml --sink kafka --duration-s 86400 --real-time-factor 1`). In the cluster (step K4) the chart runs it this way with `SIM_IN_CLUSTER=true` and `SIM_API_BASE_URL=http://backend.<namespace>.svc.cluster.local.:3000`, after an init container waited for the backend and the seed ([infrastructure/helm/README.md](../../infrastructure/helm/README.md)).
 
+## Missions and emergency stop
+
+> A simulated stop, **not certified functional safety**. No channel sends these commands yet: a normal run never receives one, and its events are unchanged.
+
+| `Robot` method | Behaviour |
+|---|---|
+| `start_mission(mission_id, x_m, y_m)` | Drives to the point (arrival within 0.3 m), then resumes the patrol. Returns `None` when accepted, or a `Refusal`: `emergency_stop_active`, `outside_warehouse` (also NaN and infinity), `charging_or_returning`, `low_battery`, `another_mission_active`. Sending the active mission again (same id, same point) is accepted and does not restart it; the same id with another point is refused as `another_mission_active` |
+| `cancel_mission(mission_id)` | Ends the active mission as `CANCELLED`. Returns the refusal `unknown_mission` if that mission is not active |
+| `emergency_stop()` | The active mission becomes `FAILED` (`emergency_stop`) at once. From the next step the speeds are 0, until the reset. Repeating it is harmless |
+| `reset_emergency_stop()` | Allows motion again. The robot goes back to its patrol, or to its dock if the battery is low. The old mission never resumes. Repeating it is harmless |
+
+- `robot.mission` is the active mission and `robot.last_mission` the last one that ended, with its status and failure reason. Only the last one is kept.
+- A battery at 20 % or less during a mission ends it as `FAILED` (`low_battery`), and the robot goes to its dock.
+- The stop cuts motion only. A robot stopped on its dock keeps charging, does not leave at 95 %, and finishes its charge after the reset.
+- The stop is instant: the model has no inertia and no braking distance.
+- Telemetry and heartbeats report `EXECUTING_MISSION` or `EMERGENCY_STOPPED`. `payload.mission` holds the id and the progress while a mission is active, and is null otherwise.
+
+`safety.py` owns the stop, the speed limit and the mission acceptance. It does no I/O and reads no clock, so it works without Kafka, the backend or the network.
+
 ## Layout
 
 | Module | Role |
 |---|---|
 | `clock.py` | `SimClock`: fixed integer-millisecond steps, with optional real-time pacing |
 | `scenario.py` | Strict YAML scenario model: unknown keys and rates that are not a whole number of steps are errors |
-| `robot.py` | Unicycle kinematics, waypoint following with a proportional heading controller, return-to-dock and charging, first-order thermal model |
+| `robot.py` | Unicycle kinematics, waypoint following with a proportional heading controller, missions, return-to-dock and charging, first-order thermal model |
+| `safety.py` | Local simulated safety controller: emergency stop latch, speed limit of every motion, mission acceptance (ADR-0008) |
 | `events.py` | Envelopes for `robot.telemetry.received` and `robot.heartbeat.received` (schema 1.1), with one per-robot sequence counter and the injected `boot_epoch` (ADR-0018); canonical JSON |
 | `ids.py` | Seeded UUIDv7, exact Unix milliseconds, and RFC 3339 timestamps with millisecond precision |
 | `sinks.py` | The `TelemetrySink` port, plus `InMemorySink` (with a digest) and `JsonLinesSink` |
@@ -83,6 +103,7 @@ The same scenario and seed always produce the same bytes. `tests/test_engine.py`
 - Time comes only from `SimClock`.
 - All randomness comes from NumPy PCG64 generators seeded by `(seed, robot_index)`. When a boot epoch is set (Kafka mode, or `--boot-epoch`), the `event_id` generator is seeded by `(seed, robot_index, boot_epoch)` instead. The scenario epoch is fixed, so `occurred_at`, and with it the UUIDv7 time field, repeats on every run: only the random bits keep a restarted run's ids apart from the previous run's, which the `event_id` dedupe needs. The same boot epoch still gives the same ids. Physics and noise never depend on the boot epoch.
 - The iteration order is fixed.
+- Commands run on the simulator's asyncio loop, between two steps. The same commands at the same simulated times give the same bytes.
 - Floats are rounded to fixed precision.
 - JSON keys are sorted.
 
