@@ -2,13 +2,18 @@
 
 import asyncio
 import json
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from simulator_fakes import FakeBackend, FakeProducer
+from simulator_fakes import TOKEN, FakeBackend, FakeProducer
+from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.server import ServerConnection, serve
 
+from robofleet_simulator.command_channel import open_connection
 from robofleet_simulator.config import ConfigError, KafkaModeConfig
 from robofleet_simulator.engine import run_correlation_id
 from robofleet_simulator.kafka_mode import KafkaRunReport, run_kafka_mode
@@ -225,9 +230,35 @@ def test_config_repr_hides_the_password() -> None:
 
 # --- run ---------------------------------------------------------------------------------------
 
+OpenConnection = Callable[[str, str], AbstractAsyncContextManager[ClientConnection]]
+
+
+class _NoConnection(AbstractAsyncContextManager[ClientConnection]):
+    """A command channel that fails to open, or that waits for ever without an error to raise."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    async def __aenter__(self) -> ClientConnection:
+        await asyncio.sleep(0)
+        if self.error is None:
+            await asyncio.Event().wait()
+        raise self.error or AssertionError("unreachable")
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+
+def _never_opens(url: str, token: str) -> _NoConnection:
+    return _NoConnection()
+
 
 def _run(
-    backend: FakeBackend, producer: FakeProducer, scenario: Scenario | None = None
+    backend: FakeBackend,
+    producer: FakeProducer,
+    scenario: Scenario | None = None,
+    open_channel: OpenConnection = _never_opens,
+    duration_s: float = 2.0,
 ) -> tuple[KafkaRunReport, list[int]]:
     """Returns the report and, for each producer creation, how many robot POSTs had happened."""
     posts_at_creation: list[int] = []
@@ -244,11 +275,12 @@ def _run(
         run_kafka_mode(
             scenario if scenario is not None else load_scenario(SCENARIO),
             CONFIG,
-            duration_s=2.0,
+            duration_s=duration_s,
             real_time_factor=0,
             instance_id="sim-1",
             transport=backend.transport(),
             producer_factory=producer_factory,
+            open_channel=open_channel,
             retry=RetryPolicy(max_attempts=2, base_delay_s=0.0),
             sleep=no_sleep,
         )
@@ -307,9 +339,10 @@ def test_the_http_client_ignores_proxy_and_netrc_settings(monkeypatch: pytest.Mo
     monkeypatch.setattr(httpx, "AsyncClient", SpyClient)
     _run(FakeBackend(), FakeProducer())
 
-    [kwargs] = built
-    assert kwargs["trust_env"] is False
-    assert kwargs["base_url"] == CONFIG.api_base_url
+    assert len(built) == 2  # the registration, then the login of the command channel
+    for kwargs in built:
+        assert kwargs["trust_env"] is False
+        assert kwargs["base_url"] == CONFIG.api_base_url
 
 
 # --- producer boot epoch (ADR-0018) ------------------------------------------------------------
@@ -328,6 +361,7 @@ def _run_with_epoch(producer: FakeProducer, **epoch_args: Any) -> None:
             instance_id="sim-1",
             transport=FakeBackend().transport(),
             producer_factory=lambda _servers, _client: producer,
+            open_channel=_never_opens,
             retry=RetryPolicy(max_attempts=2, base_delay_s=0.0),
             sleep=no_sleep,
             **epoch_args,
@@ -357,3 +391,57 @@ def test_kafka_mode_uses_an_explicit_boot_epoch_instead_of_the_clock() -> None:
 
     _run_with_epoch(producer, boot_epoch=42, wall_clock_ms=must_not_read)
     assert {json.loads(r["value"])["payload"]["boot_epoch"] for r in producer.produced} == {42}
+
+
+# --- command channel (ADR-0026) ----------------------------------------------------------------
+
+
+def test_a_command_from_the_backend_reaches_the_robot() -> None:
+    """End to end in Kafka mode: login, channel, command, and the stop in the telemetry."""
+    producer, backend = FakeProducer(), FakeBackend()
+    received: list[dict[str, Any]] = []
+    close_codes: list[int | None] = []
+
+    async def command_robot_1(connection: ServerConnection) -> None:
+        received.append(json.loads(await connection.recv()))
+        command = {
+            "command_id": "019b0000-0000-7000-8000-000000000001",
+            "robot_id": "rbt-sim-amr-0001",
+            "type": "EMERGENCY_STOP",
+            "expires_at": "2026-12-27T10:00:02Z",
+            "mission_id": None,
+            "target": None,
+        }
+        await connection.send(json.dumps({"event": "command", "data": command}))
+        received.append(json.loads(await connection.recv()))
+        await connection.wait_closed()
+        close_codes.append(connection.close_code)
+
+    @asynccontextmanager
+    async def to_the_test_server(url: str, token: str) -> AsyncIterator[ClientConnection]:
+        assert url == "ws://backend.test/api/v1/robot-channel"
+        assert token == TOKEN
+        async with serve(command_robot_1, "127.0.0.1", 0) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+            async with open_connection(f"ws://127.0.0.1:{port}", token) as connection:
+                yield connection
+
+    # Long enough for the messages to cross while the simulation runs as fast as possible.
+    _run(backend, producer, open_channel=to_the_test_server, duration_s=300.0)
+
+    assert [m["event"] for m in received] == ["hello", "command_result"]
+    assert received[1]["data"]["result"] == "ACCEPTED"
+    assert close_codes == [1000]
+    last = [json.loads(r["value"]) for r in producer.produced if r["key"] == "rbt-sim-amr-0001"][-1]
+    assert last["payload"]["operational_status"] == "EMERGENCY_STOPPED"
+    # One login for the registration and one for the channel.
+    assert len(backend.calls("/api/v1/auth/login")) == 2
+
+
+def test_a_broken_channel_does_not_stop_the_run() -> None:
+    def refused(url: str, token: str) -> _NoConnection:
+        return _NoConnection(ConnectionRefusedError())
+
+    report, _ = _run(FakeBackend(), FakeProducer(), open_channel=refused)
+    assert report.stats.emitted == 30
+    assert report.delivered == 30

@@ -36,6 +36,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --package robofleet-simulator --no-install-workspace
 COPY pyproject.toml uv.lock ./
 COPY packages/event-contracts/pyproject.toml packages/event-contracts/
+COPY packages/event-contracts/gen/python packages/event-contracts/gen/python
 COPY services/fleet-agent/pyproject.toml services/fleet-agent/
 COPY services/telemetry-worker/pyproject.toml services/telemetry-worker/
 COPY robotics/python-simulator/pyproject.toml robotics/python-simulator/
