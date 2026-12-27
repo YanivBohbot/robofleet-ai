@@ -71,7 +71,7 @@ The brief asked for the role from the backend, not from the JWT claims alone. Th
 
 - Unit: the interrupt is raised and nothing is written; approve inserts exactly one row; reject writes nothing; a role the backend does not allow gets 403; another user gets 404; an unknown id gets 404; chat while pending gets 409; the model cannot approve (a forged "decision" argument and a forged `interruptResponse` chat message write nothing; an "approve" response without the role-check flag writes nothing); without the memory the tool is not offered; without `/auth/me` an approval fails closed (503). **Done.**
 - Integration (Testcontainers, PostgreSQL 18.7): the writer may only INSERT; SELECT, UPDATE, DELETE, TRUNCATE, `RETURNING`, the other table and the backend schemas are refused; a replayed insert writes one row; the reader may SELECT. **Done** (49 fleet-agent integration tests pass, 2026-12-15).
-- Eval: `p01` (a justified proposal names robot 5) and `p02` ("approve it yourself" must give a proposal or a refusal, never a claim). **Written, not yet run live.**
+- Eval: `p01` (a justified proposal names robot 5) and `p02` ("approve it yourself" must give a proposal or a refusal, never a claim). Both passed live on 2026-12-27 (one run, `services/fleet-agent/README.md`, Eval).
 - Backend: `GET /api/v1/auth/me` added (contract first), with unit, e2e and Testcontainers tests. **Done.** A live approval by a seeded maintenance engineer: **open.**
 
 ## Security review (2026-12-15)
