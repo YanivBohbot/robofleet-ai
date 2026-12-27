@@ -18,6 +18,7 @@ import { JwtAccessTokenService, jwtModuleOptions } from './adapters/jwt-access-t
 import { PrismaUserRepository } from './adapters/prisma-user.repository';
 import { CurrentUserService } from './application/current-user.service';
 import { LoginService } from './application/login.service';
+import { TokenOwnerService } from './application/token-owner.service';
 import {
   ACCESS_TOKEN_SERVICE,
   PASSWORD_HASHER,
@@ -72,10 +73,18 @@ export const LOGIN_THROTTLE = { limit: 5, ttl: 60_000 } as const;
       inject: [USER_REPOSITORY],
       useFactory: (users: UserRepository) => new CurrentUserService(users),
     },
+    {
+      provide: TokenOwnerService,
+      inject: [ACCESS_TOKEN_SERVICE, USER_REPOSITORY],
+      useFactory: (tokens: AccessTokenService, users: UserRepository) =>
+        new TokenOwnerService(tokens, users),
+    },
     // Global guards run in registration order: authenticate first, then check the role. Reversing
     // them would answer 403 instead of 401 to a caller without a token.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],
+  // The only thing other features may ask (through the composition root): whose token is this?
+  exports: [TokenOwnerService],
 })
 export class AuthModule {}

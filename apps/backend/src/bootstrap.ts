@@ -3,9 +3,11 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 
 import { API_PREFIX } from './common/http/api-prefix';
+import { RobotChannelAdapter } from './modules/control/adapters/channel/robot-channel.adapter';
+import { ROBOT_CHANNEL_ACCESS, type RobotChannelAccess } from './modules/control/application/ports';
 
 /**
- * HTTP settings shared by `main.ts` and the e2e tests, so the tests exercise the real setup.
+ * HTTP and WebSocket settings shared by `main.ts` and the e2e tests, so the tests exercise the real setup.
  * The app must have been created with `bufferLogs: true` for startup lines to reach pino.
  */
 export function configureApp(app: NestExpressApplication): void {
@@ -18,4 +20,7 @@ export function configureApp(app: NestExpressApplication): void {
       { path: 'health/ready', method: RequestMethod.GET },
     ],
   });
+  app.useWebSocketAdapter(
+    new RobotChannelAdapter(app, app.get<RobotChannelAccess>(ROBOT_CHANNEL_ACCESS)),
+  );
 }

@@ -4,6 +4,7 @@ import 'reflect-metadata';
 
 import { plainToInstance } from 'class-transformer';
 import {
+  IsEmail,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -70,6 +71,10 @@ export class EnvironmentVariables {
   @IsString()
   @MinLength(32)
   JWT_SECRET!: string;
+
+  /** The only account that may open the robot command channel (ADR-0026). */
+  @IsEmail()
+  ROBOT_CHANNEL_EMAIL: string = 'simulator@robofleet.local';
 }
 
 /** Thrown when the environment is invalid. The message names variables and rules, never values. */

@@ -11,10 +11,9 @@ import { Reflector } from '@nestjs/core';
 
 import { isPublicRoute } from '../../../../common/auth/auth.decorators';
 import type { AuthenticatedRequest } from '../../../../common/auth/authenticated-user';
+import { readBearerToken } from '../../../../common/auth/bearer-token';
 import { ACCESS_TOKEN_SERVICE, type AccessTokenService } from '../../application/ports';
 import { InvalidAccessTokenError } from '../../domain/errors';
-
-const BEARER = /^Bearer +(\S+)$/i;
 
 /**
  * Global guard #1 (APP_GUARD, registered before RolesGuard). Every route needs a valid Bearer token
@@ -32,13 +31,15 @@ export class JwtAuthGuard implements CanActivate {
     if (isPublicRoute(this.reflector, context)) {
       return true;
     }
-    // Only HTTP exists today. WebSocket handshake auth arrives in Phase 3: until then, fail closed.
+    // Fail closed for anything but HTTP. The robot channel (ADR-0026) checks its token at the
+    // WebSocket upgrade and has no `@SubscribeMessage` handler, so it never comes here. A future
+    // handler is refused until someone decides how it is authenticated.
     if (context.getType() !== 'http') {
       return false;
     }
     const http = context.switchToHttp();
     const request = http.getRequest<AuthenticatedRequest>();
-    const token = BEARER.exec(request.headers.authorization ?? '')?.[1];
+    const token = readBearerToken(request.headers.authorization);
     if (token === undefined) {
       throw this.unauthorized(http.getResponse<ServerResponse>());
     }

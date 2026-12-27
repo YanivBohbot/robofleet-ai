@@ -142,12 +142,14 @@ export default defineConfig(
     },
   },
   // Single writer per PostgreSQL schema (ADR-0007): the Prisma Client is shared, but a module uses
-  // only the models of its own schema. auth owns `identity` (User), fleet owns `fleet` (Robot).
-  // Catches `prisma.<model>` and `this.prisma.<model>`; the fleet repository's narrowed client type
-  // (FleetPrisma) is the second line. Per-schema database users come in Phase 5.
+  // only the models of its own schema. auth owns `identity` (User), fleet owns `fleet` (Robot),
+  // control owns `control` (RobotCommand).
+  // Catches `prisma.<model>` and `this.prisma.<model>`; the narrowed client types of the
+  // repositories (FleetPrisma, ControlPrisma) are the second line. Per-schema database users come in Phase 5.
   ...[
-    { module: 'auth', foreign: ['robot'] },
-    { module: 'fleet', foreign: ['user'] },
+    { module: 'auth', foreign: ['robot', 'robotCommand'] },
+    { module: 'fleet', foreign: ['user', 'robotCommand'] },
+    { module: 'control', foreign: ['user', 'robot'] },
   ].map(({ module, foreign }) => {
     const names = foreign.map((name) => `^${name}$`).join('|');
     const message = `The ${module} module may not use another module's Prisma models (single writer per schema, ADR-0007).`;

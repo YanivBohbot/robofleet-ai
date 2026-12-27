@@ -11,6 +11,7 @@ import {
 import { HttpAdapterHost } from '@nestjs/core';
 
 import type { FieldError } from '../validation/validation-errors';
+import { ExplainedHttpException } from './explained-http.exception';
 
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
 
@@ -86,7 +87,8 @@ function healthChecks(exception: HttpException): unknown {
 /**
  * Global filter: every error leaves the API as `application/problem+json`. 4xx responses explain
  * what was wrong with the request. 5xx responses never expose internals (no message, no stack):
- * the error is logged server-side with the same correlation id the caller receives.
+ * the error is logged server-side with the same correlation id the caller receives. The exception is
+ * ExplainedHttpException, an expected failure whose message was written for the caller.
  */
 @Catch()
 export class ProblemDetailsFilter implements ExceptionFilter {
@@ -115,7 +117,9 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       ...(correlationId === undefined ? {} : { correlation_id: correlationId }),
     };
 
-    if (exception instanceof HttpException && status < 500) {
+    if (exception instanceof ExplainedHttpException) {
+      problem.detail = exception.message;
+    } else if (exception instanceof HttpException && status < 500) {
       Object.assign(problem, clientDetail(exception));
     } else if (exception instanceof HttpException && status === 503) {
       const checks = healthChecks(exception);
@@ -125,7 +129,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       }
     }
 
-    if (status >= 500 && status !== 503) {
+    if (status >= 500 && status !== 503 && !(exception instanceof ExplainedHttpException)) {
       this.logger.error(
         { err: exception, status, path },
         'Unhandled error while processing the request',
