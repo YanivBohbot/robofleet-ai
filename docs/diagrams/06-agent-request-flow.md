@@ -120,5 +120,5 @@ Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths update
 
 ## Status notes
 
-- **Implemented:** every step drawn here (step A1, 2026-12-13). Unit and integration tests pass according to the service README. The live smoke test against the real stack after the security fixes, and the eval, are listed there as not yet run.
+- **Implemented:** every step drawn here (step A1, 2026-12-13). Unit and integration tests pass according to the service README. The eval ran against the full local stack on 2026-12-27; the results are in that README.
 - **Proposed, not drawn:** MCP tools and persistent memory (step A2), a maintenance copilot whose proposals need human approval (step B), and deployment to Amazon Bedrock AgentCore. None of them is in this request path.

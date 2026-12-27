@@ -98,5 +98,5 @@ Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths update
 
 ## Status notes
 
-- **Implemented:** all 14 layers (step A1, 2026-12-13, revised after the security review of 2026-12-13). The README lists the live smoke test against the real stack and the eval as not yet run, so no eval score is claimed here.
+- **Implemented:** all 14 layers (step A1, 2026-12-13, revised after the security review of 2026-12-13). The eval ran against the full local stack on 2026-12-27; the results are in the service README.
 - **Proposed, not built:** step A2 (MCP tools, persistent memory), step B (a maintenance copilot whose proposals need explicit human approval and go through the backend's normal authorization and validation), and deployment to Amazon Bedrock AgentCore. Each will need its own review of these layers.
