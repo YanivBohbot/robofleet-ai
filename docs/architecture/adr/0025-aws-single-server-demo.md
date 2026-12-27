@@ -1,6 +1,6 @@
 # ADR-0025: Run the AWS demo on one EC2 server with k3s, paused between demos
 
-- **Status:** Proposed (2026-12-27). Acceptance is the owner's. Nothing is built and no AWS resource exists.
+- **Status:** Paused by the owner (2026-12-27): the running cost is too high for a demo. The owner preferred this option to ECS and EKS, then stopped before step A2. Nothing is built and no AWS resource exists.
 - **Date:** 2026-12-27
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:** Phase 8 (subset), steps A1 to A6 of the [AWS demo plan](../../roadmap/aws-demo-plan.md)

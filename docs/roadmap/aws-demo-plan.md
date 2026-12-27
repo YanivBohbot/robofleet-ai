@@ -1,6 +1,6 @@
 # AWS demo plan: one server, paused between demos
 
-> **Status: step A1 done (2026-12-27, [results](#step-a1-results-2026-12-27)); A2 to A6 Proposed. No AWS resource exists.** The decision, the prices and the alternatives are in [ADR-0025](../architecture/adr/0025-aws-single-server-demo.md). Each step is its own PR and starts only after the owner approves it. A step that costs money says so.
+> **Status: step A1 done (2026-12-27, [results](#step-a1-results-2026-12-27)); A2 to A6 paused by the owner the same day because of the running cost. No AWS resource exists.** The decision, the prices and the alternatives are in [ADR-0025](../architecture/adr/0025-aws-single-server-demo.md). Each step is its own PR and starts only after the owner approves it. A step that costs money says so.
 
 ## Goal
 
