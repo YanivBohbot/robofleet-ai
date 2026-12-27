@@ -34,6 +34,7 @@ EXAMPLES = ROOT / "examples"
 GROUPS = {
     EXAMPLES: SCHEMAS / "events",
     EXAMPLES / "read-models": SCHEMAS / "read-models",
+    EXAMPLES / "robot-channel": SCHEMAS / "robot-channel",
 }
 
 
@@ -44,7 +45,7 @@ def _read(path: Path) -> Any:
 def _schema_files() -> list[Path]:
     return sorted(
         path
-        for pattern in ("*", "events/*", "read-models/*")
+        for pattern in ("*", "events/*", "read-models/*", "robot-channel/*")
         for path in SCHEMAS.glob(f"{pattern}.json")
     )
 

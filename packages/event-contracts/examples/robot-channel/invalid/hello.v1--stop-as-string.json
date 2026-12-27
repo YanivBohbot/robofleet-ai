@@ -1,0 +1,10 @@
+{
+  "robots": [
+    {
+      "robot_id": "rbt-sim-amr-0001",
+      "emergency_stopped": "false",
+      "active_mission_id": null,
+      "last_mission": null
+    }
+  ]
+}
