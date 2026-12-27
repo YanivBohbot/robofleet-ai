@@ -5,15 +5,18 @@ info:
   summary: REST API of the NestJS modular backend (MVP scope).
   description: |
     **Status: Proposed (Phase 0).** Endpoints are implemented in Phase 1 (auth, fleet, live state, health)
-    and Phase 2 (lifecycle history). Missions, control and incidents are added in Phase 4.
+    and Phase 2 (lifecycle history). Missions and incidents are added in Phase 4.
     Implemented so far: login (P1-06), the caller's current role (`GET /auth/me`, for ADR-0020), the robot
-    registry (P1-07), the live robot state (P1-11) and health (P1-05). The lifecycle history is still proposed.
+    registry (P1-07), the live robot state (P1-11), the emergency stop (ADR-0026) and health (P1-05). The
+    lifecycle history is still proposed.
 
     Conventions:
     - Base path `/api/v1`. JSON only. Timestamps RFC 3339 UTC. SI units with suffixes (`_m`, `_rad`, `_c`).
     - Errors use RFC 9457 problem details (`application/problem+json`).
     - Every request may send `X-Correlation-Id` (UUID); the server generates one otherwise and echoes it back.
     - Real-time updates use a WebSocket gateway (Phase 3), documented in `asyncapi.yaml`.
+    - Robots receive commands on a WebSocket, `/api/v1/robot-channel`, open to the simulator's service
+      account only. Its messages are the JSON Schemas of `packages/event-contracts/schemas/robot-channel` (ADR-0026).
 servers:
   - url: http://localhost:3000
     description: Local development (host-run NestJS)
@@ -23,6 +26,7 @@ tags:
   - name: auth
   - name: fleet
   - name: live-state
+  - name: control
   - name: health
 paths:
   /api/v1/auth/login:
@@ -206,6 +210,48 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /api/v1/robots/{robot_id}/emergency-stop:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+    post:
+      tags: [control]
+      operationId: emergencyStopRobot
+      summary: Stop a robot at once. It refuses missions until the reset.
+      description: |
+        ADMIN or FLEET_OPERATOR, no body. 200 only when the robot confirmed within 2 seconds; every other
+        outcome is an error that says what is known. The command is never sent twice: calling again is
+        safe. It does not need the database when the robot is connected.
+        Simulation only, not certified functional safety.
+      responses:
+        '200': { $ref: '#/components/responses/ConfirmedCommand' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/CommandRejected' }
+        '503': { $ref: '#/components/responses/CommandNotSent' }
+        '504': { $ref: '#/components/responses/CommandNotConfirmed' }
+
+  /api/v1/robots/{robot_id}/emergency-stop/reset:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+    post:
+      tags: [control]
+      operationId: resetEmergencyStop
+      summary: Let a stopped robot accept missions again.
+      description: |
+        ADMIN or FLEET_OPERATOR, no body. Same answers as the emergency stop. Unlike the stop, it is not
+        sent when it cannot be stored (503).
+      responses:
+        '200': { $ref: '#/components/responses/ConfirmedCommand' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/CommandRejected' }
+        '503': { $ref: '#/components/responses/CommandNotSent' }
+        '504': { $ref: '#/components/responses/CommandNotConfirmed' }
+
   /api/v1/robots/{robot_id}/lifecycle-events:
     parameters:
       - $ref: '#/components/parameters/RobotId'
@@ -344,6 +390,13 @@ components:
         mission_id: { type: [string, 'null'] }
         mission_progress_percent: { type: [number, 'null'] }
         last_seen_at: { type: [string, 'null'], format: date-time }
+    ConfirmedCommand:
+      type: object
+      required: [command_id, robot_id, result]
+      properties:
+        command_id: { type: string, format: uuid }
+        robot_id: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' }
+        result: { type: string, const: ACCEPTED }
     Problem:
       type: object
       description: RFC 9457 problem details.
@@ -364,6 +417,18 @@ components:
               field: { type: string }
               message: { type: string }
   responses:
+    ConfirmedCommand:
+      description: The robot confirmed that it executes the command.
+      content: { application/json: { schema: { $ref: '#/components/schemas/ConfirmedCommand' } } }
+    CommandRejected:
+      description: The robot rejected the command, or a newer emergency stop replaced it. `detail` says which.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    CommandNotSent:
+      description: Nothing was sent. The robot is not connected, or the database is down. `detail` says which.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    CommandNotConfirmed:
+      description: The command was sent but the robot did not confirm in time. It may still be moving.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     BadRequest:
       description: Validation failed.
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
