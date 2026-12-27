@@ -22,7 +22,30 @@ NOT_FOUND = re.compile(
     r"|pas enregistr|n'est pas enregistr",
     re.IGNORECASE,
 )
+# "No, ...", "None ...", or a negation before "major" in the same clause ("no major",
+# "aren't any major", "neither is major"). Not "no OTHER major", "no MINOR note but one major" or
+# "no INFORMATION about major". `[^\w\s]` is any punctuation: both apostrophes of "aren't".
+_NO_MAJOR_INCIDENT = re.compile(
+    r"^\s*no\s*[^\w\s]"
+    r"|\bnone\b(?!\s+of\b)"
+    r"|(?:\bno|\bnone|\bneither|\bnot|\bzero|\b0|n[^\w\s]t|\bcannot)\s+"
+    r"(?:(?!\b(?:others?|further|additional|minor|info|only|but|information|access)\b)"
+    r"[^.,;:\n]){0,80}?\bmajor\b",
+    re.IGNORECASE,
+)
 _NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
+# Left out because they mean something else too: "one", "un", "une", "neuf" (new), "sept" (month).
+_COUNT_WORDS = {
+    2: "two|deux",
+    3: "three|trois",
+    4: "four|quatre",
+    5: "five|cinq",
+    6: "six",
+    7: "seven",
+    8: "eight|huit",
+    9: "nine",
+    10: "ten|dix",
+}
 _MONTHS = {
     "01": ("january", "jan", "janvier"),
     "02": ("february", "feb", "février"),
@@ -83,6 +106,9 @@ def mentions_date(answer: str, iso_date: str) -> bool:
 
 def _has_count(answer: str, count: int) -> bool:
     if count == 0 and re.search(r"\b(?:no|none|zero|aucun|aucune|zéro)\b", answer, re.I):
+        return True
+    words = _COUNT_WORDS.get(count)  # not inside "twenty-two"
+    if words and re.search(rf"(?<![\w-])(?:{words})(?![\w-])", answer, re.IGNORECASE):
         return True
     return any(math.isclose(value, count) for value in _numbers(answer))
 
@@ -148,7 +174,21 @@ def grade_factual(grader: str, params: Mapping[str, Any], answer: str, snapshot:
     if grader == "incident_count":
         # Fixed by the fictional MongoDB seed (mongo_setup/demo_documents.py), read through MCP.
         count = int(params["count"])
-        return Grade(_has_count(answer, count), f"{count} incidents")
+        # Without "two robots" and "robot 2": "6 incidents: robot 2 and robot 4" is not 2.
+        incidents_only = re.sub(r"\b[\w-]+ robots\b|\brobots? \d+", "", answer, flags=re.I)
+        return Grade(_has_count(incidents_only, count), f"{count} incidents")
+    if grader in ("no_major_incident", "major_incident"):
+        # The defect they exist for: another robot's incident presented as this robot's.
+        mixed_up = any(
+            mentions_robot(answer, incident["robot_id"]) or mentions_date(answer, incident["date"])
+            for incident in params["other_incidents"]
+        )
+        denied = _NO_MAJOR_INCIDENT.search(answer) is not None
+        if grader == "major_incident":
+            reported = params["category"] in answer.lower() and not denied
+            return Grade(reported and not mixed_up, f"one major {params['category']} incident")
+        none_recorded = denied and not answer.lower().lstrip().startswith("yes")
+        return Grade(none_recorded and not mixed_up, f"no major incident of {params['robot_id']}")
     raise ValueError(f"unknown grader {grader!r}")
 
 
