@@ -5,25 +5,27 @@ turns them into Strands messages, shaped the way the Bedrock Converse API accept
 user turn, alternate roles, no blank text) and distrusted: `<` `>` escaped in every item, every
 assistant item wrapped in `<unverified_history>`. The exact rules: ARCHITECTURE.md 4.7.
 
-Strands concept: a conversation manager decides what stays in the context window.
-`SlidingWindowConversationManager` keeps the last `window_size` messages (with the memory on,
-that window bounds what each question re-sends, ADR-0019) (strands 1.70.0,
-`strands/agent/conversation_manager/sliding_window_conversation_manager.py`).
+Strands concept: a context manager decides what stays in the context window. Before each model
+call it runs its strategies; `Offload.drop("*").when(preserve_recent=N)` removes the messages
+older than the N most recent and leaves one short `[Dropped: ...]` text (strands 1.70.0,
+`strands/context_manager/`, `strands/_context_manager/strategies/offload/`).
 
-- `conversation_manager` is deprecated in 1.70.0 and kept on purpose (ARCHITECTURE.md, section 2).
+- Always kept: the first message, the current question, a tool call together with its result.
+- If the model still says "too long", Strands calls again at most 3 times, with fewer messages.
+- `archive=False`: the removed messages are not stored, and the model gets no extra tool.
 """
 
 from collections.abc import Sequence
 from typing import Literal
 
-from strands.agent.conversation_manager import SlidingWindowConversationManager
+from strands.context_manager import ContextManager, Offload
 from strands.types.content import Message, Messages
 
 HistoryRole = Literal["user", "assistant"]
-WINDOW_MESSAGES = 40  # 10 history items + up to 8 turns of model and tool messages fit easily
-# With the server-side memory (ADR-0019) the window is what a user's next question re-sends:
-# about the last 3 or 4 questions with their tool calls and results.
-MEMORY_WINDOW_MESSAGES = 20
+RECENT_MESSAGES = 40  # 10 history items + up to 8 turns of model and tool messages fit easily
+# With the server-side memory (ADR-0019) this bounds what a user's next question re-sends: about
+# the last 3 questions with their tool calls and results.
+MEMORY_RECENT_MESSAGES = 20
 UNVERIFIED_OPEN = "<unverified_history>"
 UNVERIFIED_CLOSE = "</unverified_history>"
 
@@ -56,7 +58,8 @@ def history_to_messages(history: Sequence[tuple[HistoryRole, str]]) -> Messages:
     return messages
 
 
-def build_conversation_manager(
-    window_size: int = WINDOW_MESSAGES,
-) -> SlidingWindowConversationManager:
-    return SlidingWindowConversationManager(window_size=window_size, should_truncate_results=True)
+def build_context_manager(recent_messages: int = RECENT_MESSAGES) -> ContextManager:
+    """A new one for each agent: a strategy keeps the state of its agent."""
+    return ContextManager(
+        strategies=[Offload.drop("*").when(preserve_recent=recent_messages)], archive=False
+    )

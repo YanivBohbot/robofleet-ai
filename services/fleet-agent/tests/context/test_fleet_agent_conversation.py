@@ -1,12 +1,11 @@
-"""The dashboard history, cleaned for Bedrock Converse, and the conversation manager."""
+"""The dashboard history, cleaned for Bedrock Converse, and the context manager."""
 
-from strands.agent.conversation_manager import SlidingWindowConversationManager
+from strands.context_manager import ContextManager
 
 from robofleet_fleet_agent.context.conversation import (
     UNVERIFIED_CLOSE,
     UNVERIFIED_OPEN,
-    WINDOW_MESSAGES,
-    build_conversation_manager,
+    build_context_manager,
     history_to_messages,
 )
 
@@ -53,7 +52,9 @@ def test_a_trailing_unanswered_question_is_dropped() -> None:
     assert [m["role"] for m in messages] == ["user", "assistant"]
 
 
-def test_the_conversation_manager_is_a_bounded_sliding_window() -> None:
-    manager = build_conversation_manager()
-    assert isinstance(manager, SlidingWindowConversationManager)
-    assert manager.window_size == WINDOW_MESSAGES
+def test_each_agent_gets_its_own_context_manager_without_an_archive() -> None:
+    # What it keeps and drops: `test_fleet_agent_context_manager.py`.
+    first, second = build_context_manager(), build_context_manager()
+    assert isinstance(first, ContextManager)
+    assert first is not second
+    assert first.archive is None

@@ -210,10 +210,11 @@ def test_old_context_does_not_pile_up_in_what_the_model_receives(tmp_path: Path)
     model = ScriptedModel(live(ROBOT_5), DONE)
     ask_all(tmp_path, model, "And now?")
     assert [notes_and_hints(call) for call in model.calls] == [(1, 1), (0, 0)]
-    # The file keeps one short block per remembered question, and the window drops old ones.
+    # The file keeps one short block per remembered question, and old ones are dropped with their
+    # messages. 23: at most 21 sent (ADR-0019), then the answer and its tool result.
     stored = injected(tmp_path)
     assert 1 < len(stored) <= 6
-    assert len(stored_messages(tmp_path)) <= 20
+    assert len(stored_messages(tmp_path)) == 23
     assert max(len(block) for block in stored) < 800
 
 
