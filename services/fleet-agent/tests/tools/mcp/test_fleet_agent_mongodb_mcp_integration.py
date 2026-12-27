@@ -16,6 +16,10 @@ documents and the read-only user; then these tests prove:
   server, and the model receives the results wrapped as tool data by the hook;
 - the question "How many major incidents does robot 3 have, and how many overall?" goes
   through `mongo_collection-schema` and `mongo_count` (one count per filter);
+- `mongo_find` with `filter` on a robot AND a severity returns only that robot's notes: none for
+  robot 3 + major, one for robot 2 + major; a filter on `robots_mentioned` finds a shift
+  report, and a filter on one day finds that day's note;
+- the server still has the arguments `filter` and `query`, where we declare the fields;
 - when the Node.js process is killed, the next call restarts it and gets its answer.
 The server tests are skipped when Node.js or `pnpm install`'s copy of the package is missing.
 """
@@ -40,7 +44,12 @@ from strands.tools.mcp import MCPClient
 from testcontainers.core.container import DockerContainer
 
 from robofleet_fleet_agent.mongo_setup.apply import apply_all
-from robofleet_fleet_agent.tools.mcp.mongodb import SERVER_ENTRY, mongodb_server
+from robofleet_fleet_agent.tools.mcp.mongodb import (
+    FILTER_FIELDS,
+    SERVER_ENTRY,
+    describe_filter_fields,
+    mongodb_server,
+)
 from robofleet_fleet_agent.tools.mcp.server import McpServer
 
 pytestmark = pytest.mark.integration
@@ -214,6 +223,7 @@ def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
             "mongo_count",
             "mongo_find",
         ]
+        describe_filter_fields(tools)
         where = {"connectionId": "preconfigured", "database": "fleet_agent"}
         model = ScriptedModel(
             [
@@ -234,6 +244,11 @@ def test_a_real_agent_reads_notes_through_the_real_server(urls: Urls) -> None:
     finally:
         asyncio.run(server.stop())
     assert answer.tools_used == ["mongo_find", "mongo_count"]
+    specs = {spec["name"]: spec["inputSchema"]["json"] for spec in model.calls[0]["tool_specs"]}
+    for tool, argument in (("mongo_find", "filter"), ("mongo_count", "query")):
+        condition = specs[tool]["properties"][argument]  # renamed by an upgrade: fails here
+        assert set(condition["properties"]) == set(FILTER_FIELDS)
+        assert condition["additionalProperties"] is True
     found, counted = model.tool_results()
     assert found.startswith('<tool_data source="mcp:mongo_find">')
     body = json.loads(found.split("\n")[1])
@@ -275,6 +290,39 @@ def test_a_counting_question_uses_schema_and_count(urls: Urls) -> None:
     assert '"severity":{"types":[{"bsonType":"String"}]}' in schema
     assert '"count":0' in counted
     assert '"count":2' in overall
+
+
+@needs_server
+def test_a_filter_on_robot_and_severity_never_returns_another_robot(urls: Urls) -> None:
+    """What `PROMPT_NOTE` asks the model to send. Robot 2 is the control: the filter does match."""
+    server = _server(urls)
+    tools = asyncio.run(server.start())
+
+    def find(collection: str, condition: Document) -> Document:
+        where = {"connectionId": "preconfigured", "database": "fleet_agent"}
+        return tool_call("mongo_find", {**where, "collection": collection, "filter": condition})
+
+    one_day = {"$gte": {"$date": "2026-12-07"}, "$lt": {"$date": "2026-12-08"}}
+    try:
+        model = ScriptedModel(
+            [find("incident_notes", {"robot_id": "rbt-sim-amr-0003", "severity": "major"})],
+            [find("incident_notes", {"robot_id": "rbt-sim-amr-0002", "severity": "major"})],
+            [find("shift_reports", {"robots_mentioned": "rbt-sim-amr-0003"})],
+            [find("incident_notes", {"occurred_at": one_day})],
+            [final_answer("None for robot 3; one battery incident for robot 2.")],
+        )
+        run_agent(model, mcp_tools=tools)
+    finally:
+        asyncio.run(server.stop())
+    robot_3, robot_2, reports, on_7_december = [
+        json.loads(result.split("\n")[1])["documents"] for result in model.tool_results()
+    ]
+    assert robot_3 == []
+    assert [(note["robot_id"], note["severity"], note["category"]) for note in robot_2] == [
+        ("rbt-sim-amr-0002", "major", "battery")
+    ]
+    assert [(report["zone"], report["shift"]) for report in reports] == [("Zone B", "morning")]
+    assert [note["robot_id"] for note in on_7_december] == ["rbt-sim-amr-0004"]
 
 
 @needs_server

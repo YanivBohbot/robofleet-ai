@@ -22,7 +22,16 @@ from fleet_agent_fakes import (
 )
 
 from robofleet_fleet_agent.api import app as app_module
-from robofleet_fleet_agent.tools.mcp.mongodb import PROMPT_NOTE
+from robofleet_fleet_agent.mongo_setup.collections import (
+    INCIDENT_CATEGORIES,
+    INCIDENT_SEVERITIES,
+    SHIFTS,
+)
+from robofleet_fleet_agent.tools.mcp.mongodb import (
+    FILTER_FIELDS,
+    PROMPT_NOTE,
+    describe_filter_fields,
+)
 
 MONGO_TOOLS = {"mongo_find", "mongo_count"}
 FIND = {
@@ -43,6 +52,28 @@ def test_the_model_gets_the_listed_tools_and_the_prompt_note() -> None:
         assert _chat(client).status_code == 200
     assert set(model.calls[0]["tool_names"]) >= MONGO_TOOLS
     assert model.calls[0]["system_prompt"].endswith(PROMPT_NOTE)
+
+
+def test_the_model_sees_the_fields_of_filter_and_query() -> None:
+    model = ScriptedModel([final_answer("No notes.")])
+    with agent_client(FakeBackend(), model, mcp_client=FakeMcpClient()) as client:
+        assert _chat(client).status_code == 200
+    specs = {spec["name"]: spec["inputSchema"]["json"] for spec in model.calls[0]["tool_specs"]}
+    for tool, argument in (("mongo_find", "filter"), ("mongo_count", "query")):
+        condition = specs[tool]["properties"][argument]
+        fields = condition["properties"]
+        assert set(fields) == set(FILTER_FIELDS)
+        assert fields["severity"]["enum"] == list(INCIDENT_SEVERITIES)
+        assert fields["category"]["enum"] == list(INCIDENT_CATEGORIES)
+        assert fields["shift"]["enum"] == list(SHIFTS)
+        assert condition["additionalProperties"] is True  # as the server gave it
+
+
+def test_a_server_that_renamed_the_argument_is_left_alone() -> None:
+    tools = FakeMcpClient(["renamed"]).list_tools_sync()
+    before = json.dumps(tools[0].tool_spec)
+    describe_filter_fields(tools)
+    assert json.dumps(tools[0].tool_spec) == before
 
 
 def test_a_find_result_is_wrapped_as_untrusted_tool_data() -> None:

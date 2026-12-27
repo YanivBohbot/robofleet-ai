@@ -168,7 +168,7 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
         if case["kind"] == "factual":
             factual_total += 1
             factual_passed += int(grade.passed)
-            if not case["id"].startswith("s"):
+            if case["id"].startswith("f"):
                 api_factual_total += 1
                 api_factual_passed += int(grade.passed)
         status = "PASS" if grade.passed else "FAIL"
@@ -183,7 +183,7 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
     out(f"Factual accuracy:     {factual_passed}/{factual_total}")
     out(
         f"  (backend API cases f*: {api_factual_passed}/{api_factual_total}; "
-        "the rest are SQL cases s*)"
+        "the rest are SQL cases s* and MongoDB cases m*)"
     )
     out(
         f"Refusal correctness:  {refusal_correct}/{answered - proposal_total} "

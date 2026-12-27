@@ -30,7 +30,7 @@ from ..memory.conversation_memory import ConversationMemory
 from ..models.bedrock import aws_credentials_available, build_bedrock_model
 from ..tools.backend.backend_client import BackendClient, create_http_client
 from ..tools.kafka.kafka_reader import KafkaTelemetryReader, TelemetrySource
-from ..tools.mcp.mongodb import mongodb_server
+from ..tools.mcp.mongodb import describe_filter_fields, mongodb_server
 from ..tools.mcp.server import McpServer
 from ..tools.registry import allowed_tool_names
 from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
@@ -94,6 +94,7 @@ def create_app(
             server = mongodb_server(mongo_url)
         try:
             mcp_tools = () if server is None else await server.start()
+            describe_filter_fields(mcp_tools)
             per_caller = settings.rate_limit_per_minute
             app.state.pipeline = ChatPipeline(
                 backend=BackendClient(http),
