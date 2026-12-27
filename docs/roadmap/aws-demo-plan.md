@@ -1,6 +1,6 @@
 # AWS demo plan: one server, paused between demos
 
-> **Status: Proposed (2026-12-27). Nothing is built and no AWS resource exists.** The decision, the prices and the alternatives are in [ADR-0025](../architecture/adr/0025-aws-single-server-demo.md). Each step is its own PR and starts only after the owner approves it. A step that costs money says so.
+> **Status: step A1 done (2026-12-27, [results](#step-a1-results-2026-12-27)); A2 to A6 Proposed. No AWS resource exists.** The decision, the prices and the alternatives are in [ADR-0025](../architecture/adr/0025-aws-single-server-demo.md). Each step is its own PR and starts only after the owner approves it. A step that costs money says so.
 
 ## Goal
 
@@ -45,6 +45,16 @@ If the owner forgets `down`, the server stops by itself.
 | **A6** Later, optional | A public link (HTTPS and a per-client rate limit first), Prometheus and Grafana, backups | One decision for each | To estimate |
 
 A3 is the largest step. It can be split into two PRs: publishing first, then the installation.
+
+## Step A1 results (2026-12-27)
+
+The code of `main` at `3a7311c` ran in the local kind cluster (chart 0.10.0, images built that day).
+
+- **Platform:** the dashboard and the login work, the 5 robots are ONLINE and move, and the worker writes the telemetry history to MongoDB. This is the first run of the Phase 2 worker in the cluster.
+- **Memory:** 2.9 GiB for the whole node at first, 3.3 GiB three hours later, after the questions. 8 GiB is enough for the server.
+- **Assistant:** three real Nova Lite answers in 2.4 to 3.7 seconds each, with one-hour credentials limited to that model. Two were right. **One was wrong:** asked about major incidents of robot 3, it gave the one of robot 2. It had read all the notes without a filter (details in the [fleet agent README](../../services/fleet-agent/README.md#eval)).
+- **The upgrade failed once** on a setting left by the old release. The fix is in the [Helm README](../../infrastructure/helm/README.md#changing-the-platform-after-it-is-deployed). A new cluster is not affected.
+- **The laptop ran out of memory** after the image builds, and Kubernetes components restarted because the API server answered too slowly. On AWS, CI builds the images, not the server.
 
 ## What the owner must do before A2
 

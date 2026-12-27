@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (owner, 2026-12-16: PR #37 merged and step K0 started)
 - **Date:** 2026-12-16
-- **Implementation:** Phase 8 (subset; this ADR adds Kubernetes to that phase's scope), steps K0 to K6 of the [Kubernetes plan](../../roadmap/kubernetes-plan.md). K0 to K6 implemented (K6 on 2026-12-17, see "K6 notes" below). The K6 NetworkPolicies are in the chart but **not enforced on the laptop** and untested for effect (owner decision "option 3", 2026-12-17); a real Bedrock answer is not verified (owner's credentials)
+- **Implementation:** Phase 8 (subset; this ADR adds Kubernetes to that phase's scope), steps K0 to K6 of the [Kubernetes plan](../../roadmap/kubernetes-plan.md). K0 to K6 implemented (K6 on 2026-12-17, see "K6 notes" below). The K6 NetworkPolicies are in the chart but **not enforced on the laptop** and untested for effect (owner decision "option 3", 2026-12-17); real Bedrock answers were checked on 2026-12-27
 
 ## Context and problem
 
