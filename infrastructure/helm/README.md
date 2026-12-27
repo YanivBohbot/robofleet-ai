@@ -1,6 +1,6 @@
 # RoboFleet on Kubernetes (kind + Helm)
 
-> **Status: steps K0 to K6 implemented** (K6 on 2026-12-17): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka), the setup Jobs that prepare them, the backend, telemetry worker, simulator and dashboard, the Gateway on http://127.0.0.1:8080, the fleet agent behind `/assistant`, and NetworkPolicies for every pod of the release. **The NetworkPolicies are written but NOT enforced on this laptop, and their effect is untested** (owner decision "option 3", 2026-12-17): kindnet's policy engine needs an nftables feature the Docker Desktop WSL2 kernel lacks (measured below), so the API server stores them and nothing applies them; every pod can still reach every other pod. A network plugin that enforces NetworkPolicy (Calico, Cilium, a kernel with `nft_queue`) would apply them as written. **A real Bedrock chat answer is not verified**: it still needs the owner's short-lived AWS credentials (until then chat answers 503) ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
+> **Status: steps K0 to K6 implemented** (K6 on 2026-12-17): the local cluster, the container images, the four stores (PostgreSQL, Redis, MongoDB, Kafka), the setup Jobs that prepare them, the backend, telemetry worker, simulator and dashboard, the Gateway on http://127.0.0.1:8080, the fleet agent behind `/assistant`, and NetworkPolicies for every pod of the release. **The NetworkPolicies are written but NOT enforced on this laptop, and their effect is untested** (owner decision "option 3", 2026-12-17): kindnet's policy engine needs an nftables feature the Docker Desktop WSL2 kernel lacks (measured below), so the API server stores them and nothing applies them; every pod can still reach every other pod. A network plugin that enforces NetworkPolicy (Calico, Cilium, a kernel with `nft_queue`) would apply them as written. **Real Bedrock answers were checked on 2026-12-27** ([results](../../docs/roadmap/aws-demo-plan.md#step-a1-results-2026-12-27)); the assistant needs short-lived AWS credentials (without them chat answers 503) ([plan](../../docs/roadmap/kubernetes-plan.md), [ADR-0021](../../docs/architecture/adr/0021-local-kubernetes-deployment.md)). This is a **production-like** setup on a laptop, not production: no backups, no TLS, no high availability.
 
 ## The two tools in one picture
 
@@ -395,7 +395,7 @@ The dashboard's AI assistant runs in the cluster behind the Gateway's `/assistan
 
 ### AWS credentials: short-lived only (owner's approval needed)
 
-Not run with real credentials, and Bedrock was not called: that needs the owner's approval (cloud credentials, model cost). The script and its checks were tested with a fake `aws` program only (below).
+Run with real credentials on 2026-12-27, with the owner's approval: temporary credentials of one hour, limited to Nova Lite by a policy in the shape below, and three real Bedrock answers through the Gateway. Before that, the script and its checks were tested with a fake `aws` program (below).
 
 ```bash
 aws sso login --profile <profile>                             # if the profile uses SSO
@@ -412,7 +412,7 @@ kubectl get secret robofleet-aws -n robofleet -o jsonpath='{.metadata.annotation
 - The region is not in the Secret: it is `apps.fleetAgent.awsRegion` (`FLEET_AGENT_AWS_REGION`, `us-east-1`), the variable the agent reads.
 - The Deployment reads exactly those three keys, each `secretKeyRef` with `optional: true` (not `envFrom` on the whole Secret, so an extra key such as `AWS_ENDPOINT_URL` or `HTTPS_PROXY` never reaches the agent): without the Secret the agent starts and chat answers 503.
 
-**Use a least-privilege profile** made for the agent only (an SSO permission set or an assumable role), never an administrator profile: these credentials sit in the cluster, base64 only, until they expire. Strands' `BedrockModel` calls `Converse` and `ConverseStream` (strands 1.69.0, `models/bedrock.py`), which need `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` (AWS docs, "Inference using Converse API"). For a system-defined inference profile, AWS requires the permission on the profile **and** on the foundation model in each Region the profile routes to (AWS docs, "Prerequisites for inference profiles"). A policy in that shape, for Nova Lite and Nova Micro called from `us-east-1` (replace `<account>`; the Regions behind the `us.` profiles are matched by `us-*` here, narrow them to the profile's list if you prefer; not tested against a real account):
+**Use a least-privilege profile** made for the agent only (an SSO permission set or an assumable role), never an administrator profile: these credentials sit in the cluster, base64 only, until they expire. Strands' `BedrockModel` calls `Converse` and `ConverseStream` (strands 1.69.0, `models/bedrock.py`), which need `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` (AWS docs, "Inference using Converse API"). For a system-defined inference profile, AWS requires the permission on the profile **and** on the foundation model in each Region the profile routes to (AWS docs, "Prerequisites for inference profiles"). A policy in that shape, for Nova Lite and Nova Micro called from `us-east-1` (replace `<account>`; the Regions behind the `us.` profiles are matched by `us-*` here, narrow them to the profile's list if you prefer; the Nova Lite part was used on 2026-12-27):
 
 ```json
 {
@@ -570,7 +570,7 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H1: the telemetry history store
 
-> **Status: Implemented in the chart (2026-12-17), NOT yet run in the cluster.** `helm lint` (default and kind values) and `helm template` pass; the command itself is Testcontainers-tested against `mongo:8.0.40`, and a scratch build of the worker image runs it (uid 10001, read-only root filesystem: exit 2, "TELEMETRY_MONGO_ADMIN_URL is not set", pymongo 4.20.3 present). A `helm upgrade` that runs the Job has not been done.
+> **Status: Implemented in the chart (2026-12-17), running in the kind cluster since 2026-12-27 (the setup Job completed).** `helm lint` (default and kind values) and `helm template` pass; the command itself is Testcontainers-tested against `mongo:8.0.40`, and a scratch build of the worker image runs it (uid 10001, read-only root filesystem: exit 2, "TELEMETRY_MONGO_ADMIN_URL is not set", pymongo 4.20.3 present).
 
 - **New hook Job `telemetry-mongo-db`, weight 40** (after the fleet agent's MongoDB setup, 30): the worker image runs `robofleet-telemetry-worker-db` as the store's root user, after the same `wait-for-mongo` init container as `fleet-agent-mongo-db`. It creates the `telemetry` database's time-series collection `samples`, the custom role `telemetry_samples_writer` (`insert` on `telemetry.samples`, nothing else) and the user `telemetry_writer`, and resets that user's password from the Secret on every run. Idempotent: a re-run changes nothing, a new `jobs.telemetryMongoDb.ttlSeconds` is applied in place. Details: [the worker README](../../services/telemetry-worker/README.md#history-store-setup-phase-2-step-h1).
 - **Secret:** new key `telemetry-mongo-writer-password`, generated by `node scripts/k8s-secrets.mjs` (never printed). It is not a store key, so it can be added while the volumes exist. Run the script **before** `helm upgrade`: without the key the Job's pod waits in `CreateContainerConfigError` until its deadline.
@@ -589,7 +589,7 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H2: the worker writes the telemetry history
 
-> **Status: Implemented in the chart (2026-12-17), NOT yet run in the cluster.** `helm lint` (kind and default values) and `helm template` pass; the worker code is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md)). No `helm upgrade` was done, the worker's memory was not re-measured, and no NetworkPolicy is enforced here (K6).
+> **Status: Implemented in the chart (2026-12-17), running in the kind cluster since 2026-12-27 (the history is written).** `helm lint` (kind and default values) and `helm template` pass; the worker code is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md)). The worker's own memory was not re-measured, and no NetworkPolicy is enforced here (K6).
 
 - **ConfigMap `telemetry-worker-config`:** `TELEMETRY_MONGO_URL=mongodb://mongo:27017` (no credentials, from `connections:`), `TELEMETRY_BATCH_MAX_RECORDS` (`apps.telemetryWorker.batchMaxRecords`, 500) and `TELEMETRY_BATCH_MAX_WAIT_MS` (`batchMaxWaitMs`, 200) and `TELEMETRY_MAX_RECORD_BYTES` (`maxRecordBytes`, 65536: a larger record or encoded document is invalid).
 - **Deployment:** `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret key `telemetry-mongo-writer-password`, the one the H1 hook Job sets as `telemetry_writer`'s password. No new key: run `node scripts/k8s-secrets.mjs` only if H1's key is missing.
@@ -602,7 +602,7 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H4: the telemetry DLQ
 
-> **Status: Implemented in the chart (2026-12-22), NOT yet run in the cluster.** `helm lint` (kind values) and `helm template` pass; the worker's DLQ is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#dlq-phase-2-step-h4)). No `helm upgrade` was done.
+> **Status: Implemented in the chart (2026-12-22), installed in the kind cluster on 2026-12-27; no bad record was sent there, so the DLQ is not tried in the cluster.** `helm lint` (kind values) and `helm template` pass; the worker's DLQ is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#dlq-phase-2-step-h4)).
 
 - **Topic:** `dlq.telemetry-ingest` in `jobs.kafkaTopics.topics` (1 partition, `retention.ms` 1,209,600,000 = 14 days, `cleanup.policy=delete`, `max.message.bytes` 1,100,000 so a 1 MiB original record plus the DLQ headers fits, `retention.bytes` 536,870,912 with 64 MiB segments so a flood of bad records cannot fill the 4Gi Kafka volume: the oldest letters go first), created by the `kafka-topics` hook Job like compose's `kafka-init`. `--if-not-exists`: an existing topic keeps its old config.
 - **ConfigMap `telemetry-worker-config`:** `TELEMETRY_DLQ_TOPIC` (`apps.telemetryWorker.dlqTopic`). The worker exits 1 at startup if the topic is missing (the kubelet restarts it until the hook Job has run).
@@ -614,7 +614,7 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H5: the liveness monitor
 
-> **Status: Implemented in the chart (2026-12-23), NOT yet run in the cluster.** `helm lint` (kind values) and `helm template` pass; the monitor is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#liveness-stale-and-offline-phase-2-step-h5-adr-0022) and [ADR-0022](../../docs/architecture/adr/0022-liveness-monitor-and-lifecycle-events.md)). The dashboard showing robot 3 in red during its drop was **not** checked in kind.
+> **Status: Implemented in the chart (2026-12-23), installed in the kind cluster on 2026-12-27; ONLINE seen, STALE and OFFLINE not tried in the cluster.** `helm lint` (kind values) and `helm template` pass; the monitor is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#liveness-stale-and-offline-phase-2-step-h5-adr-0022) and [ADR-0022](../../docs/architecture/adr/0022-liveness-monitor-and-lifecycle-events.md)). The dashboard showing robot 3 in red during its drop was **not** checked in kind.
 
 - **ConfigMap `telemetry-worker-config`:** `LIVENESS_STALE_AFTER_S`, `LIVENESS_OFFLINE_AFTER_S`, `LIVENESS_FALLBACK_AFTER_S` from `apps.telemetryWorker.liveness` (`staleAfterSeconds: 3`, `offlineAfterSeconds: 10`, `fallbackAfterSeconds: 0`). The cluster's simulator runs in real time (`--real-time-factor 1`), so a fallback of 0 shows a stopped simulator: its robots turn STALE, then OFFLINE. The same happens during a simulator pod restart that takes longer than 3 s (termination, init container, registration): the fleet shows STALE/OFFLINE until the new run's heartbeats. Raising `fallbackAfterSeconds` above the restart gap avoids that, at the cost of a slower detection (an owner decision, see ADR-0022).
 - **Deployment `telemetry-worker`: `strategy: Recreate`** (decision D6), replacing the K4 comment that called the default rolling update safe. The data side was safe, but the monitor judges with one instance's event-time watermark, and the rolling update briefly runs two workers in the group. Cost: a few seconds with no consumer during an upgrade, read back as lag.
@@ -654,5 +654,12 @@ Nothing is frozen. The loop for a new feature or a fix:
 2. Build the new image with a new tag (step K1 adds the Dockerfiles; CI builds them).
 3. Put the new tag in the values (or `--set images.backend.tag=...`) and run `helm upgrade`. Kubernetes replaces the pods one by one; the readiness probe keeps traffic on the old pod until the new one is ready.
 4. Something is wrong: `helm rollback robofleet <previous revision>`.
+
+**A cluster installed before chart 0.10.0** (Phase 2 step H5) needs one command before its next upgrade. Otherwise `helm upgrade` fails with `spec.strategy.rollingUpdate: Forbidden`: Kubernetes had filled in that default value, and Helm does not remove a field it never set (seen on 2026-12-27).
+
+```bash
+kubectl patch deployment telemetry-worker -n robofleet --type=merge \
+  -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+```
 
 A new component (for example the Phase 2 offline monitor) is a new folder under `templates/` and a new section in `values.yaml`, released the same way.
