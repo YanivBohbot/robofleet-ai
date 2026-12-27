@@ -29,6 +29,7 @@
 | [0022](0022-liveness-monitor-and-lifecycle-events.md) | Liveness monitor in the telemetry worker (event-time watermark reset by the boot epoch, lag gate, owned partitions, compare-and-set in Redis, worker `Recreate`) and lifecycle event emission | Proposed (written in Phase 2 step H5, 2026-12-23; completed in H6) | Phase 2: STALE/OFFLINE in Redis implemented (H5); lifecycle events proposed (H6) |
 | [0023](0023-live-progress-streaming.md) | Live progress streaming for the fleet agent: `POST /assistant/v1/chat/stream` (SSE), allow-listed tool events, one `final` equal to the JSON body, no answer text, cooperative cancel on disconnect, 404-only fallback | Proposed (2026-12-24) | Phase 7: implemented on the branch, proxy and live checks pending |
 | [0024](0024-user-display-preferences.md) | Fleet agent: a tool that saves the user's own display preferences (answer length, language) without approval, offered only when code finds the request in the user's message | Proposed (2026-12-25) | Phase 7: implemented on the branch, live check pending |
+| [0025](0025-aws-single-server-demo.md) | Run the AWS demo on one EC2 server with k3s and the same Helm chart, paused between demos; access through an SSM tunnel; deploy and roll back by commit SHA | Proposed (2026-12-27) | Phase 8, steps A1 to A6 of the [AWS demo plan](../../roadmap/aws-demo-plan.md) |
 
 ## Template
 

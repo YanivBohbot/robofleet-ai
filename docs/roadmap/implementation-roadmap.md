@@ -45,7 +45,7 @@ flowchart LR
 | **5** | Service extraction | Extract Control (then Realtime, Notification, …) per the criteria below; API gateway; OIDC; service auth; contract tests between services; timeouts and circuit breakers on sync calls | Extracted service deploys independently with its own schema and credentials; contract tests run in CI |
 | **6** | Robotics | ROS 2 lessons (nodes, topics, services, actions, QoS, TF2); Robotics Gateway (rclpy); Gazebo Harmonic warehouse + TurtleBot; `/cmd_vel` through the control channel; virtual camera → WebRTC | A Gazebo robot appears in the dashboard and obeys teleop, including the safety stop |
 | **7** | Agentic AI | LangGraph supervisor + 5 agents; RAG (local vector DB by default); read-only MCP servers; HITL proposals; evaluation datasets | Eval scores reported; unsafe requests refused; proposals need approval |
-| **8** | Production engineering | OTel traces; Prometheus/Grafana (lag, latency, throughput, connectivity); ELK profile; k6 L1/L2 load tests; failure injection; security hardening (Kafka ACLs, mTLS); GitHub Actions CD; Terraform + AWS (**cost approval**) | Measured p50/p95/p99, lag and error rates are published next to the targets |
+| **8** | Production engineering | OTel traces; Prometheus/Grafana (lag, latency, throughput, connectivity); ELK profile; k6 L1/L2 load tests; failure injection; security hardening (Kafka ACLs, mTLS); GitHub Actions CD; Terraform + AWS (**cost approval**; proposed: [AWS demo plan](aws-demo-plan.md)) | Measured p50/p95/p99, lag and error rates are published next to the targets |
 
 **Cross-cutting from Phase 1:** structured logs with correlation IDs, CI on every push, an ADR for every new decision, Proposed/Implemented status banners, and interview notes after every task.
 

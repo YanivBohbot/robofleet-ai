@@ -133,7 +133,7 @@ For each phase: what it would add to the project, and how it would plug into wha
   - **Delivery:** continuous delivery, and Terraform for a cloud cluster (needs a cost approval).
 - **How to integrate:** the Kubernetes plan above is the first part of this phase.
   - **Next:** a Prometheus + Grafana stack in the cluster, then traces. Tracing the fleet agent needs a new ADR: today it refuses to start when an OpenTelemetry exporter is set (ADR-0017).
-  - **Last:** a cloud values file. It reuses the same chart, turns the store StatefulSets off for managed services, and replaces the AWS keys Secret with workload identity.
+  - **AWS:** proposed on 2026-12-27 in the [AWS demo plan](aws-demo-plan.md) ([ADR-0025](../architecture/adr/0025-aws-single-server-demo.md)): a cloud values file for the same chart on one server, stores included, with the server's IAM role instead of the AWS keys Secret. Managed stores stay possible later (`stores.enabled: false`).
 
 ### Suggested order after Kubernetes
 
