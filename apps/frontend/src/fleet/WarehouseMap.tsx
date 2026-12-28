@@ -1,7 +1,7 @@
-import { useId, type KeyboardEvent } from 'react';
+import { useId, type MouseEvent } from 'react';
 
+import type { Mission, MissionTarget } from '../api/missions';
 import type { RobotLiveState } from '../api/types';
-import { formatPercent, shortRobotId, statusLabel, statusTone } from './format';
 import { isPossiblyStale, lagSeconds } from './freshness';
 import { MapLegend } from './MapLegend';
 import {
@@ -9,26 +9,29 @@ import {
   DOCK_SIZE_M,
   ROUTE_LOOP,
   WAREHOUSE,
-  clampToFloor,
-  headingTip,
-  isInsideFloor,
-  svgRotationDeg,
+  screenToSvg,
+  svgToWorld,
   viewBoxSize,
   worldToSvg,
 } from './mapGeometry';
+import { MapTargets } from './MapTargets';
+import { RobotMarker, type PlacedRobot } from './RobotMarker';
 
 export interface WarehouseMapProps {
   items: readonly RobotLiveState[];
   newestMs: number | null;
   selectedId: string | null;
   onSelect: (robotId: string) => void;
+  /** Active missions, drawn as a target and a line from the robot. */
+  missions?: readonly Mission[];
+  /** Present in choose mode only: a click on the floor then gives a point instead of a robot. */
+  onChoosePoint?: ((point: MissionTarget) => void) | undefined;
+  /** The point chosen so far, not sent yet. */
+  chosenTarget?: MissionTarget | null;
 }
 
 const VIEWPORT = DEFAULT_VIEWPORT;
 const SIZE = viewBoxSize(VIEWPORT);
-/** Marker radius on screen (SVG units): readable at any zoom, about 0.55 m at 20 px/m. */
-const ROBOT_RADIUS = 11;
-const HEADING_LENGTH_M = 1.1;
 
 function GridLines() {
   const lines = [];
@@ -97,8 +100,8 @@ function FloorMarkings({ hatchId }: { hatchId: string }) {
         const p = worldToSvg(x, y, VIEWPORT);
         return (
           <g key={name} transform={`translate(${String(p.x)} ${String(p.y)})`}>
-            <rect x={-4} y={-4} width={8} height={8} transform="rotate(45)" className="map__wp" />
-            <text x={8} y={-8} className="map__wp-label">
+            <rect x={-5} y={-5} width={10} height={10} transform="rotate(45)" className="map__wp" />
+            <text x={15} y={-13} className="map__wp-label">
               {name}
             </text>
           </g>
@@ -143,72 +146,16 @@ function FloorMarkings({ hatchId }: { hatchId: string }) {
   );
 }
 
-interface RobotMarkerProps {
-  robot: RobotLiveState & { pose: NonNullable<RobotLiveState['pose']> };
-  stale: boolean;
-  selected: boolean;
-  onSelect: (robotId: string) => void;
-}
-
-function RobotMarker({ robot, stale, selected, onSelect }: RobotMarkerProps) {
-  const { pose } = robot;
-  const [x, y] = clampToFloor(pose.x_m, pose.y_m, VIEWPORT);
-  const centre = worldToSvg(x, y, VIEWPORT);
-  const tip = headingTip(pose, HEADING_LENGTH_M, VIEWPORT);
-  const tone = statusTone(robot.operational_status);
-  const outside = !isInsideFloor(pose.x_m, pose.y_m, VIEWPORT);
-  const label = [
-    robot.robot_id,
-    statusLabel(robot.operational_status),
-    `battery ${formatPercent(robot.battery_percentage)}`,
-    stale ? 'possibly stale' : null,
-    outside ? 'outside the floor plan' : null,
-  ]
-    .filter((part) => part !== null)
-    .join(', ');
-
-  function onKeyDown(event: KeyboardEvent<SVGGElement>) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      onSelect(robot.robot_id);
-    }
-  }
-
-  const classes = ['robot', `robot--${tone}`];
-  if (stale) classes.push('robot--stale');
-  if (selected) classes.push('robot--selected');
-
-  return (
-    <g
-      className={classes.join(' ')}
-      role="button"
-      tabIndex={0}
-      aria-label={label}
-      aria-pressed={selected}
-      data-robot-id={robot.robot_id}
-      onClick={() => {
-        onSelect(robot.robot_id);
-      }}
-      onKeyDown={onKeyDown}
-    >
-      <title>{label}</title>
-      <line x1={centre.x} y1={centre.y} x2={tip.x} y2={tip.y} className="robot__heading" />
-      <polygon
-        points="0,-5 9,0 0,5"
-        transform={`translate(${String(tip.x)} ${String(tip.y)}) rotate(${String(svgRotationDeg(pose.yaw_rad))})`}
-        className="robot__arrow"
-      />
-      <circle cx={centre.x} cy={centre.y} r={ROBOT_RADIUS + 5} className="robot__ring" />
-      <circle cx={centre.x} cy={centre.y} r={ROBOT_RADIUS} className="robot__body" />
-      <text x={centre.x} y={centre.y} dy="0.35em" className="robot__label">
-        {shortRobotId(robot.robot_id)}
-      </text>
-    </g>
-  );
-}
-
-export function WarehouseMap({ items, newestMs, selectedId, onSelect }: WarehouseMapProps) {
-  const placed = items.filter((robot): robot is RobotMarkerProps['robot'] => robot.pose !== null);
+export function WarehouseMap({
+  items,
+  newestMs,
+  selectedId,
+  onSelect,
+  missions = [],
+  onChoosePoint,
+  chosenTarget = null,
+}: WarehouseMapProps) {
+  const placed = items.filter((robot): robot is PlacedRobot => robot.pose !== null);
   const unplaced = items.length - placed.length;
   // Unique per map: two maps can be in the document (Overview kept mounted, Operations).
   const hatchId = `dock-hatch-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
@@ -216,6 +163,25 @@ export function WarehouseMap({ items, newestMs, selectedId, onSelect }: Warehous
   const ordered = [...placed].sort(
     (a, b) => Number(a.robot_id === selectedId) - Number(b.robot_id === selectedId),
   );
+
+  function choosePoint(event: MouseEvent<SVGRectElement>) {
+    const svg = event.currentTarget.ownerSVGElement;
+    if (svg === null) {
+      return;
+    }
+    const click = { x: event.clientX, y: event.clientY };
+    const point = svgToWorld(screenToSvg(click, svg.getBoundingClientRect(), VIEWPORT), VIEWPORT);
+    if (point !== null) {
+      onChoosePoint?.(point);
+    }
+  }
+
+  const floor = {
+    x: VIEWPORT.padding,
+    y: VIEWPORT.padding,
+    width: VIEWPORT.widthM * VIEWPORT.scale,
+    height: VIEWPORT.heightM * VIEWPORT.scale,
+  };
 
   return (
     <figure className="map">
@@ -236,15 +202,15 @@ export function WarehouseMap({ items, newestMs, selectedId, onSelect }: Warehous
             <line x1="0" y1="0" x2="0" y2="6" className="map__hatch" />
           </pattern>
         </defs>
-        <rect
-          x={VIEWPORT.padding}
-          y={VIEWPORT.padding}
-          width={VIEWPORT.widthM * VIEWPORT.scale}
-          height={VIEWPORT.heightM * VIEWPORT.scale}
-          className="map__floor"
-        />
+        <rect {...floor} className="map__floor" />
         <GridLines />
         <FloorMarkings hatchId={hatchId} />
+        <MapTargets
+          robots={placed}
+          missions={missions}
+          selectedId={selectedId}
+          chosenTarget={chosenTarget}
+        />
         {ordered.map((robot) => (
           <RobotMarker
             key={robot.robot_id}
@@ -254,6 +220,15 @@ export function WarehouseMap({ items, newestMs, selectedId, onSelect }: Warehous
             onSelect={onSelect}
           />
         ))}
+        {/* On top of the robots, so that a click on one of them is a point of the floor too. */}
+        {onChoosePoint !== undefined && (
+          <rect
+            {...floor}
+            className="map__choose"
+            data-testid="choose-point"
+            onClick={choosePoint}
+          />
+        )}
       </svg>
       <MapLegend
         staleLabel="Dashed: possibly stale"

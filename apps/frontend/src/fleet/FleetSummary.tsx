@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { AmrIllustration } from '../ui/AmrIllustration';
 import { Icon, type IconName } from '../ui/icons';
-import { LOW_BATTERY_PERCENT, NO_VALUE, shortRobotId } from './format';
+import { LOW_BATTERY_PERCENT, NO_VALUE, robotName } from './format';
 import { formatSigned, sessionDelta, type FleetSample, type SessionHistory } from './history';
 import type { FleetKpis } from './kpis';
 
@@ -193,12 +193,12 @@ function LowestBatteryTile({
             className="kpi__robot"
             title={`Select ${lowestBattery.robotId}`}
             // Starts with the visible text (WCAG 2.5.3, label in name).
-            aria-label={`Robot ${shortRobotId(lowestBattery.robotId)}: select ${lowestBattery.robotId}`}
+            aria-label={`${robotName(lowestBattery.robotId)}: select ${lowestBattery.robotId}`}
             onClick={() => {
               onSelect(lowestBattery.robotId);
             }}
           >
-            Robot {shortRobotId(lowestBattery.robotId)}
+            {robotName(lowestBattery.robotId)}
           </button>
           {low && <span className="kpi__note">under {LOW_BATTERY_PERCENT} %</span>}
         </>

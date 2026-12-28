@@ -7,6 +7,7 @@ import {
   formatPercent,
   formatSimTime,
   formatTemperature,
+  shortMissionId,
   statusLabel,
   statusTone,
 } from './format';
@@ -76,7 +77,9 @@ function MissionCell({ robot }: { robot: RobotLiveState }) {
   return (
     <span className="mission">
       <span className="num">{formatPercent(robot.mission_progress_percent)}</span>
-      {robot.mission_id !== null && <span className="mission__id">{robot.mission_id}</span>}
+      {robot.mission_id !== null && (
+        <span className="mission__id">{shortMissionId(robot.mission_id)}</span>
+      )}
     </span>
   );
 }

@@ -69,6 +69,46 @@ export function worldToSvg(xM: number, yM: number, viewport: MapViewport): SvgPo
   };
 }
 
+/** A point of the page (`clientX`, `clientY`), in CSS pixels. */
+export interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+/** Where the SVG is displayed: the part of getBoundingClientRect() used here. */
+export interface ScreenBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Page coordinates -> SVG units, for an SVG without border or CSS padding. The browser scales the
+ * viewBox to fit the box, keeps its proportions and centres it (preserveAspectRatio "xMidYMid
+ * meet"), so a box of another shape has empty bands on two sides.
+ */
+export function screenToSvg(point: ScreenPoint, box: ScreenBox, viewport: MapViewport): SvgPoint {
+  const size = viewBoxSize(viewport);
+  const pixelsPerUnit = Math.min(box.width / size.width, box.height / size.height);
+  const bandLeft = (box.width - size.width * pixelsPerUnit) / 2;
+  const bandTop = (box.height - size.height * pixelsPerUnit) / 2;
+  return {
+    x: (point.x - box.left - bandLeft) / pixelsPerUnit,
+    y: (point.y - box.top - bandTop) / pixelsPerUnit,
+  };
+}
+
+/** The inverse of worldToSvg, or null when the point is outside the floor. */
+export function svgToWorld(
+  point: SvgPoint,
+  viewport: MapViewport,
+): { x_m: number; y_m: number } | null {
+  const x = (point.x - viewport.padding) / viewport.scale;
+  const y = viewport.heightM - (point.y - viewport.padding) / viewport.scale;
+  return isInsideFloor(x, y, viewport) ? { x_m: x, y_m: y } : null;
+}
+
 export function isInsideFloor(xM: number, yM: number, viewport: MapViewport): boolean {
   return xM >= 0 && xM <= viewport.widthM && yM >= 0 && yM <= viewport.heightM;
 }

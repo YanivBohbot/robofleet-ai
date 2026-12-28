@@ -3,8 +3,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, NetworkError } from '../api/http';
 import { ContractError } from '../api/types';
 import { panelId, tabId, ViewTabs } from '../app/ViewTabs';
-import { homeView, isReadOnlyRole, visibleViews, type ViewId } from '../app/views';
+import {
+  canCommandRobots,
+  homeView,
+  isReadOnlyRole,
+  visibleViews,
+  type ViewId,
+} from '../app/views';
 import { useAuth } from '../auth/AuthContext';
+import { SafetyAlerts } from '../control/SafetyReports';
+import { useSafetyCommands } from '../control/useSafetyCommands';
 import { DiagnosticsView } from '../views/DiagnosticsView';
 import { MaintenanceView } from '../views/MaintenanceView';
 import { OperationsView } from '../views/OperationsView';
@@ -111,6 +119,7 @@ export function Dashboard() {
   const view: ViewId = views.some((entry) => entry.id === selectedView) ? selectedView : 'overview';
   // Shared by every view: a robot picked in the overview is the one shown in diagnostics.
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const safety = useSafetyCommands();
   // After a "Details" jump the button that was pressed is hidden with the overview: move the
   // focus to the tab of the view that opened, so keyboard users are not dropped on <body>.
   const focusTabAfterSwitch = useRef(false);
@@ -228,6 +237,11 @@ export function Dashboard() {
         </p>
       )}
 
+      {/* The Operations view shows them next to the stop button. */}
+      {view !== 'operations' && (
+        <SafetyAlerts reports={safety.reports} onDismiss={safety.dismiss} />
+      )}
+
       <ViewPanel
         view="overview"
         tabbed={tabbed}
@@ -257,7 +271,9 @@ export function Dashboard() {
       </ViewPanel>
       {view !== 'overview' && (
         <ViewPanel view={view} tabbed className="view view--page">
-          {view === 'operations' && <OperationsView {...fleet} />}
+          {view === 'operations' && (
+            <OperationsView {...fleet} canCommand={canCommandRobots(role)} safety={safety} />
+          )}
           {view === 'maintenance' && <MaintenanceView {...fleet} />}
           {view === 'diagnostics' && <DiagnosticsView {...fleet} />}
           {view === 'registry' && <RegistryView />}
@@ -265,9 +281,9 @@ export function Dashboard() {
       )}
 
       <footer className="footer">
-        Simulation only. This console shows simulated robots and is not a certified safety system.
-        The assistant is read-only and cannot command robots. The live state is polled every second,
-        and polling pauses in background tabs.
+        Simulation only. The robots are simulated, and this console, its emergency stop included, is
+        not a certified safety system. The assistant is read-only and cannot command robots. The
+        live state is polled every second, and polling pauses in background tabs.
       </footer>
     </div>
   );
