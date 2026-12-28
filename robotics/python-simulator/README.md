@@ -1,6 +1,6 @@
 # robofleet-simulator
 
-> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented**, and so is the simulator side of the command channel that carries them ([ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)), tested against a local WebSocket server. Teleoperation, leases and the watchdog are **proposed**. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented**, and so is the simulator side of the command channel that carries them ([ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)), tested against a local WebSocket server. The robot side of manual driving, with a 300 ms watchdog, is **implemented** ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)); the backend and the dashboard cannot drive yet (**proposed**). Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
 
 This is a Stage A simulator: a deterministic, multi-robot telemetry source that runs without hardware, ROS or a GPU. **It simulates; it is not certified functional safety.**
 
@@ -67,7 +67,7 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 
 | `Robot` method | Behaviour |
 |---|---|
-| `start_mission(mission_id, x_m, y_m)` | Drives to the point (arrival within 0.3 m), then resumes the patrol. Returns `None` when accepted, or a `Refusal`: `emergency_stop_active`, `outside_warehouse` (also NaN and infinity), `charging_or_returning`, `low_battery`, `another_mission_active`. Sending the active mission again (same id, same point) is accepted and does not restart it; the same id with another point is refused as `another_mission_active` |
+| `start_mission(mission_id, x_m, y_m)` | Drives to the point (arrival within 0.3 m), then resumes the patrol. Returns `None` when accepted, or a `Refusal`: `emergency_stop_active`, `outside_warehouse` (also NaN and infinity), `manual_control_active`, `charging_or_returning`, `low_battery`, `another_mission_active`. Sending the active mission again (same id, same point) is accepted and does not restart it; the same id with another point is refused as `another_mission_active` |
 | `cancel_mission(mission_id)` | Ends the active mission as `CANCELLED`. Returns the refusal `unknown_mission` if that mission is not active |
 | `emergency_stop()` | The active mission becomes `FAILED` (`emergency_stop`) at once. From the next step the speeds are 0, until the reset. Repeating it is harmless |
 | `reset_emergency_stop()` | Allows motion again. The robot goes back to its patrol, or to its dock if the battery is low. The old mission never resumes. Repeating it is harmless |
@@ -78,7 +78,28 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 - The stop is instant: the model has no inertia and no braking distance.
 - Telemetry and heartbeats report `EXECUTING_MISSION` or `EMERGENCY_STOPPED`. `payload.mission` holds the id and the progress while a mission is active, and is null otherwise.
 
-`safety.py` owns the stop, the speed limit and the mission acceptance. It does no I/O and reads no clock, so it works without Kafka, the backend or the network.
+`safety.py` owns the stop, the speed limits, the acceptance of missions and drivers, and the watchdog of manual driving. It does no I/O and reads no clock, so it works without Kafka, the backend or the network.
+
+## Manual driving
+
+> A simulation, **not certified functional safety**: no obstacle detection, no acceleration limit. Robot side only ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)): nothing sends these messages yet.
+
+| `Robot` method | Behaviour |
+|---|---|
+| `start_manual(session_id)` | Mode `MANUAL`: the robot stands still until the first order. Refused with `emergency_stop_active`, `charging_or_returning` or `another_mission_active`, never for a low battery. A new session replaces the current one, at speed 0 |
+| `drive(session_id, sequence, linear_mps, angular_radps)` | One motion order. Returns `False` when it is ignored: another session, a `sequence` that is not greater than the last one, or more than 1.0 m/s or 1.5 rad/s (also NaN and infinity) |
+| `end_manual(session_id)` | The robot patrols again, or goes to its dock if the battery is low. `unknown_session` if this session is not the current one |
+
+| Silence since the last accepted order | Result |
+|---|---|
+| Up to 300 ms | The robot keeps the ordered speeds |
+| The next step (350 ms) | Speed 0, state `HALTED`. A newer order moves it again |
+| 5 s | The session ends, mode `WAITING`: it stands still until a mission or a new driver, whatever its battery |
+
+- Time is the sum of the simulation steps, so the 300 ms are real time only with a real-time factor of 1.
+- An emergency stop ends the session at once. After the reset the robot patrols, and the old orders are ignored.
+- Telemetry reports `MOVING` (also in reverse or turning on the spot) or `IDLE`. A waiting robot is `IDLE`.
+- Blocked by the edge of the warehouse, the robot reports a speed of 0. When it slides along the edge, it reports its real forward speed.
 
 ## Command channel
 
@@ -93,11 +114,15 @@ Only with `--sink kafka` ([ADR-0026](../../docs/architecture/adr/0026-robot-comm
 | `START_MISSION` for a mission that already ended | `invalid_command`, on every robot |
 | Invalid message | Logged without its content, then the connection is closed (code 1008) and opened again |
 | Robot in a simulated `network_drop` | It neither receives nor answers, and the command is not executed. When the drop ends, a new `hello` with this robot only tells its state. The other robots keep the same connection |
-| Connection lost | The robots go on: a mission finishes, an emergency stop holds. The next `hello` tells the last mission. Nothing else is sent again |
+| `START_MANUAL` for a session that already ended | `invalid_command`, on every robot |
+| A `drive` order | No answer. A late one (`expires_at`) is ignored, like the other bad orders of [Manual driving](#manual-driving) |
+| A robot is driven | Sends `driving_state` 10 times per second (each step if a step is longer than 100 ms), then once with `ENDED` and the reason |
+| Connection lost | The robots go on: a mission finishes, an emergency stop holds, a robot driven by hand stops after 300 ms and waits after 5 s. The next `hello` tells the last mission, and a driving session that ended meanwhile is told after it. Nothing else is sent again |
 
 - **Waits between two attempts:** 1, 2, 5, then 10 s. They start again at 1 s after a connection of at least 60 s.
 - **Logins:** a new one only when the token (15 minutes) has less than 60 s left, or when the backend refused it with 401. Two logins are at least 20 s apart, failed ones included, because all the programs of the same address share 5 logins per minute.
 - **Dead connection:** a ping every 2 s with 3 s to answer, so it is noticed in at most 5 s.
+- **Measured stop:** each time the watchdog halts a robot, the log line `no valid driving order, robot halted` gives `silence_s`, the real time since the last accepted order.
 - **The simulation never waits for the channel.** Messages go through a queue, and commands run between two steps on the same event loop.
 
 ## Layout
@@ -106,15 +131,17 @@ Only with `--sink kafka` ([ADR-0026](../../docs/architecture/adr/0026-robot-comm
 |---|---|
 | `clock.py` | `SimClock`: fixed integer-millisecond steps, with optional real-time pacing |
 | `scenario.py` | Strict YAML scenario model: unknown keys and rates that are not a whole number of steps are errors |
-| `robot.py` | Unicycle kinematics, waypoint following with a proportional heading controller, missions, return-to-dock and charging, first-order thermal model |
-| `safety.py` | Local simulated safety controller: emergency stop latch, speed limit of every motion, mission acceptance (ADR-0008) |
+| `robot.py` | Unicycle kinematics, waypoint following with a proportional heading controller, missions, manual driving, return-to-dock and charging, first-order thermal model |
+| `safety.py` | Local simulated safety controller: emergency stop latch, speed limits, acceptance of missions and drivers, watchdog (ADR-0008, ADR-0027) |
+| `driving.py` | One manual driving session: last accepted order and state |
 | `events.py` | Envelopes for `robot.telemetry.received` and `robot.heartbeat.received` (schema 1.1), with one per-robot sequence counter and the injected `boot_epoch` (ADR-0018); canonical JSON |
 | `ids.py` | Seeded UUIDv7, exact Unix milliseconds, and RFC 3339 timestamps with millisecond precision |
 | `sinks.py` | The `TelemetrySink` port, plus `InMemorySink` (with a digest) and `JsonLinesSink` |
 | `kafka_sink.py` | `KafkaSink`: classic `confluent_kafka.Producer`, `acks=all`, idempotence, a `poll(0)` task, flush in a thread at close |
 | `registration.py` | Login and idempotent robot registration over `httpx`, with bounded retries |
 | `config.py` | Kafka-mode settings from environment variables |
-| `command_channel.py` | The WebSocket to the backend: commands, answers, ends of missions, reconnection (ADR-0026) |
+| `command_channel.py` | The WebSocket to the backend: commands, answers, ends of missions, driving orders, reconnection (ADR-0026) |
+| `driving_reports.py` | `driving_state` messages and the log line of each halt (ADR-0027) |
 | `kafka_mode.py` | Wiring: register, then check the topic, then run on the `KafkaSink` with the command channel open |
 | `logs.py` | JSON log lines on stderr carrying `correlation_id` |
 | `engine.py` | The step loop: robots in scenario order, failure windows `[start, end)`, network drops |

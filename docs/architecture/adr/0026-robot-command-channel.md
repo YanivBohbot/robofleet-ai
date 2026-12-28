@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner, 2026-12-27: Phase 4 plan approved)
 - **Date:** 2026-12-27
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** Phase 4 (subset): the command channel, the emergency stop and missions are implemented in the simulator and the backend (2026-12-28). Manual driving stays Proposed
+- **Implementation:** Phase 4 (subset): the command channel, the emergency stop and missions are implemented in the simulator and the backend (2026-12-28). Manual driving comes with [ADR-0027](0027-manual-driving.md)
 - **Related:** [ADR-0008](0008-control-plane-and-safety-controller.md) (separate control plane; this ADR picks the channel it left open), [ADR-0011](0011-security-model.md) (login), [ADR-0018](0018-producer-boot-epoch.md) (restarted simulator)
 
 ## Context and problem
@@ -32,10 +32,10 @@ Data flows only from the robots to the platform. Operators must be able to send 
 
 ## What changes from earlier documents
 
-- **No lease for missions and stops.** A lease protects manual driving, where one operator holds a robot. Here the backend and the robot both allow one active mission per robot.
+- **No lease for missions and stops.** A lease protects manual driving, where one operator holds a robot. Here the backend and the robot both allow one active mission per robot. For manual driving, see [ADR-0027](0027-manual-driving.md).
 - **No `command.*` and `mission.*` Kafka events yet, so no outbox.** Nothing would read them. The PostgreSQL tables are the audit trail. They come with their first consumer.
 - **The emergency stop is reset from the dashboard.** ADR-0008 asks for a reset at the robot, which a simulator does not have. A real robot must keep a physical reset.
-- **A robot finishes its mission alone when the backend is lost.** It navigates by itself. The 300 ms watchdog of ADR-0008 is for manual driving and comes with it.
+- **A robot finishes its mission alone when the backend is lost.** It navigates by itself. The 300 ms watchdog of ADR-0008 is for manual driving: [ADR-0027](0027-manual-driving.md) defines it.
 
 ## Alternatives
 

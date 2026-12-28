@@ -31,6 +31,7 @@
 | [0024](0024-user-display-preferences.md) | Fleet agent: a tool that saves the user's own display preferences (answer length, language) without approval, offered only when code finds the request in the user's message | Proposed (2026-12-25) | Phase 7: implemented on the branch, live check pending |
 | [0025](0025-aws-single-server-demo.md) | Run the AWS demo on one EC2 server with k3s and the same Helm chart, paused between demos; access through an SSM tunnel; deploy and roll back by commit SHA | Paused by the owner (2026-12-27, running cost) | Phase 8, steps A1 to A6 of the [AWS demo plan](../../roadmap/aws-demo-plan.md) |
 | [0026](0026-robot-command-channel.md) | Robot command channel over WebSocket, opened by the simulator; missions and emergency stop first; the robot has the last word; commands stored in PostgreSQL | Accepted (owner, 2026-12-27) | Phase 4 (subset) |
+| [0027](0027-manual-driving.md) | Manual driving: control through normal commands, motion through a light `drive` message; the robot stops after 300 ms without a valid order and waits after 5 s; who drives is kept in the backend's memory, not in a PostgreSQL lease | Accepted (owner, 2026-12-28) | Phase 4 (subset): contracts and simulator implemented; backend and dashboard proposed |
 
 ## Template
 
