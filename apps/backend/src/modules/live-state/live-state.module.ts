@@ -59,6 +59,8 @@ export class LiveStateModule {
             new LiveStateService(registered, reader, clock),
         },
       ],
+      // Read by the mission module, through the composition root.
+      exports: [LiveStateService],
     };
   }
 }

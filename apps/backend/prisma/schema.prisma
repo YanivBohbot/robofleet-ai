@@ -1,6 +1,6 @@
 // Prisma schema of the backend (ADR-0014 §3). One PostgreSQL schema per owning module: each module is
 // the single writer of its schema: `identity` belongs to the auth module, `fleet` to the fleet module,
-// `control` to the control module.
+// `control` to the control module, `mission` to the mission module.
 
 generator client {
   provider            = "prisma-client"
@@ -14,7 +14,7 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  schemas  = ["identity", "fleet", "control"]
+  schemas  = ["identity", "fleet", "control", "mission"]
 }
 
 /// Mirrors `Role` in docs/contracts/openapi.yaml.
@@ -124,4 +124,59 @@ model RobotCommand {
   @@index([robotId, requestedAt(sort: Desc)])
   @@map("commands")
   @@schema("control")
+}
+
+/// `Mission.state` in docs/contracts/openapi.yaml.
+enum MissionState {
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  CANCELLED
+
+  @@schema("mission")
+}
+
+/// `Mission.failure_reason` in docs/contracts/openapi.yaml.
+enum MissionFailureReason {
+  outside_warehouse
+  emergency_stop_active
+  low_battery
+  charging_or_returning
+  another_mission_active
+  expired
+  invalid_command
+  unknown_robot
+  emergency_stop
+  not_connected
+  lost_by_robot
+
+  @@schema("mission")
+}
+
+/// Missions and their history (ADR-0026). Written only by the mission module.
+/// robot_id and requested_by have no foreign key: `fleet` and `identity` belong to other modules.
+///
+/// NOT VISIBLE HERE: the partial unique index `missions_one_active_per_robot`, written by hand in the
+/// migration. It allows one ASSIGNED or IN_PROGRESS mission per robot. In Prisma 7 the schema can only
+/// express it with a preview feature; `prisma migrate` ignores it and must not drop it.
+model Mission {
+  missionId     String                @id @map("mission_id") @db.Uuid
+  robotId       String                @map("robot_id")
+  targetXM      Float                 @map("target_x_m")
+  targetYM      Float                 @map("target_y_m")
+  state         MissionState
+  failureReason MissionFailureReason? @map("failure_reason")
+  /// The user id (`identity.users.id`) of the operator.
+  requestedBy   String                @map("requested_by") @db.Uuid
+  createdAt     DateTime              @map("created_at") @db.Timestamptz(3)
+  startedAt     DateTime?             @map("started_at") @db.Timestamptz(3)
+  endedAt       DateTime?             @map("ended_at") @db.Timestamptz(3)
+  /// Plus one at each change of state.
+  version       Int                   @default(1)
+
+  @@index([robotId, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@map("missions")
+  @@schema("mission")
 }
