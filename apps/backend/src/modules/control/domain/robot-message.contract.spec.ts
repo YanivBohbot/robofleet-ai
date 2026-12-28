@@ -110,12 +110,17 @@ describe('robot-message.ts mirrors the schemas (drift guard)', () => {
       [lastMission, ['mission_id', 'outcome', 'reason']],
       [result, ['command_id', 'robot_id', 'result', 'reason']],
       [finished, ['mission_id', 'robot_id', 'outcome', 'reason']],
-      [command, ['command_id', 'robot_id', 'type', 'expires_at', 'mission_id', 'target']],
     ];
     for (const [object, fields] of expected) {
       expect(Object.keys(at(object, 'properties') as Json).sort()).toEqual([...fields].sort());
       expect([...(at(object, 'required') as string[])].sort()).toEqual([...fields].sort());
     }
+  });
+
+  it('knows the fields of a command: only session_id is optional', () => {
+    const required = ['command_id', 'robot_id', 'type', 'expires_at', 'mission_id', 'target'];
+    expect(command.required).toEqual(required);
+    expect(Object.keys(command.properties)).toEqual([...required, 'session_id']);
   });
 
   it('has the same enums', () => {

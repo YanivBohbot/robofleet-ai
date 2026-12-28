@@ -24,6 +24,8 @@ class Reason(StrEnum):
     expired = "expired"
     invalid_command = "invalid_command"
     unknown_robot = "unknown_robot"
+    manual_control_active = "manual_control_active"
+    unknown_session = "unknown_session"
 
 
 class RobotCommandResultV1(BaseModel):

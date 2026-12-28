@@ -19,6 +19,8 @@ export interface RobotCommandResultV1 {
         | "expired"
         | "invalid_command"
         | "unknown_robot"
+        | "manual_control_active"
+        | "unknown_session"
       )
     | null;
 }

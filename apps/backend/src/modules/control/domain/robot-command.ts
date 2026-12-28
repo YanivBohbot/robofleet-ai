@@ -8,6 +8,9 @@ export const COMMAND_TYPES = [
   'CANCEL_MISSION',
   'EMERGENCY_STOP',
   'RESET_EMERGENCY_STOP',
+  // Manual driving (ADR-0027). The robot knows them; the backend does not send them yet.
+  'START_MANUAL',
+  'END_MANUAL',
 ] as const;
 
 /** Destination in the map frame (REP-103), metres. */

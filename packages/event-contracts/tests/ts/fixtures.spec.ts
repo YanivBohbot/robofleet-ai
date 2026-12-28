@@ -96,7 +96,7 @@ function validate(fixture: string): boolean {
 
 describe('event contracts (Ajv 2020, strict)', () => {
   it('compiles every schema', () => {
-    expect(schemaIds.size).toBe(11);
+    expect(schemaIds.size).toBe(13);
     for (const id of schemaIds.values()) {
       expect(ajv.getSchema(id)).toBeDefined();
     }

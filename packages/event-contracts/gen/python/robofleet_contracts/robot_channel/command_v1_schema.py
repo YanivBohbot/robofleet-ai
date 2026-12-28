@@ -15,6 +15,8 @@ class Type(StrEnum):
     CANCEL_MISSION = "CANCEL_MISSION"
     EMERGENCY_STOP = "EMERGENCY_STOP"
     RESET_EMERGENCY_STOP = "RESET_EMERGENCY_STOP"
+    START_MANUAL = "START_MANUAL"
+    END_MANUAL = "END_MANUAL"
 
 
 class Target(BaseModel):
@@ -39,3 +41,9 @@ class RobotCommandV1(BaseModel):
     ]
     mission_id: common_v1_schema.Uuid | None
     target: Target | None
+    session_id: Annotated[
+        common_v1_schema.Uuid | None,
+        Field(
+            description="The manual driving session to start or to end (ADR-0027). Optional: absent means null."
+        ),
+    ] = None

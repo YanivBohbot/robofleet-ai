@@ -12,7 +12,7 @@ schemas/
   envelope.v1.schema.json      versioned event envelope
   events/<event_type>.v1.schema.json   envelope + payload for one event type
   read-models/live.v1.schema.json      Redis hash live:v1:robot:{id} (HGETALL result)
-  robot-channel/<message>.v1.schema.json   WebSocket messages between the backend and the robots (ADR-0026)
+  robot-channel/<message>.v1.schema.json   WebSocket messages between the backend and the robots (ADR-0026, ADR-0027)
 examples/
   valid/<event_type>[--case].json      must validate
   invalid/<event_type>--<reason>.json  must be rejected
@@ -49,6 +49,19 @@ After any schema change, run `pnpm --filter @robofleet/event-contracts gen` and 
 6. **Every schema change comes with fixtures.** Add at least one valid fixture and one invalid fixture.
 7. **One sequence counter per robot and boot.** Telemetry and heartbeat share `payload.sequence`: it increases strictly across both event types within one producer boot. Since 1.1 they also carry an optional `payload.boot_epoch`, greater after every producer restart (absent = 0). Consumers order a robot's events by `(boot_epoch, sequence)`, so the `live:v1` guard (write only if newer) stays correct when a restarted producer starts its counter at 0 again ([ADR-0018](../../docs/architecture/adr/0018-producer-boot-epoch.md)).
 8. **Patterns are portable.** Every `pattern` runs on three regex engines (JS `u` mode, Python `re`, Rust `regex` in pydantic-core): use `[0-9]` instead of `\d`, anchor with `^…$`, and never use lookarounds or backreferences.
+
+## Robot channel messages
+
+Not Kafka events: these travel on the WebSocket between the backend and the robots, as `{ "event": ..., "data": ... }`.
+
+| WebSocket event | Schema | Direction | Used by |
+|---|---|---|---|
+| `command` | `command.v1` | backend to robot | Implemented. The types `START_MANUAL` and `END_MANUAL` and the optional `session_id` (ADR-0027) are read by the simulator; the backend does not send them yet |
+| `command_result` | `command.result.v1` | robot to backend | Implemented |
+| `hello` | `hello.v1` | robot to backend | Implemented |
+| `mission_finished` | `mission.finished.v1` | robot to backend | Implemented |
+| `drive` | `drive.v1` | backend to robot | Simulator implemented, backend proposed (ADR-0027) |
+| `driving_state` | `driving.state.v1` | robot to backend | Simulator implemented, backend proposed (ADR-0027) |
 
 ## Event coverage
 
