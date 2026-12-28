@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 
+import type { Mission } from '../api/missions';
 import type { LiveSnapshot, RobotLiveState } from '../api/types';
 
 /** A snapshot shaped like the warehouse-1 scenario: 5 robots, one 8 s behind, one never seen. */
@@ -54,6 +55,21 @@ export function snapshotFixture(): LiveSnapshot {
         last_seen_at: null,
       },
     ],
+  };
+}
+
+/** Robot 1 on its way to point C, as the backend sends it. */
+export function missionFixture(changes: Partial<Mission> = {}): Mission {
+  return {
+    mission_id: '0b6f1c1e-7a52-4c1e-9d0a-000000000001',
+    robot_id: 'rbt-sim-amr-0001',
+    target: { x_m: 30, y_m: 20 },
+    state: 'IN_PROGRESS',
+    failure_reason: null,
+    created_at: '2026-12-28T09:41:07.000Z',
+    started_at: '2026-12-28T09:41:07.000Z',
+    ended_at: null,
+    ...changes,
   };
 }
 

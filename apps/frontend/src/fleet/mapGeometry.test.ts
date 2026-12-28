@@ -7,7 +7,9 @@ import {
   clampToFloor,
   headingTip,
   isInsideFloor,
+  screenToSvg,
   svgRotationDeg,
+  svgToWorld,
   viewBoxSize,
   worldToSvg,
   type MapViewport,
@@ -92,5 +94,54 @@ describe('heading', () => {
     expect(svgRotationDeg(Math.PI / 2)).toBeCloseTo(-90);
     expect(svgRotationDeg(-Math.PI / 2)).toBeCloseTo(90);
     expect(svgRotationDeg(0)).toBeCloseTo(0);
+  });
+});
+
+describe('svgToWorld (a click on the map -> REP-103 map frame)', () => {
+  it.each([
+    [0, 0],
+    [40, 25],
+    [30, 20],
+    [12.3, 4.5],
+  ])('is the inverse of worldToSvg at (%d, %d), whatever the scale and padding', (x, y) => {
+    for (const viewport of [VIEWPORT, DEFAULT_VIEWPORT, { ...VIEWPORT, scale: 7, padding: 0 }]) {
+      const point = svgToWorld(worldToSvg(x, y, viewport), viewport);
+      expect(point?.x_m).toBeCloseTo(x);
+      expect(point?.y_m).toBeCloseTo(y);
+    }
+  });
+
+  it('refuses a point in the margin around the floor instead of moving it to the wall', () => {
+    expect(svgToWorld({ x: 2, y: 100 }, VIEWPORT)).toBeNull();
+    expect(svgToWorld({ x: 100, y: 2 }, VIEWPORT)).toBeNull();
+    expect(svgToWorld({ x: 406, y: 100 }, VIEWPORT)).toBeNull();
+    expect(svgToWorld({ x: 100, y: 256 }, VIEWPORT)).toBeNull();
+  });
+});
+
+describe('screenToSvg (a click on the page -> SVG units)', () => {
+  // The viewBox of VIEWPORT is 410 x 260.
+  const CENTRE = { x: 205, y: 130 };
+
+  it('scales with the displayed size and takes the position on the page into account', () => {
+    const box = { left: 100, top: 50, width: 820, height: 520 };
+    expect(screenToSvg({ x: 100, y: 50 }, box, VIEWPORT)).toEqual({ x: 0, y: 0 });
+    expect(screenToSvg({ x: 510, y: 310 }, box, VIEWPORT)).toEqual(CENTRE);
+  });
+
+  it('ignores the empty bands left and right when the box is wider than the drawing', () => {
+    const box = { left: 0, top: 0, width: 1000, height: 260 };
+    expect(screenToSvg({ x: 500, y: 130 }, box, VIEWPORT)).toEqual(CENTRE);
+    expect(screenToSvg({ x: 295, y: 0 }, box, VIEWPORT)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('ignores the empty bands above and below when the box is taller than the drawing', () => {
+    const box = { left: 0, top: 0, width: 205, height: 330 };
+    expect(screenToSvg({ x: 102.5, y: 165 }, box, VIEWPORT)).toEqual(CENTRE);
+  });
+
+  it('never gives a floor position for a map that is not displayed', () => {
+    const box = { left: 0, top: 0, width: 0, height: 0 };
+    expect(svgToWorld(screenToSvg({ x: 10, y: 10 }, box, VIEWPORT), VIEWPORT)).toBeNull();
   });
 });

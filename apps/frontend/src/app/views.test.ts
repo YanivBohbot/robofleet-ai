@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { homeView, isReadOnlyRole, visibleViews } from './views';
+import { canCommandRobots, homeView, isReadOnlyRole, visibleViews } from './views';
 
 const ids = (role: string) => visibleViews(role).map((view) => view.id);
 
@@ -25,6 +25,14 @@ describe('role views', () => {
       'OBSERVER',
     ]) {
       expect(ids(role)).not.toContain('registry');
+    }
+  });
+
+  it('gives the robot controls to ADMIN and FLEET_OPERATOR only', () => {
+    expect(canCommandRobots('ADMIN')).toBe(true);
+    expect(canCommandRobots('FLEET_OPERATOR')).toBe(true);
+    for (const role of ['ROBOTICS_ENGINEER', 'MAINTENANCE_ENGINEER', 'OBSERVER', 'admin', '']) {
+      expect(canCommandRobots(role)).toBe(false);
     }
   });
 
