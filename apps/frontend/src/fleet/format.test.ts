@@ -5,7 +5,10 @@ import {
   formatPercent,
   formatSimTime,
   formatTemperature,
+  formatWallTime,
   formatYaw,
+  robotName,
+  shortMissionId,
   shortRobotId,
   statusLabel,
 } from './format';
@@ -66,9 +69,25 @@ describe('display formatting', () => {
   });
 
   it('shortens robot ids for the map labels', () => {
-    expect(shortRobotId('rbt-sim-amr-0003')).toBe('03');
-    expect(shortRobotId('rbt-sim-amr-0120')).toBe('120');
+    expect(shortRobotId('rbt-sim-amr-0003')).toBe('R3');
+    expect(shortRobotId('rbt-sim-amr-0120')).toBe('R120');
     expect(shortRobotId('rbt-alpha')).toBe('lpha');
+  });
+
+  it('names a robot in a sentence, with its full id when it has no number', () => {
+    expect(robotName('rbt-sim-amr-0001')).toBe('Robot 1');
+    expect(robotName('rbt-alpha')).toBe('rbt-alpha');
+  });
+
+  it('keeps the first block of a mission id, enough to recognise it in a table', () => {
+    expect(shortMissionId('0b6f1c1e-7a52-4c1e-9d0a-000000000001')).toBe('0b6f1c1e');
+  });
+
+  it('shows a backend time in local time, with the day when it is not today', () => {
+    const now = new Date(2026, 11, 28, 15, 0);
+    expect(formatWallTime(new Date(2026, 11, 28, 9, 41).toISOString(), now)).toBe('09:41');
+    expect(formatWallTime(new Date(2026, 11, 27, 9, 41).toISOString(), now)).toBe('27 Dec, 09:41');
+    expect(formatWallTime('not a date', now)).toBe('—');
   });
 
   it('labels statuses in plain words', () => {

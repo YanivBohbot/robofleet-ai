@@ -1,23 +1,11 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { LOGIN_OK, jsonBody, jsonResponse, problem, snapshotFixture } from '../test/fixtures';
-import { backend, renderLoggedIn } from '../test/renderApp';
+import { jsonBody, jsonResponse, problem, snapshotFixture } from '../test/fixtures';
+import { backendAs, renderLoggedIn } from '../test/renderApp';
 
 // jsdom has no WebGL: the overview opens on the 2D map, and the 3D chunk is never loaded.
 vi.mock('../fleet3d/webgl', () => ({ hasWebGL: vi.fn(() => false) }));
-
-type Override = Parameters<typeof backend>[0];
-
-/** The default backend, logged in with `role`, plus `extra` answers. */
-function backendAs(role: string, extra: Override = null) {
-  return backend((url, init) => {
-    if (url === '/api/v1/auth/login') {
-      return jsonResponse(200, { ...LOGIN_OK, role });
-    }
-    return extra?.(url, init);
-  });
-}
 
 function tabNames(): string[] {
   return screen.queryAllByRole('tab').map((tab) => tab.textContent);
@@ -127,7 +115,7 @@ describe('view tabs', () => {
 });
 
 describe('operations view', () => {
-  it('lists robots in motion first and says commands are not implemented, with no controls', async () => {
+  it('lists robots in motion first', async () => {
     await renderLoggedIn(backendAs('FLEET_OPERATOR'));
     const table = await screen.findByRole('table', { name: 'Robots by activity' });
     const ids = within(table)
@@ -142,11 +130,6 @@ describe('operations view', () => {
       'rbt-sim-amr-0005',
     ]);
     within(table).getByText('msn-0042');
-    screen.getByRole('heading', { name: 'Commands are not available yet' });
-    const panel = screen.getByRole('tabpanel');
-    for (const name of [/e-stop/i, /stop/i, /teleop/i, /dispatch/i, /send/i]) {
-      expect(within(panel).queryByRole('button', { name })).toBeNull();
-    }
   });
 });
 

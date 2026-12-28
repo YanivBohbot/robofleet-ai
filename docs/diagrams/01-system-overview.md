@@ -1,10 +1,12 @@
 # 01. System overview
 
-RoboFleet AI is a simulation-first fleet platform. A Python simulator plays five warehouse robots and publishes their telemetry to Kafka. A telemetry worker turns that stream into a live read model in Redis. A NestJS backend serves login, the robot registry (PostgreSQL) and the live state to a React dashboard. A read-only AI fleet agent, built with Strands on Amazon Bedrock, answers questions from the dashboard's chat panel. It reads through the backend with the caller's token, from its own `fleet_agent` schema, and from the telemetry topic without a consumer group. It never controls a robot. Components tagged **Proposed** are designed in the ADRs but not built; dashed arrows are Proposed links or the fleet agent's secondary reads (Bedrock, the Kafka window).
+RoboFleet AI is a simulation-first fleet platform. A Python simulator plays five warehouse robots and publishes their telemetry to Kafka. A telemetry worker turns that stream into a live read model in Redis. A NestJS backend serves login, the robot registry (PostgreSQL) and the live state to a React dashboard. A read-only AI fleet agent, built with Strands on Amazon Bedrock, answers questions from the dashboard's chat panel. It reads through the backend with the caller's token, from its own `fleet_agent` schema, and from the telemetry topic without a consumer group. It never controls a robot. Missions and the emergency stop go from the dashboard to the backend, then to the simulator over a direct WebSocket channel. Components tagged **Proposed** are designed in the ADRs but not built; dashed arrows are Proposed links or the fleet agent's secondary reads (Bedrock, the Kafka window).
 
 ![RoboFleet AI system overview](./01-system-overview.svg)
 
 Interactive viewer (download the HTML and open it in a browser; GitHub shows it as source): [01-system-overview.html](./01-system-overview.html)
+
+> The picture and the interactive viewer are older than the missions and the emergency stop (2026-12-28). The Mermaid diagram and the table below are up to date.
 
 ```mermaid
 flowchart LR
@@ -16,12 +18,13 @@ flowchart LR
   K -->|"2. consume, group telemetry-ingest"| W["Telemetry worker"]
   W -->|"3. Lua HSET + sequence guard"| R[("Redis live:v1")]
   BE -->|"4. read-only HGETALL"| R
-  BE -->|Prisma SQL| PG[("PostgreSQL identity, fleet, fleet_agent")]
+  BE -->|Prisma SQL| PG[("PostgreSQL identity, fleet, control, mission, fleet_agent")]
   AG -->|"GET with caller token"| BE
   AG -->|"SELECT as fleet_agent_reader"| PG
   AG -.->|"read window, no group"| K
   AG -.->|"HTTPS"| BR["Amazon Bedrock, Nova Lite"]
-  CTL["Proposed: direct command channel + local safety controller, simulated, never certified"] -.-> SIM
+  SIM -->|"opens the WebSocket"| CH["Command channel: missions, emergency stop"]
+  CH --- BE
   WS["Proposed: WebSocket gateway"] -.-> UI
   W -.-> MG[("Proposed: MongoDB history")]
 ```
@@ -29,9 +32,9 @@ flowchart LR
 ## Non-negotiables shown here
 
 - **An LLM never controls a robot.** Clear control requests are refused before any model call, and every agent tool only reads.
-- **Kafka is never in the motion-control loop.** The Proposed command channel is a direct robot channel; Kafka would carry only audit events (ADR-0008).
+- **Kafka is never in the motion-control loop.** The command channel is a direct WebSocket (ADR-0026); Kafka would carry only audit events, which are Proposed (ADR-0008).
 - **One writer per store.** Only the worker writes `live:v1:*`; the backend reads it read-only. This is the documented exception of ADR-0007.
-- **Simulated safety only.** The Proposed safety controller is simulated and never certified functional safety.
+- **Simulated safety only.** The safety controller runs inside the simulator. It is simulated and never certified functional safety.
 
 ## Status
 
@@ -40,7 +43,8 @@ flowchart LR
 | Simulator, Kafka topic, telemetry worker, Redis `live:v1` | Implemented |
 | Backend auth, registry, live state; React dashboard (1 s polling, 2D/3D floor) | Implemented |
 | Fleet agent (Strands, Bedrock Nova Lite, 6 read-only tools) | Implemented. Per its README, the live smoke test against the real stack and the eval have not been run yet |
-| Direct command channel + local safety controller (ADR-0008, Phase 4) | Proposed |
+| Direct command channel, missions, emergency stop latch and speed limit in the simulator (ADR-0026) | Implemented |
+| Teleoperation, leases, 300 ms watchdog (ADR-0008, Phase 4) | Proposed |
 | WebSocket gateway (ADR-0010) | Proposed |
 | MongoDB telemetry history (ADR-0007, Phase 2) | Proposed |
 

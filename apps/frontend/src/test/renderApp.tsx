@@ -5,9 +5,12 @@ import { LOGIN_OK, jsonResponse, snapshotFixture, stubFetch } from './fixtures';
 
 type Handler = Parameters<typeof stubFetch>[0];
 /** Answers the requests it knows; undefined falls through to the default backend. */
-type Override = (url: string, init: RequestInit | undefined) => Response | undefined;
+type Override = (
+  url: string,
+  init: RequestInit | undefined,
+) => Response | Promise<Response> | undefined;
 
-/** Default backend: login succeeds, the live snapshot is the fixture. */
+/** Default backend: login succeeds, the live snapshot is the fixture, there are no missions. */
 export function backend(override: Override | null = null): Handler {
   return (url, init) => {
     const response = override?.(url, init);
@@ -20,8 +23,21 @@ export function backend(override: Override | null = null): Handler {
     if (url === '/api/v1/robots/live') {
       return jsonResponse(200, snapshotFixture());
     }
+    if (url.startsWith('/api/v1/missions?')) {
+      return jsonResponse(200, { items: [] });
+    }
     return jsonResponse(404, { title: 'Not Found', status: 404 });
   };
+}
+
+/** The default backend, logged in with `role`, plus `extra` answers. */
+export function backendAs(role: string, extra: Override | null = null): Handler {
+  return backend((url, init) => {
+    if (url === '/api/v1/auth/login') {
+      return jsonResponse(200, { ...LOGIN_OK, role });
+    }
+    return extra?.(url, init);
+  });
 }
 
 export function renderApp(handler: Handler) {

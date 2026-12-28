@@ -40,13 +40,40 @@ export function formatSimTime(value: string | null): string {
   return `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}.${String(tenths)}`;
 }
 
-/** "rbt-sim-amr-0003" -> "03": the label drawn on the map. Falls back to the last 4 characters. */
+/** The number at the end of a robot id: "rbt-sim-amr-0003" -> 3. */
+function robotNumber(robotId: string): number | null {
+  const last = robotId.split('-').at(-1) ?? '';
+  return /^\d+$/.test(last) ? Number(last) : null;
+}
+
+/** "rbt-sim-amr-0003" -> "R3": the label drawn on the map. Falls back to the last 4 characters. */
 export function shortRobotId(robotId: string): string {
-  const last = robotId.split('-').at(-1) ?? robotId;
-  if (/^\d+$/.test(last)) {
-    return String(Number(last)).padStart(2, '0');
+  const number = robotNumber(robotId);
+  return number === null ? robotId.slice(-4) : `R${String(number)}`;
+}
+
+/** "rbt-sim-amr-0003" -> "Robot 3", for sentences and buttons. Falls back to the full id. */
+export function robotName(robotId: string): string {
+  const number = robotNumber(robotId);
+  return number === null ? robotId : `Robot ${String(number)}`;
+}
+
+/** The first block of a mission id (a UUID): the whole id does not fit in a table. */
+export function shortMissionId(missionId: string): string {
+  return missionId.slice(0, 8);
+}
+
+const TIME_OF_DAY = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
+const DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+
+/** A backend time (wall clock, never the simulated clock) in local time: "09:41". */
+export function formatWallTime(value: string, now: Date = new Date()): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return NO_VALUE;
   }
-  return last.slice(-4);
+  const time = TIME_OF_DAY.format(date);
+  return date.toDateString() === now.toDateString() ? time : `${DAY.format(date)}, ${time}`;
 }
 
 const STATUS_LABELS: Record<OperationalStatus, string> = {

@@ -12,8 +12,11 @@ Everything runs on one laptop with a robot simulator, so no hardware is needed.
 
 - **Watch the fleet live.** Five simulated robots stream telemetry: pose, battery, temperature and status. The dashboard updates every second.
 - **See the floor in 3D or 2D.** Click a robot in the scene to inspect it.
+- **Send a robot, or stop it.** Click a point on the map, follow the robot, cancel. One click triggers a simulated emergency stop.
 - **Get a view per role.** Fleet operators, maintenance engineers, robotics engineers, admins and observers each get the screen they need.
 - **Ask the AI assistant.** "Which robot has the lowest battery?", "Show robot 2's maintenance history", "What is robot 3's battery trend?" It answers from live data and **refuses any request to move or stop a robot**.
+
+![Operations view: robot 1 on its way to point C, with the emergency stop button](docs/assets/view-operations.png)
 
 | 3D floor view | AI assistant |
 |---|---|
@@ -91,10 +94,10 @@ docs/                       architecture, ADRs, diagrams, roadmap
 ## Status and docs
 
 **Built and tested:**
-- the simulator, Kafka pipeline, live state, API with roles, dashboard and AI agent;
+- the simulator, Kafka pipeline, live state, API with roles, missions and simulated emergency stop, dashboard and AI agent;
 - every design decision recorded as an [ADR](docs/architecture/adr/README.md).
 
-**Designed but not built:** labelled *Proposed* in the docs. This covers mission control and teleoperation, history storage, ROS 2/Gazebo and cloud deployment.
+**Designed but not built:** labelled *Proposed* in the docs. This covers teleoperation, incidents and alerts, ROS 2/Gazebo and cloud deployment.
 
 Read more:
 - [system design](docs/architecture/system-design.md)

@@ -140,7 +140,7 @@ describe('KPI strip', () => {
     await within(lowest).findByText('12');
     expect(lowest.className).toContain('kpi--alert');
     fireEvent.click(
-      within(lowest).getByRole('button', { name: 'Robot 02: select rbt-sim-amr-0002' }),
+      within(lowest).getByRole('button', { name: 'Robot 2: select rbt-sim-amr-0002' }),
     );
     screen.getByRole('region', { name: 'rbt-sim-amr-0002' });
   });

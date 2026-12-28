@@ -69,6 +69,11 @@
   --warn-tint: light-dark(#fbf1df, #33280f);
   --critical-tint: light-dark(#fcebe9, #3a1c1a);
 
+  /* The emergency stop button: the same strong red in both themes (white text, 6.5:1). */
+  --stop: #b3261e;
+  --stop-edge: #7d1710;
+  --stop-ink: #ffffff;
+
   /* Session chart: one series, teal (4.2:1 on white, 8.7:1 on the dark card). */
   --chart-line: light-dark(#0b8a7c, #3fd0bd);
 
@@ -1224,8 +1229,7 @@ figure {
 /* The floor view has a fixed height from the viewport; the 2D SVG and the 3D canvas share it,
    and the canvas resizes with it. */
 .panel--floor {
-  --stage-h: clamp(340px, calc(100vh - 500px), 560px);
-  container-type: inline-size;
+  --stage-h: clamp(440px, calc(100vh - 300px), 820px);
 }
 
 .floor-empty,
@@ -1559,7 +1563,8 @@ figure {
   height: var(--stage-h, auto);
   display: block;
   font-family: var(--font);
-  border: 1px solid var(--line);
+  /* A shadow and not a border: screenToSvg() needs the drawing to fill the whole box. */
+  box-shadow: 0 0 0 1px var(--line);
   border-radius: var(--radius-m);
   background: var(--map-floor);
 }
@@ -1604,13 +1609,13 @@ figure {
 }
 
 .map__wp-label {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 700;
   fill: var(--map-mark);
 }
 
 .map__note {
-  font-size: 11px;
+  font-size: 12px;
   fill: var(--ink-muted);
 }
 
@@ -1649,7 +1654,7 @@ figure {
 
 .robot__heading {
   stroke: var(--tone);
-  stroke-width: 3;
+  stroke-width: 6;
   stroke-linecap: round;
 }
 
@@ -1660,11 +1665,11 @@ figure {
 .robot__ring {
   fill: none;
   stroke: transparent;
-  stroke-width: 2.5;
+  stroke-width: 3.5;
 }
 
 .robot__label {
-  font-size: 10px;
+  font-size: 15px;
   font-weight: 700;
   text-anchor: middle;
   fill: var(--on-tone);
@@ -1683,12 +1688,70 @@ figure {
 }
 
 .robot--selected .robot__ring {
+  fill: color-mix(in srgb, var(--accent) 22%, transparent);
   stroke: var(--ink);
 }
 
 .robot:focus-visible .robot__ring {
   stroke: var(--focus);
-  stroke-width: 3.5;
+  stroke-width: 5;
+}
+
+/* Where a robot is going: a line from the robot, and a ring on the target. */
+
+.target {
+  --target: var(--map-mark);
+}
+
+.target--selected {
+  --target: var(--ink);
+}
+
+.target__line {
+  stroke: var(--target);
+  stroke-width: 2;
+  stroke-dasharray: 3 5;
+  stroke-linecap: round;
+}
+
+.target--selected .target__line {
+  stroke-width: 3;
+}
+
+.target__ring {
+  fill: color-mix(in srgb, var(--map-floor) 70%, transparent);
+  stroke: var(--target);
+  stroke-width: 3;
+}
+
+.target__dot {
+  fill: var(--target);
+}
+
+.target__label {
+  font-size: 13px;
+  font-weight: 700;
+  text-anchor: middle;
+  fill: var(--target);
+  /* A halo in the floor colour keeps the text readable over the grid and the tape. */
+  stroke: var(--map-floor);
+  stroke-width: 4;
+  paint-order: stroke;
+}
+
+.target--chosen {
+  --target: var(--accent);
+}
+
+/* Choose mode: this transparent sheet takes every click on the floor. */
+.map__choose {
+  fill: transparent;
+  cursor: crosshair;
+}
+
+.map__choose:hover {
+  stroke: var(--accent);
+  stroke-width: 3;
 }
 
 .map__legend {
@@ -1741,33 +1804,6 @@ figure {
 .legend__swatch--stale {
   background: none;
   border: 1.5px dashed var(--ink-muted);
-}
-
-/* On a wide floor panel the legend moves beside the view, so the view keeps its height. */
-@container (min-width: 820px) {
-  .panel--floor .map {
-    grid-template-columns: minmax(0, 1fr) 13rem;
-    grid-template-rows: minmax(0, 1fr);
-    gap: 16px;
-  }
-
-  .panel--floor .map__legend {
-    flex-direction: column;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    gap: 14px;
-    padding-top: 2px;
-  }
-
-  .panel--floor .legend {
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .panel--floor .map__hint {
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-  }
 }
 
 /* Floor view toggle and 3D view */
@@ -2436,6 +2472,7 @@ figure {
 }
 
 .progress {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2456,8 +2493,297 @@ figure {
   background: linear-gradient(90deg, var(--accent), #7b5ce6);
 }
 
-.panel--compact-map .map__svg {
-  max-height: 320px;
+/* The map takes what the window allows; the controls stay beside it, and the table goes under. */
+.operations {
+  --map-max-h: max(420px, calc(100vh - 228px));
+  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-areas:
+    'map side'
+    'robots side';
+  grid-template-rows: auto 1fr;
+}
+
+.operations__map {
+  grid-area: map;
+}
+
+.operations__map .map__svg {
+  max-height: var(--map-max-h);
+}
+
+.operations__robots {
+  grid-area: robots;
+  align-self: start;
+}
+
+.operations__side {
+  grid-area: side;
+  display: grid;
+  gap: var(--gap);
+  align-content: start;
+  min-width: 0;
+}
+
+/* The emergency stop stays on screen while the page scrolls. */
+.robot-panel {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+}
+
+@media (min-width: 1600px) {
+  .operations {
+    grid-template-columns: minmax(0, 1fr) 420px;
+  }
+}
+
+@media (max-width: 1099px) {
+  .operations {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: none;
+    grid-template-rows: none;
+  }
+
+  .operations__map,
+  .operations__robots {
+    grid-area: auto;
+  }
+
+  /* The side column dissolves, so the robot panel can stick for the whole page. */
+  .operations__side {
+    display: contents;
+  }
+
+  .robot-panel {
+    order: -1;
+  }
+
+  .operations__robots {
+    order: 1;
+  }
+}
+
+.choose-hint {
+  margin-left: auto;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.robot-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.robot-picker__button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.robot-picker__button::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.robot-picker__button:hover {
+  background: var(--panel-3);
+}
+
+.robot-picker__button[aria-pressed='true'] {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.robot-panel__state {
+  margin-top: -8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+
+.robot-panel__id {
+  color: var(--ink-muted);
+}
+
+.robot-panel__note {
+  margin-top: -6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* The one solid red surface of the console. */
+.stop-button {
+  min-height: 52px;
+  padding: 0 16px;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--stop-ink);
+  background: var(--stop);
+  border: 0;
+  border-radius: var(--radius-m);
+  box-shadow: 0 3px 0 var(--stop-edge);
+  cursor: pointer;
+}
+
+.stop-button:hover {
+  filter: brightness(1.08);
+}
+
+.stop-button:active {
+  box-shadow: none;
+  transform: translateY(3px);
+}
+
+.safety-notes {
+  display: grid;
+  gap: 6px;
+}
+
+/* Out of the grid while empty, but not hidden: a hidden live region announces nothing. */
+.safety-notes:empty,
+.active-mission__state:empty {
+  position: absolute;
+}
+
+.safety-note {
+  padding: 6px 12px;
+  border-left: 3px solid var(--tone-warn);
+  border-radius: var(--radius-s);
+  background: var(--warn-tint);
+}
+
+.safety-note--ok {
+  border-left-color: var(--tone-ok);
+  background: color-mix(in srgb, var(--tone-ok) 12%, var(--panel));
+}
+
+.safety-alert {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  padding: 10px 12px;
+  border: 2px solid var(--tone-critical);
+  border-radius: var(--radius-m);
+  background: var(--critical-tint);
+}
+
+.safety-alert__headline {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--tone-critical);
+}
+
+.reset-question {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  background: var(--warn-tint);
+}
+
+.active-mission__state {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.mission-problem {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+}
+
+.mission-problem__headline {
+  font-weight: 700;
+}
+
+.target-chooser {
+  display: grid;
+  gap: 10px;
+}
+
+.target-chooser__fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.target-chooser__fields .field__input {
+  width: 100%;
+}
+
+.point-button {
+  flex: 1;
+  min-height: 34px;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.point-button:hover {
+  background: var(--panel-3);
+}
+
+.point-button[aria-pressed='true'] {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+}
+
+.mission-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mission-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.mission-list__what {
+  font-weight: 600;
+}
+
+.mission-list__more {
+  grid-column: 1 / -1;
+  color: var(--ink-muted);
 }
 
 /* Maintenance: each robot is a row with a severity rail on its left edge. */
@@ -2798,6 +3124,8 @@ figure {
 }
 
 @media (forced-colors: active) {
+  .stop-button,
+  .robot-picker__button::before,
   .robot__body,
   .legend__swatch,
   .badge::before,

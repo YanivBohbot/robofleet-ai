@@ -55,6 +55,14 @@ export function homeView(role: string): ViewId {
   return isRole(role) ? VIEWS_BY_ROLE[role].home : 'overview';
 }
 
+/**
+ * Whether the role gets the robot controls (missions, emergency stop). Presentation only, like the
+ * tabs: the backend answers 403 to any other role.
+ */
+export function canCommandRobots(role: string): boolean {
+  return role === 'ADMIN' || role === 'FLEET_OPERATOR';
+}
+
 /** True when the role can only look: no view of its own beyond the overview. */
 export function isReadOnlyRole(role: string): boolean {
   return visibleViews(role).length === 1;

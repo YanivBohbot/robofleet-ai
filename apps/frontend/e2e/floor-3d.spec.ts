@@ -68,6 +68,8 @@ test('opens on the 3D view, renders the floor and selects a robot in the scene',
   const scene = page.getByRole('img', { name: /3D view of the warehouse floor/ });
   const canvas = scene.locator('canvas');
   await expect(canvas).toBeVisible();
+  // The click below uses page coordinates: the whole floor must be on screen.
+  await canvas.scrollIntoViewIfNeeded();
   const labels = scene.locator('[data-robot-label]');
   await expect(labels).toHaveCount(5);
 

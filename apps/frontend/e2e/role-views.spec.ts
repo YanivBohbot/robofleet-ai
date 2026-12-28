@@ -51,15 +51,15 @@ test('admin visits every view tab without changing anything', async ({ page }) =
   );
   await expect(page.getByRole('table', { name: 'Fleet' }).locator('tbody tr')).toHaveCount(5);
 
-  // Operations: robots by activity, the compact 2D map, and the "not implemented" note.
+  // Operations: robots by activity, the large 2D map, and the controls once a robot is chosen.
   await page.getByRole('tab', { name: 'Operations' }).click();
   const activity = page.getByRole('table', { name: 'Robots by activity' });
   await expect(activity.locator('tbody tr[data-robot-id]')).toHaveCount(5);
-  await expect(page.getByRole('heading', { name: 'Commands are not available yet' })).toBeVisible();
   await expect(
     page.getByRole('tabpanel').getByRole('group', { name: /Warehouse floor map/ }),
   ).toBeVisible();
-  await capture(page, 'view-operations.png');
+  await page.getByRole('button', { name: 'R1, rbt-sim-amr-0001' }).click();
+  await expect(page.getByRole('button', { name: 'Emergency stop Robot 1' })).toBeVisible();
 
   // Maintenance: the watchlist (possibly empty) and one battery bar per robot.
   await page.getByRole('tab', { name: 'Maintenance' }).click();
