@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://robofleet.example/schemas/robot-channel/command.v1.schema.json",
   "title": "RobotCommandV1",
-  "description": "Backend to robot, WebSocket event `command` (ADR-0026). The robot answers with one `command_result`. mission_id is set for START_MISSION and CANCEL_MISSION, target for START_MISSION only; the robot rejects any other combination as invalid_command.",
+  "description": "Backend to robot, WebSocket event `command` (ADR-0026). The robot answers with one `command_result`. mission_id is set for START_MISSION and CANCEL_MISSION, target for START_MISSION only, session_id for START_MANUAL and END_MANUAL only (ADR-0027); the robot rejects any other combination as invalid_command.",
   "type": "object",
   "required": ["command_id", "robot_id", "type", "expires_at", "mission_id", "target"],
   "properties": {
@@ -15,7 +15,14 @@
     },
     "type": {
       "type": "string",
-      "enum": ["START_MISSION", "CANCEL_MISSION", "EMERGENCY_STOP", "RESET_EMERGENCY_STOP"]
+      "enum": [
+        "START_MISSION",
+        "CANCEL_MISSION",
+        "EMERGENCY_STOP",
+        "RESET_EMERGENCY_STOP",
+        "START_MANUAL",
+        "END_MANUAL"
+      ]
     },
     "expires_at": {
       "$ref": "../common.v1.schema.json#/$defs/Timestamp",
@@ -45,6 +52,17 @@
               "type": "number"
             }
           }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "session_id": {
+      "description": "The manual driving session to start or to end (ADR-0027). Optional: absent means null.",
+      "anyOf": [
+        {
+          "$ref": "../common.v1.schema.json#/$defs/Uuid"
         },
         {
           "type": "null"

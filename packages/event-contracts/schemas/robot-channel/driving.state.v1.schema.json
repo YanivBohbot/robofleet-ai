@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/robot-channel/driving.state.v1.schema.json",
+  "title": "RobotDrivingStateV1",
+  "description": "Robot to backend, WebSocket event `driving_state` (ADR-0027): where the robot is while someone drives it. Sent about 10 times per second during a session, then once with ENDED.",
+  "type": "object",
+  "required": [
+    "robot_id",
+    "session_id",
+    "state",
+    "end_reason",
+    "last_sequence",
+    "pose",
+    "velocity"
+  ],
+  "properties": {
+    "robot_id": {
+      "$ref": "../common.v1.schema.json#/$defs/RobotId"
+    },
+    "session_id": {
+      "$ref": "../common.v1.schema.json#/$defs/Uuid"
+    },
+    "state": {
+      "type": "string",
+      "enum": ["DRIVING", "HALTED", "ENDED"],
+      "description": "HALTED: no valid order for more than 300 ms, so the robot stopped by itself. The session goes on, and a newer order moves the robot again."
+    },
+    "end_reason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": ["released", "emergency_stop", "no_orders", "replaced"],
+          "description": "Why the session ended. Null unless the state is ENDED. no_orders: 5 s without a valid order."
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "sequence of the last order the robot accepted in this session, 0 before the first one."
+    },
+    "pose": {
+      "$ref": "../common.v1.schema.json#/$defs/Pose2D"
+    },
+    "velocity": {
+      "$ref": "../common.v1.schema.json#/$defs/Twist2D"
+    }
+  }
+}

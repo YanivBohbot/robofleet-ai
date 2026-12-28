@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robofleet.example/schemas/robot-channel/drive.v1.schema.json",
+  "title": "RobotDriveV1",
+  "description": "Backend to robot, WebSocket event `drive` (ADR-0027): one motion order of a manual driving session, sent about 10 times per second, also to stand still. It has no answer. The robot ignores an order that is late, repeated, older than the last one, of another session, or faster than its limits, and stops 300 ms after the last order it accepted.",
+  "type": "object",
+  "required": ["robot_id", "session_id", "sequence", "expires_at", "linear_mps", "angular_radps"],
+  "properties": {
+    "robot_id": {
+      "$ref": "../common.v1.schema.json#/$defs/RobotId"
+    },
+    "session_id": {
+      "$ref": "../common.v1.schema.json#/$defs/Uuid",
+      "description": "The session opened by START_MANUAL."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Strictly increasing within one session. Gaps are allowed."
+    },
+    "expires_at": {
+      "$ref": "../common.v1.schema.json#/$defs/Timestamp",
+      "description": "Wall-clock time after which the robot ignores the order."
+    },
+    "linear_mps": {
+      "type": "number",
+      "description": "Forward speed in the body frame (base_link), negative to reverse. The robot ignores an order outside [-1.0, 1.0]. The limit is not in this schema on purpose: an order that is too fast is ignored, it does not close the connection."
+    },
+    "angular_radps": {
+      "type": "number",
+      "description": "Turning speed, counter-clockwise (REP-103). The robot ignores an order outside [-1.5, 1.5]."
+    }
+  }
+}

@@ -4,213 +4,37 @@ import asyncio
 import itertools
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Any
+from collections.abc import Callable
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
-from websockets.asyncio.server import Server, ServerConnection, serve
-from websockets.exceptions import ConnectionClosed
+from channel_fakes import (
+    ACCEPTED,
+    FAR,
+    IN_TIME,
+    LATE,
+    MISSION,
+    NEAR,
+    NOW,
+    OTHER_MISSION,
+    OTHER_ROBOT,
+    ROBOT,
+    TIMEOUT_S,
+    Json,
+    World,
+    connected,
+    open_backend,
+    running,
+    wait_until,
+)
+from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 from websockets.utils import accept_key
 
-from robofleet_contracts.robot_channel.command_result_v1_schema import RobotCommandResultV1
-from robofleet_contracts.robot_channel.hello_v1_schema import RobotHelloV1
-from robofleet_contracts.robot_channel.mission_finished_v1_schema import RobotMissionFinishedV1
 from robofleet_simulator import command_channel
-from robofleet_simulator.command_channel import CHANNEL_PATH, CommandChannel, channel_url
-from robofleet_simulator.engine import Simulation
-from robofleet_simulator.registration import AccessToken, RegistrationError
-from robofleet_simulator.robot import LOW_BATTERY_PCT, MissionStatus, Mode, Robot
-from robofleet_simulator.scenario import load_scenario
-from robofleet_simulator.sinks import InMemorySink
-
-SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "warehouse-1.yaml"
-ROBOT, OTHER_ROBOT = "rbt-sim-amr-0001", "rbt-sim-amr-0002"
-MISSION, OTHER_MISSION = (f"019b0000-0000-7000-8000-00000000000{n}" for n in (1, 2))
-NOW_MS = 1_798_365_600_000  # 2026-12-27T10:00:00Z
-IN_TIME, NOW, LATE = "2026-12-27T10:00:02Z", "2026-12-27T10:00:00.000Z", "2026-12-27T09:59:59.999Z"
-FAR, NEAR = {"x_m": 30.0, "y_m": 20.0}, {"x_m": 3.0, "y_m": 2.0}
-TIMEOUT_S = 10.0  # a test that hangs fails; nothing waits this long
-MODELS: dict[str, type[BaseModel]] = {
-    "hello": RobotHelloV1,
-    "command_result": RobotCommandResultV1,
-    "mission_finished": RobotMissionFinishedV1,
-}
-
-Json = dict[str, Any]
-
-
-class Backend:
-    """The backend side of the channel. Every message it receives is checked with the contracts."""
-
-    def __init__(self) -> None:
-        self.requests: list[Request] = []
-        self.refuse_with: int | None = None
-        self.close_at_once = False
-        self.close_codes: asyncio.Queue[int | None] = asyncio.Queue()
-        self._messages: asyncio.Queue[Json] = asyncio.Queue()
-        self._connections: asyncio.Queue[ServerConnection] = asyncio.Queue()
-        self._connection: ServerConnection | None = None
-        self._next_command = 0
-        self.server: Server | None = None
-
-    @property
-    def url(self) -> str:
-        assert self.server is not None
-        port = next(iter(self.server.sockets)).getsockname()[1]
-        return channel_url(f"http://127.0.0.1:{port}")
-
-    def check_request(self, connection: ServerConnection, request: Request) -> Response | None:
-        self.requests.append(request)
-        if self.refuse_with is None:
-            return None
-        return connection.respond(self.refuse_with, "refused")
-
-    async def handle(self, connection: ServerConnection) -> None:
-        if self.close_at_once:
-            return
-        self._connection = connection
-        try:
-            async for message in connection:
-                self._messages.put_nowait(json.loads(message))
-        except ConnectionClosed:
-            pass
-        self.close_codes.put_nowait(connection.close_code)
-
-    async def receive(self, event: str) -> Json:
-        message = await asyncio.wait_for(self._messages.get(), TIMEOUT_S)
-        assert message["event"] == event, message
-        MODELS[event].model_validate_json(json.dumps(message["data"]))
-        data = message["data"]
-        assert isinstance(data, dict)
-        return data
-
-    async def send_raw(self, text: str | bytes) -> None:
-        assert self._connection is not None
-        await self._connection.send(text)
-
-    async def command(self, type_: str, **changes: Any) -> str:
-        """Send a command and return its id."""
-        self._next_command += 1
-        command = {
-            "command_id": f"019b0000-0000-7000-8000-0000000001{self._next_command:02}",
-            "robot_id": ROBOT,
-            "type": type_,
-            "expires_at": IN_TIME,
-            "mission_id": None,
-            "target": None,
-        } | changes
-        await self.send_raw(json.dumps({"event": "command", "data": command}))
-        return str(command["command_id"])
-
-    async def result_of(self, type_: str, **changes: Any) -> tuple[str, str | None]:
-        """Send a command and return (result, reason) of its answer."""
-        command_id = await self.command(type_, **changes)
-        answer = await self.receive("command_result")
-        assert answer["command_id"] == command_id
-        return answer["result"], answer["reason"]
-
-    async def close_connection(self) -> None:
-        assert self._connection is not None
-        await self._connection.close()
-
-
-ACCEPTED = ("ACCEPTED", None)
-
-
-class World:
-    """The five robots of the scenario, their channel and its backend."""
-
-    def __init__(self, backend: Backend) -> None:
-        self.backend = backend
-        self.robots = Simulation(load_scenario(SCENARIO), InMemorySink()).robots
-        self.robot = self.robots[0]
-        self.in_drop: set[str] = set()
-        self.now_s = 1000.0  # moves only when the channel sleeps
-        self.logins_s: list[float] = []
-        self.token_lifetime_s = 900.0
-        self.login_error: Exception | None = None
-        self.delays: list[float] = []
-        self.sleep: Callable[[float], Coroutine[Any, Any, None]] = self._short_sleep
-        self.channel = CommandChannel(
-            self.robots,
-            url=backend.url,
-            login=self._login,
-            monotonic_s=lambda: self.now_s,
-            is_online=lambda robot_id: robot_id not in self.in_drop,
-            wall_clock_ms=lambda: NOW_MS,
-            sleep=lambda delay_s: self.sleep(delay_s),
-        )
-
-    async def _login(self) -> AccessToken:
-        self.logins_s.append(self.now_s)
-        if self.login_error is not None:
-            raise self.login_error
-        return AccessToken(f"token-{len(self.logins_s)}", self.token_lifetime_s)
-
-    async def _short_sleep(self, delay_s: float) -> None:
-        self.delays.append(delay_s)
-        self.now_s += delay_s
-        await asyncio.sleep(0)
-
-    def step(self, count: int = 1) -> None:
-        """What the engine does at each step."""
-        for _ in range(count):
-            self.channel.before_step()
-            for robot in self.robots:
-                robot.step(0.05)
-
-    def step_until_the_mission_ends(self, robot: Robot) -> None:
-        for _ in range(2400):
-            if robot.mission is None:
-                return
-            self.step()
-        pytest.fail("the mission did not end")
-
-
-@asynccontextmanager
-async def _backend() -> AsyncIterator[Backend]:
-    backend = Backend()
-    async with serve(
-        backend.handle, "127.0.0.1", 0, process_request=backend.check_request
-    ) as server:
-        backend.server = server
-        yield backend
-
-
-@asynccontextmanager
-async def _running(channel: CommandChannel) -> AsyncIterator[None]:
-    task = asyncio.create_task(channel.run())
-    try:
-        yield
-        assert not task.done(), "the channel must run until it is cancelled"
-    finally:
-        task.cancel()
-        await asyncio.wait([task])
-
-
-def _connected(test: Callable[[World], Coroutine[Any, Any, None]]) -> None:
-    """Run a test with an open channel, after the first hello."""
-
-    async def main() -> None:
-        async with _backend() as backend:
-            world = World(backend)
-            async with _running(world.channel):
-                await backend.receive("hello")
-                await test(world)
-
-    asyncio.run(asyncio.wait_for(main(), 4 * TIMEOUT_S))
-
-
-async def _wait_until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(TIMEOUT_S):
-        while not condition():  # noqa: ASYNC110 - polls state of the code under test
-            await asyncio.sleep(0.001)
-
+from robofleet_simulator.command_channel import CHANNEL_PATH, channel_url
+from robofleet_simulator.registration import RegistrationError
+from robofleet_simulator.robot import LOW_BATTERY_PCT, MissionStatus, Mode
 
 # --- opening ------------------------------------------------------------------------------------
 
@@ -229,11 +53,11 @@ def test_the_url_comes_from_the_api_url(api: str, expected: str) -> None:
 
 def test_the_first_message_is_a_hello_with_every_robot() -> None:
     async def main() -> None:
-        async with _backend() as backend:
+        async with open_backend() as backend:
             world = World(backend)
             world.robot.start_mission(UUID(MISSION), 30.0, 20.0)
             world.robots[1].emergency_stop()
-            async with _running(world.channel):
+            async with running(world.channel):
                 hello = await backend.receive("hello")
             assert hello["robots"][:3] == [
                 {
@@ -270,7 +94,7 @@ def test_the_token_is_in_the_header_only_and_never_logged(
         assert request.headers["Authorization"] == "Bearer token-1"
         assert request.path == CHANNEL_PATH
 
-    _connected(test)
+    connected(test)
     client_logs = [r.getMessage() for r in caplog.records if r.name != "websockets.server"]
     assert any("command channel open" in line for line in client_logs)
     assert not any("token-1" in line for line in client_logs)
@@ -284,13 +108,13 @@ def test_a_proxy_of_the_environment_is_ignored(monkeypatch: pytest.MonkeyPatch) 
     async def test(world: World) -> None:
         assert world.delays == []
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_redirect_is_not_followed() -> None:
     # Another host must not be able to command the robots.
     async def main() -> None:
-        async with _backend() as elsewhere, _backend() as backend:
+        async with open_backend() as elsewhere, open_backend() as backend:
 
             def redirect(connection: ServerConnection, request: Request) -> Response:
                 response = connection.respond(307, "")
@@ -300,8 +124,8 @@ def test_a_redirect_is_not_followed() -> None:
             async with serve(backend.handle, "127.0.0.1", 0, process_request=redirect) as server:
                 backend.server = server
                 world = World(backend)
-                async with _running(world.channel):
-                    await _wait_until(lambda: len(world.delays) >= 2)
+                async with running(world.channel):
+                    await wait_until(lambda: len(world.delays) >= 2)
             assert elsewhere.requests == []
 
     asyncio.run(main())
@@ -329,7 +153,7 @@ def test_a_mission_is_started_and_its_end_is_reported() -> None:
         # Reported once: the next message is the answer to the next command.
         assert await backend.result_of("EMERGENCY_STOP") == ACCEPTED
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_cancel_is_answered_before_the_end_of_the_mission() -> None:
@@ -340,7 +164,7 @@ def test_a_cancel_is_answered_before_the_end_of_the_mission() -> None:
         finished = await backend.receive("mission_finished")
         assert (finished["outcome"], finished["reason"]) == ("CANCELLED", None)
 
-    _connected(test)
+    connected(test)
 
 
 def test_an_emergency_stop_is_answered_before_the_failed_mission_and_can_be_reset() -> None:
@@ -361,7 +185,7 @@ def test_an_emergency_stop_is_answered_before_the_failed_mission_and_can_be_rese
         assert await backend.result_of("RESET_EMERGENCY_STOP") == ACCEPTED
         assert await backend.result_of("START_MISSION", **start) == ACCEPTED
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_low_battery_is_reported_as_the_reason() -> None:
@@ -372,7 +196,7 @@ def test_a_low_battery_is_reported_as_the_reason() -> None:
         finished = await world.backend.receive("mission_finished")
         assert (finished["outcome"], finished["reason"]) == ("FAILED", "low_battery")
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_mission_that_just_ended_is_reported_before_the_next_answer() -> None:
@@ -385,7 +209,7 @@ def test_a_mission_that_just_ended_is_reported_before_the_next_answer() -> None:
         assert (await backend.receive("mission_finished"))["mission_id"] == MISSION
         assert (await backend.receive("command_result"))["result"] == "ACCEPTED"
 
-    _connected(test)
+    connected(test)
 
 
 def test_the_refusal_of_the_robot_is_the_reason() -> None:
@@ -400,7 +224,7 @@ def test_the_refusal_of_the_robot_is_the_reason() -> None:
         result = await backend.result_of("START_MISSION", mission_id=MISSION, target=FAR)
         assert result == ("REJECTED", "charging_or_returning")
 
-    _connected(test)
+    connected(test)
 
 
 def test_an_unknown_robot_is_rejected() -> None:
@@ -408,7 +232,7 @@ def test_an_unknown_robot_is_rejected() -> None:
         result = await world.backend.result_of("EMERGENCY_STOP", robot_id="rbt-nobody")
         assert result == ("REJECTED", "unknown_robot")
 
-    _connected(test)
+    connected(test)
 
 
 @pytest.mark.parametrize(
@@ -428,7 +252,7 @@ def test_a_wrong_combination_is_an_invalid_command(type_: str, details: Json) ->
         assert world.robot.mission is None
         assert not world.robot.safety.emergency_stopped
 
-    _connected(test)
+    connected(test)
 
 
 def test_an_expired_command_is_not_executed() -> None:
@@ -445,7 +269,7 @@ def test_an_expired_command_is_not_executed() -> None:
         # expires_at itself is still in time.
         assert await backend.result_of("RESET_EMERGENCY_STOP", expires_at=NOW) == ACCEPTED
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_late_emergency_stop_is_executed() -> None:
@@ -453,7 +277,7 @@ def test_a_late_emergency_stop_is_executed() -> None:
         assert await world.backend.result_of("EMERGENCY_STOP", expires_at=LATE) == ACCEPTED
         assert world.robot.safety.emergency_stopped
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_repeated_command_gets_the_same_answer_and_is_not_executed_again() -> None:
@@ -476,7 +300,7 @@ def test_a_repeated_command_gets_the_same_answer_and_is_not_executed_again() -> 
         assert await backend.receive("command_result") == rejected
         assert robot.mission is None
 
-    _connected(test)
+    connected(test)
 
 
 def test_only_the_last_commands_are_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -492,7 +316,7 @@ def test_only_the_last_commands_are_remembered(monkeypatch: pytest.MonkeyPatch) 
         await backend.receive("command_result")
         assert robot.safety.emergency_stopped  # forgotten, so executed
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_mission_that_ended_is_not_started_again() -> None:
@@ -509,7 +333,7 @@ def test_a_mission_that_ended_is_not_started_again() -> None:
             assert result == ("REJECTED", "invalid_command")
         assert world.robot.mission is None
 
-    _connected(test)
+    connected(test)
 
 
 COMMAND = {
@@ -544,7 +368,7 @@ def test_an_invalid_message_closes_the_connection_and_is_not_logged(
         assert not world.robot.safety.emergency_stopped
 
     caplog.set_level(logging.INFO)
-    _connected(test)
+    connected(test)
     logs = [r.getMessage() + str(r.__dict__) for r in caplog.records if "robofleet" in r.name]
     assert any("invalid message" in line for line in logs)
     assert not any("secret-content" in line for line in logs)
@@ -585,18 +409,18 @@ def test_a_new_connection_tells_what_ended_during_the_cut() -> None:
         world.step(2)
         assert await backend.result_of("EMERGENCY_STOP") == ACCEPTED
 
-    _connected(test)
+    connected(test)
 
 
 def _reconnect(prepare: Callable[[World], None], attempts: int) -> World:
     """Let the channel try again until it has waited `attempts` times."""
 
     async def main() -> World:
-        async with _backend() as backend:
+        async with open_backend() as backend:
             world = World(backend)
             prepare(world)
-            async with _running(world.channel):
-                await _wait_until(lambda: len(world.delays) >= attempts)
+            async with running(world.channel):
+                await wait_until(lambda: len(world.delays) >= attempts)
             return world
 
     return asyncio.run(main())
@@ -704,20 +528,23 @@ def test_a_silent_connection_is_closed_after_a_few_seconds(monkeypatch: pytest.M
         writer.close()
 
     async def main() -> None:
-        async with _backend() as backend, await asyncio.start_server(silent, "127.0.0.1", 0) as s:
+        async with (
+            open_backend() as backend,
+            await asyncio.start_server(silent, "127.0.0.1", 0) as s,
+        ):
             backend.server = s  # type: ignore[assignment]
             world = World(backend)
-            async with _running(world.channel):
-                await _wait_until(lambda: len(world.delays) >= 1)
+            async with running(world.channel):
+                await wait_until(lambda: len(world.delays) >= 1)
 
     asyncio.run(main())
 
 
 def test_cancelling_the_channel_closes_the_connection_cleanly() -> None:
     async def main() -> None:
-        async with _backend() as backend:
+        async with open_backend() as backend:
             world = World(backend)
-            async with _running(world.channel):
+            async with running(world.channel):
                 await backend.receive("hello")
             assert await asyncio.wait_for(backend.close_codes.get(), TIMEOUT_S) == 1000
 
@@ -752,16 +579,16 @@ def test_a_robot_in_a_drop_neither_receives_nor_answers() -> None:
         assert robot.safety.emergency_stopped
         assert len(backend.requests) == 1
 
-    _connected(test)
+    connected(test)
 
 
 def test_a_robot_in_a_drop_is_left_out_of_the_hello_until_it_is_back() -> None:
     async def main() -> None:
-        async with _backend() as backend:
+        async with open_backend() as backend:
             world = World(backend)
             world.in_drop.add(ROBOT)
             world.step()
-            async with _running(world.channel):
+            async with running(world.channel):
                 hello = await backend.receive("hello")
                 assert ROBOT not in [r["robot_id"] for r in hello["robots"]]
                 assert len(hello["robots"]) == 4
@@ -776,12 +603,12 @@ def test_a_robot_in_a_drop_is_left_out_of_the_hello_until_it_is_back() -> None:
 def test_no_hello_is_sent_while_every_robot_is_in_a_drop() -> None:
     # The contract asks for at least one robot.
     async def main() -> None:
-        async with _backend() as backend:
+        async with open_backend() as backend:
             world = World(backend)
             world.in_drop.update(r.robot_id for r in world.robots)
             world.step()
-            async with _running(world.channel):
-                await _wait_until(lambda: len(backend.requests) == 1)
+            async with running(world.channel):
+                await wait_until(lambda: len(backend.requests) == 1)
                 world.in_drop.remove(OTHER_ROBOT)
                 world.step()
                 hello = await backend.receive("hello")

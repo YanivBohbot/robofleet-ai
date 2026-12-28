@@ -1,0 +1,11 @@
+{
+  "robot_id": "rbt-sim-amr-0001",
+  "session_id": "0193b0a0-0000-7000-8000-0000000000bb",
+  "state": "DRIVING",
+  "end_reason": null,
+  "last_sequence": 12,
+  "velocity": {
+    "linear_x_mps": 0.8,
+    "angular_z_radps": -0.5
+  }
+}

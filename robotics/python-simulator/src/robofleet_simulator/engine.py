@@ -105,6 +105,8 @@ class Simulation:
         self._heartbeat_every = scenario.period_steps(scenario.heartbeat_hz)
         # The command channel looks at the robots here (ADR-0026). It must not wait.
         self.before_step: Callable[[], None] | None = None
+        # Same rule. Here it sees the result of the step at once (ADR-0027).
+        self.after_step: Callable[[], None] | None = None
 
     def is_online(self, robot_id: str) -> bool:
         """False during a simulated network drop of this robot."""
@@ -152,6 +154,8 @@ class Simulation:
                             emitted += 1
                         else:
                             dropped += 1
+                if self.after_step is not None:
+                    self.after_step()
         finally:
             await self.sink.close()
         return RunStats(steps=total_steps, emitted=emitted, dropped=dropped)

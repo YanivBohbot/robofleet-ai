@@ -30,7 +30,9 @@
             "unknown_mission",
             "expired",
             "invalid_command",
-            "unknown_robot"
+            "unknown_robot",
+            "manual_control_active",
+            "unknown_session"
           ]
         },
         {

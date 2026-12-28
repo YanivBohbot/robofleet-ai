@@ -1,0 +1,17 @@
+{
+  "robot_id": "rbt-sim-amr-0001",
+  "session_id": "0193b0a0-0000-7000-8000-0000000000bb",
+  "state": "PAUSED",
+  "end_reason": null,
+  "last_sequence": 12,
+  "pose": {
+    "frame_id": "map",
+    "x_m": 12.4,
+    "y_m": 3.25,
+    "yaw_rad": 1.5708
+  },
+  "velocity": {
+    "linear_x_mps": 0.8,
+    "angular_z_radps": -0.5
+  }
+}

@@ -438,6 +438,44 @@ def test_a_command_from_the_backend_reaches_the_robot() -> None:
     assert len(backend.calls("/api/v1/auth/login")) == 2
 
 
+def test_a_driver_of_kafka_mode_sees_the_robot_until_its_session_ends() -> None:
+    """The simulation runs as fast as possible, so the silent session ends by itself."""
+    received: list[dict[str, Any]] = []
+
+    async def drive_robot_1(connection: ServerConnection) -> None:
+        await connection.recv()  # hello
+        command = {
+            "command_id": "019b0000-0000-7000-8000-000000000001",
+            "robot_id": "rbt-sim-amr-0001",
+            "type": "START_MANUAL",
+            "expires_at": "2099-01-01T00:00:00Z",  # this run reads the real clock
+            "mission_id": None,
+            "target": None,
+            "session_id": "019b0000-0000-7000-8000-0000000000a1",
+        }
+        await connection.send(json.dumps({"event": "command", "data": command}))
+        async for message in connection:
+            received.append(json.loads(message))
+
+    @asynccontextmanager
+    async def to_the_test_server(url: str, token: str) -> AsyncIterator[ClientConnection]:
+        async with serve(drive_robot_1, "127.0.0.1", 0) as server:
+            port = next(iter(server.sockets)).getsockname()[1]
+            async with open_connection(f"ws://127.0.0.1:{port}", token) as connection:
+                yield connection
+
+    _run(FakeBackend(), FakeProducer(), open_channel=to_the_test_server, duration_s=300.0)
+
+    assert received[0]["event"] == "command_result"
+    assert received[0]["data"]["result"] == "ACCEPTED"
+    # The other messages are the hellos of robot 3 after its simulated network drop.
+    states = [m["data"] for m in received if m["event"] == "driving_state"]
+    # 5 s at 10 Hz. One more or less: the session may start between two reports.
+    assert len(states) in (50, 51)
+    assert [s["state"] for s in states].count("ENDED") == 1
+    assert states[-1]["end_reason"] == "no_orders"
+
+
 def test_a_broken_channel_does_not_stop_the_run() -> None:
     def refused(url: str, token: str) -> _NoConnection:
         return _NoConnection(ConnectionRefusedError())

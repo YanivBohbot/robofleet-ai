@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-06); channel technology decided at Phase 4 start
 - **Date:** 2026-12-06
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** Phase 4
+- **Implementation:** Phase 4. The channel is chosen in [ADR-0026](0026-robot-command-channel.md). [ADR-0027](0027-manual-driving.md) defines manual driving and departs from this ADR on two points: who drives is kept in the memory of the backend instead of a 30 s lease in Postgres, and there is no acceleration limit yet
 
 ## Context and problem
 Motion commands need low, bounded latency and must **fail safe**:

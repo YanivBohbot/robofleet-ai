@@ -1,6 +1,6 @@
 # Robotics Integration
 
-> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink **Implemented** (P1-09). "Go to this point" missions, a simulated emergency stop and the robot side of the command channel **Implemented** in the simulator (2026-12-27, [ADR-0026](adr/0026-robot-command-channel.md)). Teleoperation, leases and the watchdog are Proposed (see section 4). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-27. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink **Implemented** (P1-09). "Go to this point" missions, a simulated emergency stop and the robot side of the command channel **Implemented** in the simulator (2026-12-27, [ADR-0026](adr/0026-robot-command-channel.md)). The robot side of manual driving, with its 300 ms watchdog, is **Implemented** in the simulator (2026-12-28, [ADR-0027](adr/0027-manual-driving.md)); its backend and dashboard are Proposed (see section 4). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-28. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
 
 ## 1. Staged strategy
 
@@ -26,14 +26,14 @@ flowchart TB
       TH["Thermal: first-order toward ambient + load"]
       SYS["CPU/mem/latency: seeded noise"]
       FLT["Fault injector: sensor null, motor FAULT, error codes, network drop"]
-      SAFE["Safety controller: speed limit · mission acceptance · E-stop latch<br/>Proposed (P4): watchdog · lease, sequence and expiry checks"]
+      SAFE["Safety controller: speed limit · mission acceptance · E-stop latch<br/>watchdog and speed limits of manual driving"]
       NAV["Mission executor: go to one point"]
     end
   end
   ENG --> PORT{{"TelemetrySink port"}}
   PORT --> KS["KafkaSink (runtime)"]
   PORT --> MS["InMemorySink (tests)"]
-  CH["Command channel (WebSocket, ADR-0026)"] --> SAFE
+  CH["Command channel (WebSocket, ADR-0026)<br/>expiry check, wall clock"] --> SAFE
 ```
 
 **Determinism:**
@@ -92,43 +92,50 @@ This is a simulated safety controller, not certified functional safety.
 | Command channel, robot side: expired and repeated commands are not executed (a late emergency stop is), reconnection, simulated network drop | **Implemented** in the simulator (`command_channel.py`) |
 | Command channel, backend side | See [ADR-0026](adr/0026-robot-command-channel.md) |
 | `command.*` and `mission.*` Kafka events | Proposed, with their first consumer |
-| Teleoperation, leases, sequence checks, 300 ms watchdog, acceleration limit | Proposed |
+| Manual driving, robot side: session, sequence, expiry and speed checks, 300 ms watchdog, wait after 5 s of silence, position sent back at 10 Hz | **Implemented** in the simulator (`safety.py`, `driving.py`, `driving_reports.py`, [ADR-0027](adr/0027-manual-driving.md)) |
+| Manual driving, backend routes and dashboard panel | Proposed (ADR-0027) |
+| Acceleration limit | Proposed |
+| Obstacle detection | Not planned |
 
 The robot reports a mission ended by a stop or a low battery as `FAILED` with a reason. The backend stores the same outcome (2026-12-28). `INTERRUPTED`, in the target [mission state machine](domain-model.md#5-mission-state-machine-phase-4), comes with reassignment.
 
-The teleoperation flow below is **Proposed**:
+**Manual driving** ([ADR-0027](adr/0027-manual-driving.md)). The part between the backend and the robot is defined by the contracts, and its robot side is **Implemented**. The part between the browser and the backend is **Proposed**:
 
 ```mermaid
 sequenceDiagram
-  participant UI as Operator UI
-  participant C as Control module
-  participant SC as Safety controller (in simulator)
-  participant K as Kafka (audit)
-  UI->>C: acquire lease (robot-3)
-  C-->>UI: lease_id, expires_at
-  loop every 100 ms while joystick active
-    UI->>C: MOVE v=0.5 w=0.1 seq=n expires_at=now+500ms
-    C->>C: authZ · lease · seq · expiry · limits
-    C->>SC: dispatch over the robot channel
-    SC->>SC: re-check lease/seq/expiry · clamp · geofence
-    SC-->>C: ack EXECUTED (seq=n)
-    C-->>UI: ack
+  participant UI as Operator UI (Proposed)
+  participant C as Control module (Proposed)
+  participant R as Robot in the simulator (Implemented)
+  UI->>C: take control (robot 3)
+  C->>R: command START_MANUAL (session)
+  R-->>C: command_result ACCEPTED
+  loop every 100 ms, also to stand still
+    UI->>C: speeds, session, sequence n
+    C->>C: role · holder · sequence · limits
+    C->>R: drive (session, sequence n, expires in 500 ms)
+    R->>R: session · sequence · expiry · limits
+    R-->>C: driving_state DRIVING (pose, velocity)
+    C-->>UI: last known position
   end
-  C--)K: command.* audit (via outbox)
-  Note over UI,SC: operator browser crashes
-  SC->>SC: watchdog: no command/keepalive for 300 ms, so controlled stop
-  SC-->>C: status STOPPED (watchdog)
+  Note over UI,C: the browser or the backend is lost
+  R->>R: 300 ms without a valid order: speed 0 at the next step
+  R-->>C: driving_state HALTED
+  R->>R: 5 s without a valid order: the session ends, the robot waits
+  R-->>C: driving_state ENDED (no_orders)
 ```
+
+Motion orders are not stored and never go through Kafka. Taking and releasing control are normal commands, so they are in the audit trail. A session that ends by itself (`no_orders`) is not a command.
 
 **Safety controller invariants:**
 - It runs inside the simulator process.
 - It does no I/O in the decision path.
 - It never waits on Kafka, the backend or an LLM.
 - When in doubt, it stops.
+- The watchdog counts simulation steps, never a clock.
 
-Proposed tests (with teleoperation) kill the backend and Kafka mid-teleop and assert the robot stops within the watchdog window.
+The simulator tests cut the connection while a robot is driven and check that its speed is 0 at the first step after 300 ms. Killing the backend and Kafka on the real stack is still to do, once the backend can drive.
 
-**Channel:** a WebSocket opened by the robot side to the backend, one connection for all the robots of a simulator ([ADR-0026](adr/0026-robot-command-channel.md)). Today it carries missions and the emergency stop, whose reset comes from the dashboard. A real robot must keep a physical stop and reset. In Phase 6 the same channel terminates in the Robotics Gateway, which converts commands into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
+**Channel:** a WebSocket opened by the robot side to the backend, one connection for all the robots of a simulator ([ADR-0026](adr/0026-robot-command-channel.md)). Today it carries missions and the emergency stop, whose reset comes from the dashboard. The robot also understands manual driving, which the backend does not send yet. A real robot must keep a physical stop and reset. In Phase 6 the same channel terminates in the Robotics Gateway, which converts `drive` orders into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
 
 ## 5. Stage B: Robotics Gateway (Phase 6)
 

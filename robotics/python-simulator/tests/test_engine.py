@@ -398,3 +398,76 @@ def test_a_robot_is_online_except_during_its_network_drop() -> None:
     simulation.before_step = before_step
     asyncio.run(simulation.run(100.0))
     assert offline_ms == list(range(60_000, 90_000, 50))
+
+
+def test_the_second_hook_runs_after_each_step_and_changes_no_event() -> None:
+    sink = InMemorySink()
+    simulation = Simulation(load_scenario(SCENARIO), sink, real_time_factor=0)
+    first_robot = simulation.robots[0]
+    calls: list[str] = []
+    positions_m: list[float] = []
+
+    def after_step() -> None:
+        calls.append("after")
+        positions_m.append(first_robot.state.x_m)
+
+    simulation.before_step = lambda: calls.append("before")
+    simulation.after_step = after_step
+    asyncio.run(simulation.run(10.0))
+    assert calls == ["before", "after"] * 200
+    assert positions_m[0] > 2.0  # the robot has already moved
+    assert sink.messages == _run(load_scenario(SCENARIO), 10.0).messages
+
+
+# --- manual driving (ADR-0027) ------------------------------------------------------------------
+
+SESSION_ID = UUID("019b0000-0000-7000-8000-0000000000a1")
+
+
+def _status_when_driven(linear_mps: float, angular_radps: float) -> str:
+    """The status in the telemetry while someone drives robot 1 with these speeds."""
+    sink = InMemorySink()
+    simulation = Simulation(load_scenario(SCENARIO), sink, real_time_factor=0)
+    robot = simulation.robots[0]
+    assert robot.start_manual(SESSION_ID) is None
+    sequence = itertools.count(1)
+    simulation.before_step = lambda: _assert_accepted(
+        robot.drive(SESSION_ID, next(sequence), linear_mps, angular_radps)
+    )
+    asyncio.run(simulation.run(1.0))
+    _assert_matches_the_contracts(sink)
+    _, payload = _payloads(sink, robot.robot_id, "robot.telemetry.received")[-1]
+    assert payload["velocity"] == {"linear_x_mps": linear_mps, "angular_z_radps": angular_radps}
+    status = payload["operational_status"]
+    assert isinstance(status, str)
+    return status
+
+
+def _assert_accepted(accepted: bool) -> None:
+    assert accepted
+
+
+@pytest.mark.parametrize(
+    ("linear_mps", "angular_radps", "status"),
+    [
+        (0.5, 0.0, "MOVING"),
+        (-0.5, 0.0, "MOVING"),  # in reverse
+        (0.0, -1.0, "MOVING"),  # turning on the spot
+        (0.0, 0.0, "IDLE"),
+    ],
+)
+def test_the_status_of_a_robot_driven_by_hand(
+    linear_mps: float, angular_radps: float, status: str
+) -> None:
+    assert _status_when_driven(linear_mps, angular_radps) == status
+
+
+def test_a_waiting_robot_is_idle() -> None:
+    sink = InMemorySink()
+    simulation = Simulation(load_scenario(SCENARIO), sink, real_time_factor=0)
+    robot = simulation.robots[0]
+    robot.start_manual(SESSION_ID)
+    asyncio.run(simulation.run(10.0))
+    assert robot.state.mode is Mode.WAITING
+    _, payload = _payloads(sink, robot.robot_id, "robot.telemetry.received")[-1]
+    assert payload["operational_status"] == "IDLE"

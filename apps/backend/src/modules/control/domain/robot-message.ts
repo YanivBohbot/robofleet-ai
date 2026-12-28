@@ -24,6 +24,8 @@ export const COMMAND_REJECTION_REASONS = [
   'expired',
   'invalid_command',
   'unknown_robot',
+  'manual_control_active',
+  'unknown_session',
 ] as const;
 
 export type MissionOutcome = (typeof MISSION_OUTCOMES)[number];

@@ -2,7 +2,7 @@
 // Source: schemas/robot-channel/command.v1.schema.json
 
 /**
- * Backend to robot, WebSocket event `command` (ADR-0026). The robot answers with one `command_result`. mission_id is set for START_MISSION and CANCEL_MISSION, target for START_MISSION only; the robot rejects any other combination as invalid_command.
+ * Backend to robot, WebSocket event `command` (ADR-0026). The robot answers with one `command_result`. mission_id is set for START_MISSION and CANCEL_MISSION, target for START_MISSION only, session_id for START_MANUAL and END_MANUAL only (ADR-0027); the robot rejects any other combination as invalid_command.
  */
 export interface RobotCommandV1 {
   /**
@@ -10,7 +10,7 @@ export interface RobotCommandV1 {
    */
   command_id: string;
   robot_id: string;
-  type: "START_MISSION" | "CANCEL_MISSION" | "EMERGENCY_STOP" | "RESET_EMERGENCY_STOP";
+  type: "START_MISSION" | "CANCEL_MISSION" | "EMERGENCY_STOP" | "RESET_EMERGENCY_STOP" | "START_MANUAL" | "END_MANUAL";
   /**
    * Wall-clock time after which the robot rejects the command as expired. An EMERGENCY_STOP is executed even when it is late.
    */
@@ -20,4 +20,8 @@ export interface RobotCommandV1 {
     x_m: number;
     y_m: number;
   } | null;
+  /**
+   * The manual driving session to start or to end (ADR-0027). Optional: absent means null.
+   */
+  session_id?: string | null;
 }
