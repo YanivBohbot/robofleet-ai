@@ -14,7 +14,9 @@
 >
 > **Update 2026-12-16: Kubernetes plan (Proposed).** The owner wants to learn a production-like deployment. [ADR-0021](../architecture/adr/0021-local-kubernetes-deployment.md) proposes a local kind cluster; the steps, and what each remaining phase would add and how it would plug in later, are in the [Kubernetes plan](kubernetes-plan.md).
 >
-> Phases 2, 4, 5, 6 and 8, and everything cut above, **stay Proposed**: designed (docs, ADRs, contracts) but not implemented. The simulator-restart freeze (P2-09) is fixed on 2026-12-14 ([ADR-0018](../architecture/adr/0018-producer-boot-epoch.md), producer boot epoch): a restarted simulator updates the live state at once. The demo still resets the `live:v1` keys before it starts, for a clean slate.
+> **Update 2026-12-28: missions and emergency stop (owner decision of 2026-12-27, [ADR-0026](../architecture/adr/0026-robot-command-channel.md)).** A first part of Phase 4 is **Implemented** and was run on the real stack: the direct robot command channel, the simulated emergency stop with its reset, missions to one point, and their controls in the dashboard with larger maps. Measured on the dev machine: 20 emergency stops, from the request to the robot's confirmation, median 11.5 ms and maximum 35.7 ms (target: under 300 ms). Still Proposed in Phase 4: teleoperation with leases and the watchdog, reassignment, the outbox and the `mission.*` and `command.*` Kafka events, incidents and alerts.
+>
+> The rest of Phases 4, 5, 6 and 8, and everything cut above, **stay Proposed**: designed (docs, ADRs, contracts) but not implemented. The simulator-restart freeze (P2-09) is fixed on 2026-12-14 ([ADR-0018](../architecture/adr/0018-producer-boot-epoch.md), producer boot epoch): a restarted simulator updates the live state at once. The demo still resets the `live:v1` keys before it starts, for a clean slate.
 >
 > **Change from the original brief (§22), decision A1 (see [system-design §9](../architecture/system-design.md#9-requirements-issues-and-resolutions-phase-0-analysis)):** Kafka arrives in Phase 1, so there is no throwaway HTTP ingestion. The **MVP is reached at the end of Phase 3.**
 

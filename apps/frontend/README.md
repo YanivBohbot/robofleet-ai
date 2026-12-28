@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They are display only, except the admin registration form. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They were display only, except the admin registration form, until the robot controls below. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The robot controls of the Operations view (missions and emergency stop, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)) and the larger maps were **implemented** on 2026-12-28, and run against the live stack the same day. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -56,15 +56,15 @@ The overview scrolls. At 1100 px wide or more it has a full-width summary row, t
 ```
 +-- top bar: brand + site + "Simulated fleet" | centred view pills | freshness, sim clock, avatar + role, Log out --+
 +-- Hero card (deep blue): title, Online / Average battery / Moving, AMR drawing --+  +-- 2 x 2 tiles -----------+
-+-- Floor map (2D / 3D), legend on the right --------------------------------------+  +-- Important alerts ------+
++-- Floor map (2D / 3D), legend below ----------------------------------------------+  +-- Important alerts ------+
 +-- Fleet table, filter pills All / Moving / Charging / Attention ----------------+  +-- Average battery chart -+
 +-- Robot detail ------------------------------------------------------------------+  +-- Assistant ------------+
   Simulation-only footer
 ```
 
-- The floor view has a fixed height, `clamp(340px, 100vh - 500px, 560px)`. The 2D SVG and the 3D canvas share that box, and the canvas resizes with it. At 1440 x 900 the summary row and the floor view fit on the first screen; at 1440 x 1000 the whole floor view does too (the 3D e2e test clicks robots there).
+- The floor view has a fixed height, `clamp(440px, 100vh - 300px, 820px)` (since 2026-12-28; before: 340 to 560 px). The 2D SVG and the 3D canvas share that box, and the canvas resizes with it. It fits in the window once scrolled to, but not on the first screen with the summary row: the 3D e2e test scrolls to it before it clicks a robot.
 - Because the page scrolls now, the mouse wheel over the 3D canvas zooms the camera instead of scrolling the page. Scroll beside the canvas, or use the 2D map.
-- From 820 px of panel width (a CSS container query), the legend moves beside the view.
+- The legend is under the view, so that the floor gets the whole width.
 - Under 1280 px the view pills move to their own row. Under 1100 px the page is one column and the tiles go 4 across. Under 760 px the hero drops its drawing and stacks its numbers.
 - The 3D camera frames the floor when the view mounts and on "Reset view". If the window is resized afterwards, it keeps your view, as before.
 
@@ -109,6 +109,7 @@ The redesign of 2026-12-13 follows a reference the owner liked: colourful but ca
 - **Floor map.** An SVG of the 40 x 25 m floor from [warehouse-1.yaml](../../robotics/python-simulator/scenarios/warehouse-1.yaml). The constants are copied in `src/fleet/mapGeometry.ts`.
   - Map frame REP-103: x east, y north. The y axis is flipped for SVG, and a heading arrow is drawn from `yaw_rad`.
   - Robots are coloured by operational status. A text legend is always shown, plus a dashed outline when a robot is possibly stale.
+  - The marker shows a short name, R1 to R5. The full id is in its accessible name. The selected robot has a dark ring.
   - A robot can be selected by click or with Enter or Space.
 - **3D floor view.** A "2D map / 3D view" button group (`aria-pressed`) sits next to the panel title. 3D is the default when the browser has WebGL; without it the dashboard opens on the 2D map. See [3D floor view](#3d-floor-view).
 - **Fleet table.** Connectivity, status as coloured text with a dot, and battery as a ring gauge next to the number: green from 50 %, amber under 50 %, red under 20 %. Then temperature, mission progress, and last seen on the sim clock. The selected row has an accent rule.
@@ -163,14 +164,33 @@ The top bar has the view tabs, as centred pills. Each role sees only its own tab
 
 **This is presentation, not security.** The backend's RBAC (`@Roles` on every route) is the real enforcement. Hiding the Registry tab from a non-admin is a convenience: `POST /api/v1/robots` still answers 403 to every role but `ADMIN`, and the form handles that answer too.
 
-The views only use APIs that already exist, and **they only display data**. Commands (missions, teleoperation, E-stop) are Phase 4 and not implemented, so no view has a command button, not even a disabled one. The only write in the UI is the admin's robot registration.
+The robot controls (missions, emergency stop) are in the Operations view only, and only for `ADMIN` and `FLEET_OPERATOR` (`canCommandRobots`). The other writes in the UI are the admin's robot registration and the decision on a maintenance proposal. Teleoperation is not implemented.
 
 - **Tabs.** WAI-ARIA tabs with automatic activation (`src/app/ViewTabs.tsx`): `role="tablist"`, `tab` and `tabpanel`, `aria-selected`, and a roving tabindex. Left and Right move and select, Home and End go to the first and last tab.
   - The tab is React state only. It is not mirrored in the URL: the token is in memory, so a reload logs out anyway.
   - The live snapshot is polled once, by the shell, and shared by every view. The selected robot is shared too, so a robot picked in the overview is the one Diagnostics opens on.
   - The Overview stays mounted (hidden) while another tab is shown, so the assistant conversation and the 2D/3D choice survive a tab switch. Its floor view is unmounted while hidden, so a hidden 3D canvas does not keep drawing.
 - **Overview** (all roles). The dashboard described above. The tabs are centred pills in the top bar. The observer has no tab row and sees a "Read-only access" tag there instead.
-- **Operations** (fleet operator). Robots on a mission first, then moving, then the rest, each group under its own heading (`operationsOrder` in `src/fleet/operations.ts`). It shows the mission id, mission progress, connectivity, the last-seen time and the lag, next to a compact 2D map. A plain note says commands are not available yet.
+- **Operations** (fleet operator). A large 2D floor map, the controls of the selected robot beside it, and the robots table under it: robots on a mission first, then moving, then the rest (`operationsOrder` in `src/fleet/operations.ts`). Under 1100 px everything is in one column. The robot panel is sticky, so the emergency stop stays on screen while the page scrolls.
+
+  | Drawn floor (px) | 1366 x 768 | 1920 x 1080 |
+  |---|---|---|
+  | Operations, before | 355 x 222 | 355 x 222 |
+  | Operations, now | 777 x 486 | 1226 x 766 |
+  | Overview 2D, before | 486 x 304 | 803 x 502 |
+  | Overview 2D, now | 673 x 421 | 1122 x 701 |
+
+  - **Send to a point.** With a robot selected, "Send to a point" starts the choose mode. A click on the floor, a button A to E, or the x and y fields give the target, in metres in the `map` frame. A click within 0.8 m of a named point means that point.
+    - The two fields hold the target, rounded to 0.1 m: the Send button shows exactly what is sent. A click on the map never sends anything.
+    - Escape, Cancel, or selecting another robot leaves the mode.
+    - The page coordinates go through `screenToSvg` and `svgToWorld` (`src/fleet/mapGeometry.ts`). A click outside the floor is ignored, not moved to the wall.
+  - **Follow.** The mission comes from `GET /api/v1/missions` (every second while a mission is active, every 5 s otherwise, and after each action). The progress comes from the live state, and only when both name the same mission. ASSIGNED reads "Waiting for the robot to confirm". The map shows the target and a line from the robot. "Last missions" lists the newest 8, with the reason of a failure in plain words. These times are the backend's clock in your local time, not the simulated clock.
+  - **Emergency stop.** One click, no confirmation, never disabled: every press sends a request at once, even while another request or an earlier stop still waits.
+    - The panel shows what the API answered: "Robot 1 confirmed the stop at …" (200 only), "Not confirmed: it may still be moving" (504, no answer after 5 s, or any answer in doubt), or "Not connected: nothing was sent" (503 with the backend's explanation). The last two are alerts that name their robot, and stay until dismissed, on every tab.
+    - The robot's status comes only from the live state. A press never shows a robot as stopped.
+    - TanStack Query pauses a mutation while the browser is offline and sends it later. That is turned off here (`networkMode: 'always'`): a late stop, or a late reset, would be a surprise.
+    - The reset asks for a confirmation in the page, because the robot then goes back to its patrol and moves at once. It is not a modal dialog, which would block the stop button.
+  - Code: `src/control/` (stop and reset), `src/missions/` (missions), `src/api/missions.ts`.
 
   ![Operations view](../../docs/assets/view-operations.png)
 
@@ -400,7 +420,11 @@ The unit and component tests cover:
   - the role to tabs and home tab mapping, the registry for ADMIN only, and an unknown role getting the overview only;
   - each role's tabs in the rendered app, with no tab row for the observer;
   - tab keyboard navigation (arrows, Home, End, roving tabindex), and the selected robot surviving a tab switch;
-  - Operations: the order, and no command buttons;
+  - Operations (`src/views/OperationsView.test.tsx`):
+    - the target from a map click, a named point or the fields, and nothing sent before Send;
+    - ASSIGNED, the live progress of the right mission only, the cancel, and the failure reasons;
+    - the stop: one click, never shown as stopped before the live state says so, 504 and 503, a hung request, a second press, the client timeout, and an offline browser;
+    - the reset question, and no control for a role that may not command;
   - the maintenance watchlist (`src/fleet/health.test.ts`): every threshold at its edge, charging one level lower, status and data rules, the sort order, and the rendered reasons;
   - Diagnostics: telemetry, the registry record, the raw JSON with an `<img onerror>` string rendered as text, and a 404;
   - Registry (`src/api/robots.test.ts` and the component tests):
@@ -432,6 +456,10 @@ A third Playwright test (`e2e/role-views.spec.ts`) logs in as ADMIN, so it sees 
 E2E_ADMIN_EMAIL=admin@robofleet.local E2E_ADMIN_PASSWORD=... pnpm --filter @robofleet/frontend test:e2e
 ```
 
+A fourth Playwright test (`e2e/missions.spec.ts`, same variables) moves the simulated Robot 1: it sends it to point C, stops it, waits for the E-stopped status, resets it, sends it again with a click on the map, and cancels. The robot must be online, charged and not on a mission. With `E2E_SCREENSHOTS=1` it also writes `docs/assets/view-operations.png`.
+
+The four tests passed on 2026-12-28 against the live stack, with the built dashboard (`vite preview`). On that very loaded laptop the Vite dev server was too slow: the page did not load within the 90 s limit.
+
 Playwright starts the Vite dev server itself, or reuses one already running. It has no retries, because login is rate-limited to 5 attempts per minute per IP. Traces and videos are off, so the typed password is never recorded.
 
 ## Limitations (honest status)
@@ -447,5 +475,7 @@ Playwright starts the Vite dev server itself, or reuses one already running. It 
   - Phase 1 never reports STALE or OFFLINE, so this is the only staleness signal.
 - **Simulator restarts.** Since 2026-12-14 (backlog P2-09, ADR-0018) a restarted simulator carries a newer producer boot epoch, so the worker applies its events at once. The simulator replays its scenario clock from 2026-01-01T08:00 on each run, so `last_seen_at` jumps back after a restart; until every robot has sent its first event of the new run (well under a second), the robots already on the new run look far behind the newest `last_seen_at` and can be flagged as possibly stale.
 - **The map is fixed to warehouse-1.** The floor plan is copied from the scenario, because the API does not serve site maps yet.
-- **Simulation only.** This is not a certified safety system, and the UI says so. The assistant is read-only and cannot command robots.
+- **Simulation only.** This is not a certified safety system, its emergency stop included, and the UI says so. The assistant is read-only and cannot command robots.
+- **The emergency stop needs a session.** When the 15-minute token expires, the login screen replaces the page, stop button included.
+- **Missions are drawn in the Operations view only**, not on the Overview's 2D map or in 3D.
 - **No React-specific lint rules.** `eslint-plugin-react-hooks` is not installed (no dependency without approval). Hook dependency arrays are reviewed by hand.
