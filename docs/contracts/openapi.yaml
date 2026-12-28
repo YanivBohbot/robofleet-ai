@@ -5,10 +5,10 @@ info:
   summary: REST API of the NestJS modular backend (MVP scope).
   description: |
     **Status: Proposed (Phase 0).** Endpoints are implemented in Phase 1 (auth, fleet, live state, health)
-    and Phase 2 (lifecycle history). Missions and incidents are added in Phase 4.
+    and Phase 2 (lifecycle history). Incidents are added in Phase 4.
     Implemented so far: login (P1-06), the caller's current role (`GET /auth/me`, for ADR-0020), the robot
-    registry (P1-07), the live robot state (P1-11), the emergency stop (ADR-0026) and health (P1-05). The
-    lifecycle history is still proposed.
+    registry (P1-07), the live robot state (P1-11), the emergency stop and the missions (ADR-0026) and
+    health (P1-05). The lifecycle history is still proposed.
 
     Conventions:
     - Base path `/api/v1`. JSON only. Timestamps RFC 3339 UTC. SI units with suffixes (`_m`, `_rad`, `_c`).
@@ -27,6 +27,7 @@ tags:
   - name: fleet
   - name: live-state
   - name: control
+  - name: missions
   - name: health
 paths:
   /api/v1/auth/login:
@@ -286,6 +287,96 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/missions:
+    get:
+      tags: [missions]
+      operationId: listMissions
+      summary: Missions, newest first.
+      description: Any authenticated role.
+      parameters:
+        - { name: robot_id, in: query, schema: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: Missions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Mission' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/MissionUnavailable' }
+    post:
+      tags: [missions]
+      operationId: createMission
+      summary: Send a robot to a point.
+      description: |
+        ADMIN or FLEET_OPERATOR. The robot decides last. 201 with state IN_PROGRESS when it accepted, or
+        ASSIGNED when it did not confirm within 2 seconds. A mission the robot refuses is a 409, and stays
+        in the history as FAILED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateMissionRequest' }
+      responses:
+        '201':
+          description: Mission created.
+          headers:
+            Location: { schema: { type: string }, description: Path of the mission. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Mission' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/MissionRefused' }
+        '503': { $ref: '#/components/responses/MissionUnavailable' }
+
+  /api/v1/missions/{mission_id}:
+    parameters:
+      - $ref: '#/components/parameters/MissionId'
+    get:
+      tags: [missions]
+      operationId: getMission
+      description: Any authenticated role. A mission_id that is not a UUID is a 400.
+      responses:
+        '200':
+          description: Mission.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Mission' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/MissionUnavailable' }
+
+  /api/v1/missions/{mission_id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/MissionId'
+    post:
+      tags: [missions]
+      operationId: cancelMission
+      summary: Ask the robot to give up its mission.
+      description: ADMIN or FLEET_OPERATOR, no body. On an error the state of the mission does not change.
+      responses:
+        '200':
+          description: The mission, CANCELLED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Mission' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/MissionRefused' }
+        '503': { $ref: '#/components/responses/MissionUnavailable' }
+        '504': { $ref: '#/components/responses/CommandNotConfirmed' }
+
   /health/live:
     get:
       tags: [health]
@@ -309,6 +400,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
   parameters:
+    MissionId:
+      name: mission_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     RobotId:
       name: robot_id
       in: path
@@ -390,6 +486,36 @@ components:
         mission_id: { type: [string, 'null'] }
         mission_progress_percent: { type: [number, 'null'] }
         last_seen_at: { type: [string, 'null'], format: date-time }
+    MissionTarget:
+      type: object
+      description: Destination in the map frame (REP-103). The robot refuses a point outside the warehouse.
+      required: [x_m, y_m]
+      properties:
+        x_m: { type: number }
+        y_m: { type: number }
+    CreateMissionRequest:
+      type: object
+      additionalProperties: false
+      required: [robot_id, target]
+      properties:
+        robot_id: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' }
+        target: { $ref: '#/components/schemas/MissionTarget' }
+    Mission:
+      type: object
+      description: The times are the backend's wall clock, unlike the simulated `last_seen_at` of the live state.
+      required: [mission_id, robot_id, target, state, failure_reason, created_at, started_at, ended_at]
+      properties:
+        mission_id: { type: string, format: uuid }
+        robot_id: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' }
+        target: { $ref: '#/components/schemas/MissionTarget' }
+        state: { type: string, enum: [ASSIGNED, IN_PROGRESS, COMPLETED, FAILED, CANCELLED] }
+        failure_reason:
+          description: Null unless FAILED, and null even then if the robot gave no reason.
+          type: [string, 'null']
+          enum: [outside_warehouse, emergency_stop_active, low_battery, charging_or_returning, another_mission_active, expired, invalid_command, unknown_robot, emergency_stop, not_connected, lost_by_robot, null]
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, 'null'], format: date-time, description: Null if the backend only learned the end. }
+        ended_at: { type: [string, 'null'], format: date-time }
     ConfirmedCommand:
       type: object
       required: [command_id, robot_id, result]
@@ -420,6 +546,14 @@ components:
     ConfirmedCommand:
       description: The robot confirmed that it executes the command.
       content: { application/json: { schema: { $ref: '#/components/schemas/ConfirmedCommand' } } }
+    MissionRefused:
+      description: |
+        The robot or the mission does not allow it (not ready, already on a mission, refused by the robot,
+        already ended). `detail` says why.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    MissionUnavailable:
+      description: The robot is not connected, or the database or the live state does not answer. `detail` says which.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     CommandRejected:
       description: The robot rejected the command, or a newer emergency stop replaced it. `detail` says which.
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }

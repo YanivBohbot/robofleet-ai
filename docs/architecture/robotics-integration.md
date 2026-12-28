@@ -87,14 +87,14 @@ This is a simulated safety controller, not certified functional safety.
 |---|---|
 | Emergency stop latch: speeds at 0 from the next step until the reset, in every mode | **Implemented** in the simulator (`safety.py`) |
 | Speed limit applied to every motion | **Implemented** in the simulator |
-| "Go to this point" missions: accepted or refused locally, cancelled, failed on a stop or a low battery | **Implemented** in the simulator |
+| "Go to this point" missions: accepted or refused locally, cancelled, failed on a stop or a low battery | **Implemented** in the simulator; stored and followed by the backend |
 | Geofence | **Partly implemented**: a destination outside the warehouse is refused, and the robot model never leaves the map. No finer zones |
 | Command channel, robot side: expired and repeated commands are not executed (a late emergency stop is), reconnection, simulated network drop | **Implemented** in the simulator (`command_channel.py`) |
 | Command channel, backend side | See [ADR-0026](adr/0026-robot-command-channel.md) |
 | `command.*` and `mission.*` Kafka events | Proposed, with their first consumer |
 | Teleoperation, leases, sequence checks, 300 ms watchdog, acceleration limit | Proposed |
 
-The robot reports a mission ended by a stop or a low battery as `FAILED` with a reason. That is the robot's own outcome: how the platform maps it to the [mission state machine](domain-model.md#5-mission-state-machine-phase-4), where these cases are `INTERRUPTED`, is decided with the backend module.
+The robot reports a mission ended by a stop or a low battery as `FAILED` with a reason. The backend stores the same outcome (2026-12-28). `INTERRUPTED`, in the target [mission state machine](domain-model.md#5-mission-state-machine-phase-4), comes with reassignment.
 
 The teleoperation flow below is **Proposed**:
 

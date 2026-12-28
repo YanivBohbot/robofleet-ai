@@ -1,6 +1,6 @@
 # Domain Model
 
-> **Status:** Proposed (Phase 0). Robot and connectivity are built in Phases 1–2. Mission, command, lease and incident are built in Phase 4. Last updated 2026-12-06.
+> **Status:** Proposed (Phase 0). Robot and connectivity are built in Phases 1–2. Mission, command, lease and incident are built in Phase 4; a subset of the mission state machine is **implemented** (section 5). Last updated 2026-12-28.
 
 ## 1. Bounded contexts
 
@@ -102,6 +102,17 @@ Only ONLINE↔OFFLINE transitions emit lifecycle events. STALE is visible in the
 `IDLE · MOVING · EXECUTING_MISSION · CHARGING · ERROR · EMERGENCY_STOPPED · MAINTENANCE`. A change emits `robot.status.changed`. The worker detects it by comparing the status with the previous live state.
 
 ## 5. Mission state machine (Phase 4)
+
+**Implemented** (2026-12-28, [ADR-0026](adr/0026-robot-command-channel.md)), in `apps/backend/src/modules/mission`: a mission is created for a chosen robot, so it starts `ASSIGNED`.
+
+| From | To |
+|---|---|
+| `ASSIGNED` | `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED` (the robot's start confirmation can be lost, so every end is possible) |
+| `IN_PROGRESS` | `COMPLETED`, `FAILED`, `CANCELLED` |
+
+The last three are final. An emergency stop or a low battery makes the mission `FAILED`, with a reason. A disconnected robot keeps its mission: it finishes alone, and its next `hello` repairs the state. `version` increases at each change.
+
+**Still Proposed:** `CREATED`, `INTERRUPTED`, reassignment, priorities, and the `mission.*` events with their outbox. The full target:
 
 ```mermaid
 stateDiagram-v2

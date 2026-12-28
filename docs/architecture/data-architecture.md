@@ -1,6 +1,6 @@
 # Data Architecture
 
-> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), the telemetry worker writes the Redis `live:v1` keys (P1-10), and the backend reads them read-only (P1-11). The MongoDB `telemetry` history store and its writer user exist (Phase 2 step H1, 2026-12-17), and the worker writes every valid event to it in batches before it commits (step H2, 2026-12-17). The `control.commands` table exists (ADR-0026, 2026-12-27). Last updated 2026-12-27. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
+> **Status:** Proposed (Phase 0), partly implemented: the `identity.users` and `fleet.robots` tables exist (P1-06, P1-07), the telemetry worker writes the Redis `live:v1` keys (P1-10), and the backend reads them read-only (P1-11). The MongoDB `telemetry` history store and its writer user exist (Phase 2 step H1, 2026-12-17), and the worker writes every valid event to it in batches before it commits (step H2, 2026-12-17). The `control.commands` and `mission.missions` tables exist (ADR-0026, 2026-12-28). Last updated 2026-12-28. Decision record: [ADR-0007](adr/0007-data-ownership-and-stores.md).
 
 ## 1. Ownership: one writer per store
 
@@ -9,7 +9,8 @@
 | Postgres schema `identity` | backend `auth` module | — | users, roles, password hashes | durable |
 | Postgres schema `fleet` | backend `fleet` module | — | robots (**implemented**, P1-07); sites, `robot_lifecycle_events`, `processed_events` (proposed) | durable |
 | Postgres schema `control` | backend `control` module | — | `commands` (**implemented**, [ADR-0026](adr/0026-robot-command-channel.md)): every command sent to a robot, who asked, when, and the result; teleoperation sessions and leases (proposed) | durable; retained ≥ 1 year (proposed) |
-| Postgres `mission`, `incident`, `outbox` (P4) | owning module | — | missions, incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
+| Postgres schema `mission` | backend `mission` module | — | `missions` (**implemented**, [ADR-0026](adr/0026-robot-command-channel.md)): who asked, target, state, times. A partial unique index allows one active mission per robot | durable; retained ≥ 1 year (proposed) |
+| Postgres `incident`, `outbox` (P4) | owning module | — | incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
 | MongoDB db `telemetry` (P2) | telemetry-worker, as `telemetry_writer` (custom role `telemetry_samples_writer`: `insert` on `telemetry.samples` only). Created by its setup command `robofleet-telemetry-worker-db` (**implemented**, H1); the batched samples writes (**implemented**, H2) | analytics (read-only user, P4+) | time-series `samples` (**implemented**, written since H2); `diagnostics` documents (proposed) | TTL 30 days on `ingested_at` (`TELEMETRY_HISTORY_TTL_S`, implemented) |
 | Postgres schema `fleet_agent` | fleet agent's `robofleet-fleet-agent-db` (migrations, seed) | fleet agent (`fleet_agent_reader`: SELECT on `maintenance_event` only) | FICTIONAL maintenance events | durable (demo data) |
 | Local directory `FLEET_AGENT_MEMORY_DIR` (default `.fleet-agent-memory/`, gitignored) | fleet agent (Strands `SnapshotSessionManager` on `LocalFileStorage`, ADR-0019) | fleet agent only | one JSON conversation snapshot per user (hash of the JWT `sub`) | never purged automatically; delete the directory to forget |

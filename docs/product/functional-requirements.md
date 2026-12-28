@@ -1,6 +1,6 @@
 # Functional Requirements
 
-> **Status:** Proposed (Phase 0). Each requirement carries its delivery phase. Last updated 2026-12-06.
+> **Status:** Proposed (Phase 0). Each requirement carries its delivery phase. Last updated 2026-12-28.
 > IDs are stable. Backlog stories reference them ([backlog.md](../roadmap/backlog.md)).
 
 ## FR-FLT: Fleet management
@@ -36,6 +36,8 @@
 | FR-RT-03 | Camera feeds through WebRTC (Gazebo virtual camera). Raw video never goes through Kafka. | 6 |
 
 ## FR-MIS: Missions
+
+> **Status (2026-12-28, [ADR-0026](../architecture/adr/0026-robot-command-channel.md)):** partly **implemented** in the backend. FR-MIS-01: one target point, no type, priority, zone or waypoints. FR-MIS-02: the operator chooses the robot, and the checks are done. FR-MIS-03: without CREATED and INTERRUPTED. FR-MIS-04: cancel only, no reassignment. FR-MIS-05: the `missions` and `commands` tables. The rest is Proposed.
 
 | ID | Requirement | Phase |
 |---|---|---|
