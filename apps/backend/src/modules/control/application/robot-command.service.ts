@@ -55,13 +55,20 @@ export class RobotCommandService {
   /**
    * Throws UnknownRobotError when the robot is not registered, and CommandNotSentError when the
    * database is down (never for an EMERGENCY_STOP to a connected robot).
+   *
+   * A caller that awaits anything before it calls `send` reads `stopCount` first and passes it here.
+   * Otherwise a stop requested during that wait would not drop the command.
    */
-  async send(robotId: string, command: RobotCommand, requestedBy: string): Promise<CommandOutcome> {
+  async send(
+    robotId: string,
+    command: RobotCommand,
+    requestedBy: string,
+    stopCountAtRequest = this.stopCount(robotId),
+  ): Promise<CommandOutcome> {
     // Before any await: the order of the requests decides, not the speed of the database.
     if (command.type === 'EMERGENCY_STOP') {
       this.stopCounts.set(robotId, this.stopCount(robotId) + 1);
     }
-    const stopCountAtRequest = this.stopCount(robotId);
     if (this.connections.holderOf(robotId) === undefined) {
       // A connected robot was checked by its hello, so stopping it needs no database lookup.
       await this.checkRegistered(robotId, command, requestedBy);
@@ -117,7 +124,8 @@ export class RobotCommandService {
     waiting.finish(result === 'ACCEPTED' ? { commandId, result } : { commandId, result, reason });
   }
 
-  private stopCount(robotId: string): number {
+  /** How many emergency stops were requested for this robot since the backend started. */
+  stopCount(robotId: string): number {
     return this.stopCounts.get(robotId) ?? 0;
   }
 

@@ -65,7 +65,8 @@ export interface CommandRepository {
 }
 
 /**
- * Told about what robots report on the channel. The missions module will implement it (PR 3).
+ * Told about what robots report on the channel. The mission module implements it
+ * (src/wiring/robot-missions.ts).
  * Each call is awaited, one at a time per connection. If it throws, the same call is repeated every
  * few seconds until it succeeds or the connection closes, and the next ones wait. So a call must:
  * - be safe to repeat;

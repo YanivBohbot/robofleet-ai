@@ -21,6 +21,8 @@ import { createPrismaClient } from '../src/infrastructure/prisma/prisma.module';
 import { PrismaCommandRepository } from '../src/modules/control/adapters/prisma-command.repository';
 import { PrismaRobotRepository } from '../src/modules/fleet/adapters/prisma-robot.repository';
 import type { Robot } from '../src/modules/fleet/domain/robot';
+import { PrismaMissionRepository } from '../src/modules/mission/adapters/prisma-mission.repository';
+import type { Mission } from '../src/modules/mission/domain/mission';
 import { RobotClient, eventually } from './fakes/robot-client';
 
 const APP_ROOT = join(__dirname, '..');
@@ -241,7 +243,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
     });
   });
 
-  describe('schemas (identity, fleet, control) and seed', () => {
+  describe('schemas (identity, fleet, control, mission) and seed', () => {
     it('matches prisma/schema.prisma after the committed migrations (no drift)', async () => {
       const diff = await runNode(
         [
@@ -966,6 +968,204 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
             (c) => !['hgetall', 'info', 'config|resetstat', 'ping'].includes(c ?? ''),
           ),
         ).toEqual([]);
+      });
+    });
+
+    describe('missions', () => {
+      const [R2, R3] = ['rbt-sim-amr-0002', 'rbt-sim-amr-0003'] as const;
+      let worker: ReturnType<typeof createClient>;
+      let database: Client;
+
+      const backendEnv = () => ({
+        DATABASE_URL: databaseUrl,
+        REDIS_URL: `redis://${ipv4(redis.getHost())}:${String(redis.getPort())}`,
+        REDIS_PASSWORD,
+        JWT_SECRET,
+      });
+
+      function mission(missionId: string, robotId: string): Mission {
+        return {
+          missionId,
+          robotId,
+          target: { xM: 30, yM: 20.5 },
+          state: 'ASSIGNED',
+          failureReason: null,
+          requestedBy: '11111111-1111-4111-8111-111111111111',
+          createdAt: new Date(),
+          startedAt: null,
+          endedAt: null,
+        };
+      }
+
+      /** A simulator that accepts every command, connected and known to this backend. */
+      async function connectRobot(to: RunningBackend, robotId: string): Promise<RobotClient> {
+        const url = `${to.baseUrl.replace('http', 'ws')}/api/v1/robot-channel`;
+        const robot = await RobotClient.connect(url, simulator);
+        robot.answer = { result: 'ACCEPTED', reason: null };
+        const alreadyLogged = to.logs.length;
+        robot.hello(robotId);
+        await eventually(() =>
+          to.logs.slice(alreadyLogged).find((l) => String(l.msg).startsWith('Robots connected')),
+        );
+        return robot;
+      }
+
+      function createMission(on: RunningBackend, robotId: string) {
+        return fetch(`${on.baseUrl}/api/v1/missions`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ robot_id: robotId, target: { x_m: 30, y_m: 20.5 } }),
+        });
+      }
+
+      beforeAll(async () => {
+        const env = backendEnv();
+        worker = createClient({ url: env.REDIS_URL, password: REDIS_PASSWORD });
+        await worker.connect();
+        for (const robotId of [R2, R3]) {
+          await worker.hSet(`live:v1:robot:${robotId}`, {
+            connectivity: 'ONLINE',
+            operational_status: 'IDLE',
+            battery_percentage: '80',
+            charging: 'false',
+            last_seen_at: '2026-12-28T10:00:00.000Z',
+            last_sequence: '1',
+            updated_at: '2026-12-28T10:00:00.000Z',
+          });
+        }
+        database = new Client({ connectionString: databaseUrl });
+        await database.connect();
+      });
+
+      afterAll(async () => {
+        worker.destroy();
+        await database.end();
+      });
+
+      it('starts one of two missions requested at once, stores it, and cancels it', async () => {
+        const robot = await connectRobot(backend, R2);
+        try {
+          const responses = await Promise.all([
+            createMission(backend, R2),
+            createMission(backend, R2),
+          ]);
+
+          expect(responses.map((r) => r.status).sort()).toEqual([201, 409]);
+          const created = (await responses.find((r) => r.status === 201)?.json()) as {
+            mission_id: string;
+          };
+          expect(created).toMatchObject({ state: 'IN_PROGRESS', target: { x_m: 30, y_m: 20.5 } });
+          expect(robot.commands.map((c) => c.type)).toEqual(['START_MISSION']);
+
+          const cancelled = await call('POST', `/missions/${created.mission_id}/cancel`, admin);
+          expect(cancelled.status).toBe(200);
+          const { rows } = await database.query(
+            `SELECT state, version, failure_reason, ended_at IS NOT NULL AS ended
+             FROM mission.missions WHERE mission_id = $1`,
+            [created.mission_id],
+          );
+          // ASSIGNED (1), IN_PROGRESS (2), CANCELLED (3).
+          expect(rows).toEqual([
+            { state: 'CANCELLED', version: 3, failure_reason: null, ended: true },
+          ]);
+        } finally {
+          await robot.disconnect();
+        }
+      });
+
+      it('closes, from the hello, a mission that ended while the backend restarted', async () => {
+        const before = await startBackend(backendEnv());
+        let missionId: string;
+        try {
+          const robot = await connectRobot(before, R3);
+          const created = await createMission(before, R3);
+          expect(created.status).toBe(201);
+          missionId = ((await created.json()) as { mission_id: string }).mission_id;
+          // The backend dies, with the connection.
+          const closed = robot.closed();
+          await stopBackend(before.child);
+          await closed;
+        } finally {
+          await stopBackend(before.child);
+        }
+
+        const after = await startBackend(backendEnv());
+        try {
+          const url = `${after.baseUrl.replace('http', 'ws')}/api/v1/robot-channel`;
+          const robot = await RobotClient.connect(url, simulator);
+          robot.send('hello', {
+            robots: [
+              {
+                robot_id: R3,
+                emergency_stopped: false,
+                active_mission_id: null,
+                last_mission: { mission_id: missionId, outcome: 'COMPLETED', reason: null },
+              },
+            ],
+          });
+
+          const row = await eventually(async () => {
+            const { rows } = await database.query<{ state: string }>(
+              'SELECT state FROM mission.missions WHERE mission_id = $1',
+              [missionId],
+            );
+            return rows[0]?.state === 'IN_PROGRESS' ? undefined : rows[0];
+          });
+          expect(row).toEqual({ state: 'COMPLETED' });
+          await robot.disconnect();
+        } finally {
+          await stopBackend(after.child);
+        }
+      });
+
+      describe('Prisma mission repository', () => {
+        const FIRST = '0193b0a0-0000-7000-8000-0000000000a1';
+        const SECOND = '0193b0a0-0000-7000-8000-0000000000a2';
+        let prisma: ReturnType<typeof createPrismaClient>;
+        let repository: PrismaMissionRepository;
+
+        beforeAll(() => {
+          prisma = createPrismaClient(databaseUrl);
+          repository = new PrismaMissionRepository(prisma);
+        });
+        beforeEach(() => database.query("DELETE FROM mission.missions WHERE robot_id = 'rbt-db'"));
+        afterAll(() => prisma.$disconnect());
+
+        it('refuses a second active mission of a robot, whatever writes it (partial index)', async () => {
+          await repository.create(mission(FIRST, 'rbt-db'));
+
+          await expect(repository.create(mission(SECOND, 'rbt-db'))).rejects.toMatchObject({
+            name: 'RobotBusyError',
+          });
+          await expect(
+            database.query(
+              `INSERT INTO mission.missions
+                 (mission_id, robot_id, target_x_m, target_y_m, state, requested_by, created_at)
+               VALUES ($1, 'rbt-db', 0, 0, 'IN_PROGRESS', $1, now())`,
+              [SECOND],
+            ),
+          ).rejects.toMatchObject({ constraint: 'missions_one_active_per_robot' });
+
+          await repository.change(FIRST, ['ASSIGNED'], { state: 'FAILED', endedAt: new Date() });
+          await repository.create(mission(SECOND, 'rbt-db'));
+          expect(await repository.findActive(['rbt-db', R2])).toMatchObject([
+            { missionId: SECOND, target: { xM: 30, yM: 20.5 } },
+          ]);
+        });
+
+        it('lets only one of two concurrent writers end a mission', async () => {
+          await repository.create(mission(FIRST, 'rbt-db'));
+          const from = ['ASSIGNED', 'IN_PROGRESS'] as const;
+
+          const results = await Promise.all([
+            repository.change(FIRST, from, { state: 'COMPLETED', endedAt: new Date() }),
+            repository.change(FIRST, from, { state: 'CANCELLED', endedAt: new Date() }),
+          ]);
+
+          const winner = results.find((result) => result !== null);
+          expect(results.filter((result) => result === null)).toHaveLength(1);
+          expect(await repository.find(FIRST)).toEqual(winner);
+        });
       });
     });
   });

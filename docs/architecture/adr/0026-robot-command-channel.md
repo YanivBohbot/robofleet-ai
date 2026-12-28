@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner, 2026-12-27: Phase 4 plan approved)
 - **Date:** 2026-12-27
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** Phase 4 (subset): missions and emergency stop. Manual driving stays Proposed
+- **Implementation:** Phase 4 (subset): the command channel, the emergency stop and missions are implemented in the simulator and the backend (2026-12-28). Manual driving stays Proposed
 - **Related:** [ADR-0008](0008-control-plane-and-safety-controller.md) (separate control plane; this ADR picks the channel it left open), [ADR-0011](0011-security-model.md) (login), [ADR-0018](0018-producer-boot-epoch.md) (restarted simulator)
 
 ## Context and problem
