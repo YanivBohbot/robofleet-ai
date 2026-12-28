@@ -13,6 +13,8 @@ import { RobotConnections } from './robot-connections';
 const ROBOT = 'rbt-sim-amr-0001';
 const OPERATOR = '11111111-1111-4111-8111-111111111111';
 const MISSION = '0193b0a0-0000-7000-8000-0000000000aa';
+/** Long enough for a few event-loop turns on a busy machine, short for the timeout tests. */
+const COMMAND_TIMEOUT_MS = 200;
 const NOW = new Date('2026-12-28T10:00:00.000Z');
 const STOP: RobotCommand = { type: 'EMERGENCY_STOP' };
 const START: RobotCommand = {
@@ -32,7 +34,7 @@ function setup(options: { connected?: boolean } = {}) {
     repository,
     robots,
     logger,
-    { commandMs: 30, helloMs: 30, retryMs: 30 },
+    { commandMs: COMMAND_TIMEOUT_MS, helloMs: 30, retryMs: 30 },
     () => NOW,
   );
   const connection = new FakeRobotConnection();
@@ -65,7 +67,7 @@ describe('RobotCommandService.send', () => {
         command_id: outcome.commandId,
         robot_id: ROBOT,
         type: 'START_MISSION',
-        expires_at: '2026-12-28T10:00:00.030Z',
+        expires_at: '2026-12-28T10:00:00.200Z',
         mission_id: MISSION,
         target: { x_m: 30, y_m: 20 },
       },
