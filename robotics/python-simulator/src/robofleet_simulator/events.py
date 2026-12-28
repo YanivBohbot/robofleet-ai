@@ -40,7 +40,30 @@ def _status(robot: Robot) -> str:
         return "CHARGING"
     if robot.mission is not None:
         return "EXECUTING_MISSION"
-    return "MOVING" if robot.state.linear_mps > 0.01 else "IDLE"
+    if abs(robot.state.linear_mps) > 0.01:
+        return "MOVING"
+    # Only when driven by hand: a robot that turns on the spot during its patrol stays IDLE.
+    is_turning = robot.driving is not None and abs(robot.state.angular_radps) > 0.01
+    return "MOVING" if is_turning else "IDLE"
+
+
+def pose(robot: Robot) -> Json:
+    """`Pose2D` of the contracts."""
+    s = robot.state
+    return {
+        "frame_id": "map",
+        "x_m": _round(s.x_m, 4),
+        "y_m": _round(s.y_m, 4),
+        "yaw_rad": max(-_YAW_LIMIT, min(_YAW_LIMIT, _round(s.yaw_rad, 6))),
+    }
+
+
+def velocity(robot: Robot) -> Json:
+    """`Twist2D` of the contracts."""
+    return {
+        "linear_x_mps": _round(robot.state.linear_mps, 4),
+        "angular_z_radps": _round(robot.state.angular_radps, 4),
+    }
 
 
 def _mission(robot: Robot) -> Json | None:
@@ -131,20 +154,8 @@ class EventFactory:
             "robot_id": robot.robot_id,
             **self._boot(),
             "sequence": self.next_sequence(robot.robot_id),
-            "pose": None
-            if Sensor.pose in faulted
-            else {
-                "frame_id": "map",
-                "x_m": _round(s.x_m, 4),
-                "y_m": _round(s.y_m, 4),
-                "yaw_rad": max(-_YAW_LIMIT, min(_YAW_LIMIT, _round(s.yaw_rad, 6))),
-            },
-            "velocity": None
-            if Sensor.velocity in faulted
-            else {
-                "linear_x_mps": _round(s.linear_mps, 4),
-                "angular_z_radps": _round(s.angular_radps, 4),
-            },
+            "pose": None if Sensor.pose in faulted else pose(robot),
+            "velocity": None if Sensor.velocity in faulted else velocity(robot),
             "acceleration_mps2": _round(s.acceleration_mps2, 4),
             "battery": {
                 "percentage": battery,

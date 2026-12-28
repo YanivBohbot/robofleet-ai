@@ -1,11 +1,14 @@
 """Command channel: one WebSocket to the backend for all the robots of this simulator (ADR-0026).
 
 The backend sends commands, and the robots answer and report the end of their missions. Commands
-never use Kafka. The simulation never waits for this channel: `before_step` only puts messages in
-a queue, and commands run on the same event loop, between two steps. Without a backend the robots
-go on, and an emergency stop holds.
+never use Kafka. The simulation never waits for this channel: `before_step` and `after_step` only
+put messages in a queue, and commands run on the same event loop, between two steps. Without a
+backend the robots go on, an emergency stop holds, and a robot driven by hand stops by itself.
+
+The backend also sends `drive` orders to a robot driven by hand (ADR-0027). They have no answer.
 
 After a cut nothing is sent again: the `hello` of the next connection tells the current state.
+The only exception is the end of a driving session, which `hello` does not tell.
 """
 
 import asyncio
@@ -15,17 +18,19 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, field_validator
+from pydantic import AfterValidator, BaseModel, Field, RootModel
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus
 from websockets.frames import CloseCode
 
 from robofleet_contracts.robot_channel.command_result_v1_schema import Reason
 from robofleet_contracts.robot_channel.command_v1_schema import RobotCommandV1, Type
+from robofleet_contracts.robot_channel.drive_v1_schema import RobotDriveV1
 
+from .driving_reports import DrivingReports
 from .ids import unix_ms
 from .logs import get_logger
 from .registration import AccessToken, RegistrationError, Sleep
@@ -58,17 +63,25 @@ _websocket_log = get_logger("command_channel.websocket")
 _websocket_log.setLevel(logging.WARNING)
 
 
+def _with_a_real_expiry[Data: (RobotCommandV1, RobotDriveV1)](data: Data) -> Data:
+    datetime.fromisoformat(data.expires_at.root)  # the contract's pattern allows Feb 30
+    return data
+
+
 class _CommandMessage(BaseModel):
-    """The only message the backend sends."""
-
     event: Literal["command"]
-    data: RobotCommandV1
+    data: Annotated[RobotCommandV1, AfterValidator(_with_a_real_expiry)]
 
-    @field_validator("data")
-    @classmethod
-    def _expiry_is_a_real_date(cls, command: RobotCommandV1) -> RobotCommandV1:
-        datetime.fromisoformat(command.expires_at.root)  # the contract's pattern allows Feb 30
-        return command
+
+class _DriveMessage(BaseModel):
+    event: Literal["drive"]
+    data: Annotated[RobotDriveV1, AfterValidator(_with_a_real_expiry)]
+
+
+class _BackendMessage(RootModel[_CommandMessage | _DriveMessage]):
+    """Everything the backend may send."""
+
+    root: Annotated[_CommandMessage | _DriveMessage, Field(discriminator="event")]
 
 
 class _DirectConnection(connect):
@@ -105,6 +118,7 @@ class CommandChannel:
         login: Callable[[], Awaitable[AccessToken]],
         is_online: Callable[[str], bool],
         wall_clock_ms: Callable[[], int],
+        dt_ms: int,
         monotonic_s: Callable[[], float] = time.monotonic,
         sleep: Sleep = asyncio.sleep,
         open_connection: OpenConnection = open_connection,
@@ -125,6 +139,8 @@ class CommandChannel:
         self._reported_missions: dict[str, Mission | None] = {}
         self._answers: dict[UUID, str | None] = {}
         self._started_missions: dict[UUID, None] = {}
+        self._started_sessions: dict[UUID, None] = {}
+        self._driving = DrivingReports(send=self._send, monotonic_s=monotonic_s, dt_ms=dt_ms)
 
     async def run(self) -> None:
         """Keep a connection open until this task is cancelled."""
@@ -154,6 +170,18 @@ class CommandChannel:
         self._say_hello(back)
         self._report_finished_missions()
 
+    def after_step(self) -> None:
+        """Called by the engine after each step. It never waits."""
+        self._driving.log_halts()
+        self._driving.send_ends(self._reachable_robots())
+        self._driving.send_states(self._reachable_robots())
+
+    def _reachable_robots(self) -> list[Robot]:
+        """The robots that can send something now."""
+        if self._outbox is None:
+            return []
+        return [robot for robot_id, robot in self._robots.items() if robot_id not in self._in_drop]
+
     def _wait_before(self, attempt: int) -> float:
         now_s = self._monotonic_s()
         wait_s = WAITS_S[min(attempt, len(WAITS_S) - 1)]
@@ -179,7 +207,7 @@ class CommandChannel:
             self._say_hello([r for i, r in self._robots.items() if i not in self._in_drop])
             sender = asyncio.create_task(_send_all(websocket, self._outbox))
             try:
-                await self._receive_commands(websocket)
+                await self._receive_messages(websocket)
             except asyncio.CancelledError:
                 await websocket.close()  # the end of the run is a normal close, not an error
                 raise
@@ -188,21 +216,34 @@ class CommandChannel:
                 sender.cancel()
                 await asyncio.wait([sender])
 
-    async def _receive_commands(self, websocket: ClientConnection) -> None:
+    async def _receive_messages(self, websocket: ClientConnection) -> None:
         async for message in websocket:
             try:
-                command = _CommandMessage.model_validate_json(message).data
+                data = _BackendMessage.model_validate_json(message).root.data
             except ValueError:
                 _log.error("invalid message from the backend, closing the connection")
                 await websocket.close(CloseCode.POLICY_VIOLATION, "invalid message")
                 return
-            self._handle(command)
+            if data.robot_id.root in self._in_drop:
+                continue  # it never reached the robot: no answer, and nothing to remember
+            if isinstance(data, RobotDriveV1):
+                self._drive(data)
+            else:
+                self._handle(data)
+
+    def _drive(self, order: RobotDriveV1) -> None:
+        """One motion order. A bad or late one is ignored, so the robot stops by itself."""
+        robot = self._robots.get(order.robot_id.root)
+        if robot is None or self._is_late(order):
+            return
+        self._driving.log_halts()  # before this order moves the robot again
+        session_id = UUID(order.session_id.root)
+        if robot.drive(session_id, order.sequence, order.linear_mps, order.angular_radps):
+            self._driving.order_accepted(robot)
 
     def _handle(self, command: RobotCommandV1) -> None:
-        if command.robot_id.root in self._in_drop:
-            return  # it never reached the robot, so there is no answer and nothing to remember
         # Order: what ended before the command, the answer, then what the command ended.
-        self._report_finished_missions()
+        self._report_what_ended()
         reason = self._answer(command)
         self._send(
             "command_result",
@@ -213,7 +254,11 @@ class CommandChannel:
                 "reason": reason,
             },
         )
+        self._report_what_ended()
+
+    def _report_what_ended(self) -> None:
         self._report_finished_missions()
+        self._driving.send_ends(self._reachable_robots())
 
     def _answer(self, command: RobotCommandV1) -> str | None:
         """Why the command is rejected, or None. A repeated command gets its first answer."""
@@ -230,7 +275,12 @@ class CommandChannel:
         if command.type is not Type.EMERGENCY_STOP and self._is_late(command):
             return Reason.expired
         mission_id = None if command.mission_id is None else UUID(command.mission_id.root)
+        session_id = None if command.session_id is None else UUID(command.session_id.root)
         target = command.target
+        if session_id is not None:
+            if mission_id is None and target is None:
+                return self._execute_manual(robot, command.type, session_id)
+            return Reason.invalid_command
         no_details = mission_id is None and target is None
         match command.type:
             case Type.START_MISSION if mission_id is not None and target is not None:
@@ -254,8 +304,26 @@ class CommandChannel:
             _remember(self._started_missions, mission_id, None)
         return refusal
 
-    def _is_late(self, command: RobotCommandV1) -> bool:
-        return self._wall_clock_ms() > unix_ms(datetime.fromisoformat(command.expires_at.root))
+    def _execute_manual(self, robot: Robot, type_: Type, session_id: UUID) -> str | None:
+        """The two commands that carry a session."""
+        match type_:
+            case Type.START_MANUAL:
+                return self._start_manual(robot, session_id)
+            case Type.END_MANUAL:
+                return robot.end_manual(session_id)
+        return Reason.invalid_command
+
+    def _start_manual(self, robot: Robot, session_id: UUID) -> str | None:
+        is_current = robot.driving is not None and robot.driving.session_id == session_id
+        if session_id in self._started_sessions and not is_current:
+            return Reason.invalid_command  # it already ended, or another robot has it
+        refusal = robot.start_manual(session_id)
+        if refusal is None:
+            _remember(self._started_sessions, session_id, None)
+        return refusal
+
+    def _is_late(self, message: RobotCommandV1 | RobotDriveV1) -> bool:
+        return self._wall_clock_ms() > unix_ms(datetime.fromisoformat(message.expires_at.root))
 
     def _say_hello(self, robots: list[Robot]) -> None:
         if not robots:

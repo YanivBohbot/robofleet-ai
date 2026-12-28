@@ -78,6 +78,7 @@ async def _run_with_channel(
 ) -> RunStats:
     """The channel is a separate task, so losing the backend never stops the simulation."""
     simulation.before_step = channel.before_step
+    simulation.after_step = channel.after_step
     channel_task = asyncio.create_task(channel.run(), name="command-channel")
     try:
         return await simulation.run(duration_s)
@@ -155,6 +156,7 @@ async def run_kafka_mode(
             login=channel_login,
             is_online=simulation.is_online,
             wall_clock_ms=wall_clock_ms,
+            dt_ms=scenario.dt_ms,
             sleep=sleep,
             open_connection=open_channel,
         )
