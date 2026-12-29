@@ -670,3 +670,70 @@ def test_events_without_a_boot_epoch_keep_the_plain_sequence_guard() -> None:
         Outcome.APPLIED,
         Outcome.STALE,
     ]
+
+
+# --- budgets: a slow commit, a slow poll ---------------------------------------------------------
+
+
+def test_a_failed_commit_waits_for_the_usual_cadence_instead_of_every_record() -> None:
+    # A commit can take up to the consumer's call deadline (60 s) to fail: one attempt after each
+    # record would add up past max.poll.interval.ms.
+    now = 0.0
+    consumer = FakeConsumer(
+        [[record(telemetry_event(sequence=n + 1), n) for n in range(10)]],
+    )
+    consumer.fail_commits = 100
+    store = FakeStore()
+    options = WorkerOptions(commit_every_records=5, commit_interval_s=3600.0)
+    worker = TelemetryWorker(
+        consumer,
+        _processor(store),
+        history=FakeHistory(),
+        dead_letters=FakeDeadLetters(),
+        stop=asyncio.Event(),
+        options=options,
+        monotonic=lambda: now,
+    )
+
+    asyncio.run(_run_until_drained(worker, consumer))
+
+    # After the 5th and the 10th record, then the shutdown commit: not once per record.
+    assert 100 - consumer.fail_commits == 3
+
+
+def test_the_worker_beats_after_a_long_poll_too() -> None:
+    # A poll can last as long as a commit made in its revoke callback. The batch after it has its
+    # own worst case, so the two must not add up in one health-file age.
+    now = 0.0
+    beats: list[float] = []
+
+    class TimedHealth(FakeHealth):
+        async def beat(self) -> None:
+            beats.append(now)
+
+    async def slow_poll() -> None:
+        nonlocal now
+        now += 60.0
+
+    def slow_write(_update: LiveUpdate) -> None:
+        nonlocal now
+        now += 100.0
+
+    store = FakeStore()
+    store.on_apply = slow_write
+    consumer = FakeConsumer([[record(telemetry_event(sequence=1), 0)]])
+    consumer.before_batch = {0: slow_poll}
+    worker = TelemetryWorker(
+        consumer,
+        _processor(store),
+        history=FakeHistory(),
+        dead_letters=FakeDeadLetters(),
+        stop=asyncio.Event(),
+        options=WorkerOptions(),
+        health=TimedHealth(),
+        monotonic=lambda: now,
+    )
+
+    asyncio.run(_run_until_drained(worker, consumer))
+
+    assert beats[:3] == [0.0, 60.0, 160.0]

@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,7 +33,7 @@ from typing import Any, cast
 
 import pytest
 import redis
-from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
+from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic  # type: ignore[attr-defined]
 from jsonschema import Draft202012Validator
 from pymongo import MongoClient
@@ -70,6 +71,7 @@ from robofleet_telemetry_worker.kafka_consumer import (
     TELEMETRY_TOPIC,
     KafkaTelemetryConsumer,
     consumer_config,
+    kafka_answers,
 )
 from robofleet_telemetry_worker.liveness import LivenessSettings, LivenessTracker
 from robofleet_telemetry_worker.mongo_setup import DEFAULT_HISTORY_TTL_S, apply_all
@@ -108,8 +110,24 @@ def _publish_on_loopback(container: DockerContainer, container_port: int, host_p
     cast(dict[str, Any], container.ports)[f"{container_port}/tcp"] = ("127.0.0.1", host_port)
 
 
+@dataclass
+class Kafka:
+    container: DockerContainer
+    address: str
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Freeze the broker: its connections stay open, but nothing answers."""
+        wrapped = self.container.get_wrapped_container()
+        wrapped.pause()
+        try:
+            yield
+        finally:
+            wrapped.unpause()
+
+
 @pytest.fixture(scope="module")
-def bootstrap() -> Iterator[str]:
+def kafka() -> Iterator[Kafka]:
     port = _free_port()
     container = DockerContainer(KAFKA_IMAGE).with_envs(
         KAFKA_NODE_ID="1",
@@ -141,7 +159,12 @@ def bootstrap() -> Iterator[str]:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.5)
-        yield address
+        yield Kafka(container, address)
+
+
+@pytest.fixture(scope="module")
+def bootstrap(kafka: Kafka) -> str:
+    return kafka.address
 
 
 @pytest.fixture(scope="module")
@@ -1346,11 +1369,13 @@ def test_a_mongo_outage_is_retried_nothing_is_committed_past_it_and_no_document_
     assert sync_redis.hget(f"live:v1:robot:{robot}", "last_sequence") == "30"
 
 
-def _start_worker_process(env: dict[str, str], log_path: Path) -> "subprocess.Popen[bytes]":
+def _start_worker_process(
+    env: dict[str, str], log_path: Path, *, python_args: tuple[str, ...] = ()
+) -> "subprocess.Popen[bytes]":
     new_group: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     with log_path.open("w", encoding="utf-8") as log_file:
-        return subprocess.Popen(
-            [sys.executable, "-m", "robofleet_telemetry_worker"],
+        return subprocess.Popen(  # noqa: S603 (this interpreter, constants of this module)
+            [sys.executable, *(python_args or ("-m", "robofleet_telemetry_worker"))],
             env=env,
             stderr=log_file,
             creationflags=new_group if sys.platform == "win32" else 0,
@@ -1419,6 +1444,182 @@ def test_a_stop_signal_mid_stream_commits_no_offset_without_its_document(
     assert len(below) == sum(committed.values())
     missing = [(p, o) for p, o, value in below if json.loads(value)["event_id"] not in stored]
     assert missing == []
+
+
+# --- Kafka stops answering ---------------------------------------------------------------------
+
+# The real entry point, with 5 s instead of 60 s for one Kafka call.
+SHORT_DEADLINE = (
+    "-c",
+    "from robofleet_telemetry_worker import __main__ as entry;"
+    " entry.CALL_DEADLINE_S = 5.0;"
+    " raise SystemExit(entry.main())",
+)
+
+
+_BROKER_NOT_READY = (
+    KafkaError.NOT_COORDINATOR,
+    KafkaError.COORDINATOR_NOT_AVAILABLE,
+    KafkaError.COORDINATOR_LOAD_IN_PROGRESS,
+    KafkaError._WAIT_COORD,
+    KafkaError.NOT_LEADER_FOR_PARTITION,
+    KafkaError.LEADER_NOT_AVAILABLE,
+)
+
+
+def _once_broker_ready[T](call: Callable[[], T], timeout_s: float = 30) -> T:
+    """A broker that just started, or was just unpaused, may not coordinate the group or lead the
+    partitions of a new topic yet."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return call()
+        except KafkaException as error:
+            if error.args[0].code() not in _BROKER_NOT_READY or time.monotonic() > deadline:
+                raise
+        time.sleep(0.5)
+
+
+def _end_offsets(bootstrap: str, topic: str) -> list[TopicPartition]:
+    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": "it-end-offsets"})
+
+    def end_offsets() -> list[TopicPartition]:
+        partitions = [TopicPartition(topic, p) for p in range(PARTITIONS)]
+        ends = [consumer.get_watermark_offsets(tp, timeout=10)[1] for tp in partitions]
+        return [TopicPartition(topic, p, end) for p, end in enumerate(ends)]
+
+    try:
+        return _once_broker_ready(end_offsets)
+    finally:
+        consumer.close()
+
+
+def _end(bootstrap: str, topic: str) -> int:
+    return sum(tp.offset for tp in _end_offsets(bootstrap, topic))
+
+
+def _seek_group_to_end(bootstrap: str, group: str, topic: str) -> None:
+    """Skip the thousands of records other tests left in a shared topic."""
+    consumer = Consumer({"bootstrap.servers": bootstrap, "group.id": group})
+    try:
+        end = _end_offsets(bootstrap, topic)
+        _once_broker_ready(lambda: consumer.commit(offsets=end, asynchronous=False))
+    finally:
+        consumer.close()
+
+
+def test_a_commit_stuck_on_a_silent_kafka_ends_the_process_and_a_new_one_resumes(
+    kafka: Kafka, redis_url: str, sync_redis: "redis.Redis", mongo: Mongo, tmp_path: Path
+) -> None:
+    """Needs a real process: what kept the frozen worker alive is the library's thread, which the
+    interpreter waits for at exit. An in-process test would not see it."""
+    bootstrap, topic, group, robot = kafka.address, TELEMETRY_TOPIC, "it-stuck", "rbt-it-stuck"
+    _ensure_topic(bootstrap, topic)
+    _ensure_dlq_topic(bootstrap)
+    env = {
+        **os.environ,
+        "KAFKA_BOOTSTRAP_SERVERS": bootstrap,
+        "REDIS_URL": redis_url,
+        "REDIS_PASSWORD": REDIS_PASSWORD,
+        "TELEMETRY_GROUP_ID": group,
+        "TELEMETRY_DLQ_TOPIC": DEFAULT_DLQ_TOPIC,
+        "WORKER_HEALTH_FILE": str(tmp_path / "worker.health"),
+        "TELEMETRY_COMMIT_EVERY_RECORDS": "10000",
+        "TELEMETRY_COMMIT_INTERVAL_MS": "20000",
+        "TELEMETRY_MONGO_URL": mongo.url,
+        "TELEMETRY_MONGO_WRITER_PASSWORD": WRITER_PASSWORD,
+    }
+
+    def send(sequence: int) -> None:
+        _produce(bootstrap, topic, [telemetry_event(robot_id=robot, sequence=sequence)])
+
+    def applied(sequence: int) -> bool:
+        return sync_redis.hget(f"live:v1:robot:{robot}", "last_sequence") == str(sequence)
+
+    _seek_group_to_end(bootstrap, group, topic)
+    first_log, second_log = tmp_path / "first.log", tmp_path / "second.log"
+    first = _start_worker_process(env, first_log, python_args=SHORT_DEADLINE)
+    try:
+        send(1)
+        _wait_for(lambda: applied(1), "first record", first, first_log)
+        everything = _end(bootstrap, topic)
+        _wait_for(
+            lambda: _committed(bootstrap, group, topic) == everything, "commit", first, first_log
+        )
+        send(2)  # just after a commit: applied at once, its own commit is due 20 s later
+        _wait_for(lambda: applied(2), "second record", first, first_log)
+        with kafka.paused():
+            first.wait(timeout=60)
+    finally:
+        if first.poll() is None:
+            first.kill()
+            first.wait()
+    first_logs = first_log.read_text(encoding="utf-8")
+    assert first.returncode == 1, first_logs[-2000:]
+    assert "commit() did not return within 5 s" in first_logs
+
+    resumed_from = _once_broker_ready(lambda: _committed(bootstrap, group, topic))
+    assert resumed_from >= everything
+    send(3)
+    second = _start_worker_process(env, second_log)
+    try:
+        # The dead process never left the group: its session (45 s) has to expire first.
+        _wait_for(lambda: applied(3), "third record", second, second_log, timeout_s=120)
+        _send_stop(second)
+        second.wait(timeout=30)
+    finally:
+        if second.poll() is None:
+            second.kill()
+            second.wait()
+    second_logs = second_log.read_text(encoding="utf-8")
+    assert second.returncode == 0, second_logs[-2000:]
+
+    end = _end(bootstrap, topic)
+    assert _committed(bootstrap, group, topic) == end
+    stopped = next(json.loads(x) for x in second_logs.splitlines() if "worker stopped" in x)
+    handled = sum(stopped[f"records_{outcome.value}"] for outcome in Outcome)
+    assert handled == end - resumed_from
+    stored = {d["sequence"] for d in mongo.samples() if d["meta"]["robot_id"] == robot}
+    assert stored == {1, 2, 3}
+
+
+def test_an_idle_consumer_outlives_a_real_kafka_outage(kafka: Kafka) -> None:
+    """The idle probe against a real broker: quiet topic, then a broker that does not answer (not
+    even another client) for longer than the deadline, then a record."""
+    topic = "it.idle-outage.v1"
+    _create_topic(kafka.address, topic)
+    config = consumer_config(kafka.address, "it-idle-outage", "it-idle")
+    assert kafka_answers(config, topic)
+
+    async def ignore_assign(_partitions: list[tuple[str, int]]) -> None: ...
+
+    async def ignore_revoke(_partitions: list[tuple[str, int]], _lost: bool) -> None: ...
+
+    async def scenario() -> int:
+        consumer = KafkaTelemetryConsumer(
+            config, topic=topic, poll_timeout_s=0.2, call_deadline_s=12.0, idle_probe_after_s=0.5
+        )
+        await consumer.start(ignore_assign, ignore_revoke)
+        try:
+            quiet_until = time.monotonic() + 20
+            while time.monotonic() < quiet_until:
+                assert await consumer.poll_batch() == []
+            with kafka.paused():
+                assert not await asyncio.to_thread(kafka_answers, config, topic)
+                outage_until = time.monotonic() + 30
+                while time.monotonic() < outage_until:
+                    assert await consumer.poll_batch() == []
+                    assert not await consumer.caught_up()
+            await asyncio.to_thread(_produce, kafka.address, topic, [telemetry_event()])
+            back_until = time.monotonic() + 90
+            records = 0
+            while not records and time.monotonic() < back_until:
+                records = len(await consumer.poll_batch())
+            return records
+        finally:
+            await consumer.close()
+
+    assert asyncio.run(asyncio.wait_for(scenario(), timeout=240)) == 1
 
 
 def test_a_wrong_writer_password_exits_1_without_printing_it(
