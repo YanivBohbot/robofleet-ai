@@ -56,12 +56,12 @@ Not Kafka events: these travel on the WebSocket between the backend and the robo
 
 | WebSocket event | Schema | Direction | Used by |
 |---|---|---|---|
-| `command` | `command.v1` | backend to robot | Implemented. The types `START_MANUAL` and `END_MANUAL` and the optional `session_id` (ADR-0027) are read by the simulator; the backend does not send them yet |
+| `command` | `command.v1` | backend to robot | Implemented. The types `START_MANUAL` and `END_MANUAL` and the optional `session_id` (ADR-0027) are sent by the backend and read by the simulator |
 | `command_result` | `command.result.v1` | robot to backend | Implemented |
 | `hello` | `hello.v1` | robot to backend | Implemented |
 | `mission_finished` | `mission.finished.v1` | robot to backend | Implemented |
-| `drive` | `drive.v1` | backend to robot | Simulator implemented, backend proposed (ADR-0027) |
-| `driving_state` | `driving.state.v1` | robot to backend | Simulator implemented, backend proposed (ADR-0027) |
+| `drive` | `drive.v1` | backend to robot | Implemented (ADR-0027) |
+| `driving_state` | `driving.state.v1` | robot to backend | Implemented (ADR-0027) |
 
 ## Event coverage
 

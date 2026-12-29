@@ -93,18 +93,19 @@ This is a simulated safety controller, not certified functional safety.
 | Command channel, backend side | See [ADR-0026](adr/0026-robot-command-channel.md) |
 | `command.*` and `mission.*` Kafka events | Proposed, with their first consumer |
 | Manual driving, robot side: session, sequence, expiry and speed checks, 300 ms watchdog, wait after 5 s of silence, position sent back at 10 Hz | **Implemented** in the simulator (`safety.py`, `driving.py`, `driving_reports.py`, [ADR-0027](adr/0027-manual-driving.md)) |
-| Manual driving, backend routes and dashboard panel | Proposed (ADR-0027) |
+| Manual driving, backend side: one driver per robot, checks on every order, routes to take control, drive and release | **Implemented** in the backend (`modules/control`, ADR-0027) |
+| Manual driving, dashboard panel | Proposed (ADR-0027) |
 | Acceleration limit | Proposed |
 | Obstacle detection | Not planned |
 
 The robot reports a mission ended by a stop or a low battery as `FAILED` with a reason. The backend stores the same outcome (2026-12-28). `INTERRUPTED`, in the target [mission state machine](domain-model.md#5-mission-state-machine-phase-4), comes with reassignment.
 
-**Manual driving** ([ADR-0027](adr/0027-manual-driving.md)). The part between the backend and the robot is defined by the contracts, and its robot side is **Implemented**. The part between the browser and the backend is **Proposed**:
+**Manual driving** ([ADR-0027](adr/0027-manual-driving.md)). The part between the backend and the robot is defined by the contracts, and both sides are **Implemented**. The backend routes for the browser are **Implemented** too; the dashboard panel that will call them is **Proposed**:
 
 ```mermaid
 sequenceDiagram
   participant UI as Operator UI (Proposed)
-  participant C as Control module (Proposed)
+  participant C as Control module (Implemented)
   participant R as Robot in the simulator (Implemented)
   UI->>C: take control (robot 3)
   C->>R: command START_MANUAL (session)
@@ -133,9 +134,9 @@ Motion orders are not stored and never go through Kafka. Taking and releasing co
 - When in doubt, it stops.
 - The watchdog counts simulation steps, never a clock.
 
-The simulator tests cut the connection while a robot is driven and check that its speed is 0 at the first step after 300 ms. Killing the backend and Kafka on the real stack is still to do, once the backend can drive.
+The simulator tests cut the connection while a robot is driven and check that its speed is 0 at the first step after 300 ms. On the real stack, killing the backend while a robot was driven stopped it 0.344 s after its last accepted order, with and without Kafka (**measured** once each on the development laptop, 2026-12-28; the target is 0.4 s, see [ADR-0027](adr/0027-manual-driving.md)).
 
-**Channel:** a WebSocket opened by the robot side to the backend, one connection for all the robots of a simulator ([ADR-0026](adr/0026-robot-command-channel.md)). Today it carries missions and the emergency stop, whose reset comes from the dashboard. The robot also understands manual driving, which the backend does not send yet. A real robot must keep a physical stop and reset. In Phase 6 the same channel terminates in the Robotics Gateway, which converts `drive` orders into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
+**Channel:** a WebSocket opened by the robot side to the backend, one connection for all the robots of a simulator ([ADR-0026](adr/0026-robot-command-channel.md)). Today it carries missions, manual driving, and the emergency stop, whose reset comes from the dashboard. A real robot must keep a physical stop and reset. In Phase 6 the same channel terminates in the Robotics Gateway, which converts `drive` orders into `geometry_msgs/Twist` on `/cmd_vel` for the Gazebo robot.
 
 ## 5. Stage B: Robotics Gateway (Phase 6)
 
