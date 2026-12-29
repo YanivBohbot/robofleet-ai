@@ -50,7 +50,13 @@ def test_another_event_type_is_skipped() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [None, b"not json", b"[1, 2]", b"\xff\xfe"],
+    [
+        None,
+        b"not json",
+        b"[1, 2]",
+        b"\xff\xfe",
+        pytest.param(b"[" * 30_000 + b"]" * 30_000, id="nested-too-deep"),
+    ],
 )
 def test_unreadable_values_are_invalid(value: bytes | None) -> None:
     assert _parse(value) == INVALID

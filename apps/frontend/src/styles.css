@@ -527,6 +527,11 @@ figure {
   background: var(--critical-tint);
 }
 
+.banner--warn {
+  border-left: 3px solid var(--tone-warn);
+  background: var(--warn-tint);
+}
+
 /* Cards. `.panel` is the older name of the same surface. */
 
 .panel,
@@ -2668,7 +2673,8 @@ figure {
   gap: 6px;
 }
 
-/* Out of the grid while empty, but not hidden: a hidden live region announces nothing. */
+/* Out of the layout while empty, but not hidden: a hidden live region announces nothing. */
+.telemetry-notice:empty,
 .safety-notes:empty,
 .active-mission__state:empty {
   position: absolute;

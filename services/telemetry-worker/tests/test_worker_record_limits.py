@@ -118,6 +118,35 @@ def test_a_float_beyond_the_double_range_is_invalid() -> None:
     assert _prepare(raw).outcome is Outcome.INVALID
 
 
+@pytest.mark.parametrize("depth", [50, 200, 1000, 2000, 5000])
+@pytest.mark.parametrize(("opening", "closing"), [(b"[", b"]"), (b'{"a":', b"}")])
+def test_a_nested_extra_field_is_accepted_or_invalid_never_a_crash(
+    opening: bytes, closing: bytes, depth: int
+) -> None:
+    # The depth each parser refuses depends on the platform, so only the extremes are pinned.
+    nested = opening * depth + b"1" + closing * depth
+    raw = telemetry_event()[:-1] + b',"extra":' + nested + b"}"
+
+    outcome = _prepare(raw).outcome
+
+    if depth == 50:
+        assert outcome is None
+    elif depth >= 1000:
+        assert outcome is Outcome.INVALID
+    else:
+        assert outcome in (None, Outcome.INVALID)
+
+
+@pytest.mark.parametrize(
+    "field", [b'"sequence":1', b'"boot_epoch":2', b'"x_m":12.4', b'"percentage":76.5']
+)
+def test_a_5000_digit_number_is_invalid_not_a_crash(field: bytes) -> None:
+    raw = telemetry_event(sequence=1, boot_epoch=2)
+    assert field in raw
+    name = field.split(b":")[0]
+    assert _prepare(raw.replace(field, name + b":" + b"9" * 5000)).outcome is Outcome.INVALID
+
+
 def test_a_sequence_beyond_int64_is_invalid_not_a_crash() -> None:
     raw = telemetry_event(sequence=2**70)
     assert _prepare(raw).outcome is Outcome.INVALID

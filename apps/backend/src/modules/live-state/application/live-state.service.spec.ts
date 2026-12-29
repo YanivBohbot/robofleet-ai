@@ -17,6 +17,8 @@ const HASH: LiveHashV1 = {
   last_sequence: '7',
   updated_at: '2026-12-09T09:59:59.510Z',
 };
+/** What a stopped worker leaves behind: ONLINE, last written 11 s before NOW. */
+const ABANDONED_HASH: LiveHashV1 = { ...HASH, updated_at: '2026-12-09T09:59:49.000Z' };
 
 /** Registered robots by site, ordered by robot_id like the fleet registry. */
 class FakeRegistry implements RegisteredRobots {
@@ -59,8 +61,9 @@ class FakeReader implements LiveStateReader {
 function setup(robots: Record<string, string>, hashes: Record<string, LiveHashV1> = {}) {
   const registry = new FakeRegistry(robots);
   const reader = new FakeReader(hashes);
-  const service = new LiveStateService(registry, reader, () => NOW);
-  return { registry, reader, service };
+  const clock = jest.fn(() => NOW);
+  const service = new LiveStateService(registry, reader, clock);
+  return { registry, reader, clock, service };
 }
 
 describe('LiveStateService.list (snapshot of every registered robot)', () => {
@@ -76,6 +79,18 @@ describe('LiveStateService.list (snapshot of every registered robot)', () => {
     ]);
     expect(snapshot.items[0]).toEqual(unknownLiveState('rbt-a'));
     expect(snapshot.items[1]?.batteryPercentage).toBe(80);
+  });
+
+  it('returns STALE for an ONLINE robot that nobody updates, with one time for the snapshot', async () => {
+    const { service, clock } = setup(
+      { 'rbt-a': 'w1', 'rbt-b': 'w1' },
+      { 'rbt-a': ABANDONED_HASH, 'rbt-b': HASH },
+    );
+
+    const snapshot = await service.list({});
+
+    expect(snapshot.items.map((s) => s.connectivity)).toEqual(['STALE', 'ONLINE']);
+    expect(clock).toHaveBeenCalledTimes(1);
   });
 
   it('never returns a hash of a robot the registry does not know', async () => {
@@ -152,6 +167,12 @@ describe('LiveStateService.get (one robot)', () => {
     expect(state.connectivity).toBe('ONLINE');
     expect(state.lastSeenAt).toBe(HASH.last_seen_at);
     expect(reader.reads).toEqual([['rbt-a']]);
+  });
+
+  it('returns STALE for an ONLINE robot that nobody updates', async () => {
+    const { service } = setup({ 'rbt-a': 'w1' }, { 'rbt-a': ABANDONED_HASH });
+
+    expect((await service.get('rbt-a')).connectivity).toBe('STALE');
   });
 
   it('returns UNKNOWN for a registered robot without a hash', async () => {

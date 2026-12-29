@@ -78,7 +78,7 @@ def parse_sample(
         return INVALID
     try:
         event_type = json.loads(value).get("event_type")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):  # RecursionError: nested too deeply
         return INVALID
     if event_type != TELEMETRY_EVENT_TYPE:
         return SKIP

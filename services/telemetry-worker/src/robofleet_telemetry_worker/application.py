@@ -78,10 +78,11 @@ ADR-0007).
 
 Error classification (ADR-0006 as amended by decision D4: the DLQ is only for errors CAUSED BY THE
 RECORD; an outage is never the record's fault, so it halts after the retry budget, never a DLQ):
-- invalid record (larger than TELEMETRY_MAX_RECORD_BYTES, empty, undecodable, not an object,
-  unsupported MAJOR, schema-invalid, non-finite number, aggregate_id != payload.robot_id, a history
-  document BSON cannot encode or larger than the same cap): logged with the error, never the
-  payload, and sent to the DLQ (`invalid_record`). Its offset advances once the DLQ confirms it.
+- invalid record (larger than TELEMETRY_MAX_RECORD_BYTES, empty, undecodable, nested too deeply,
+  not an object, malformed schema_version, unsupported MAJOR, schema-invalid, non-finite number,
+  aggregate_id != payload.robot_id, a history document BSON cannot encode or larger than the same
+  cap): logged with the error, never the payload, and sent to the DLQ (`invalid_record`). Its
+  offset advances once the DLQ confirms it.
 - unknown event type: ignored (the topic may carry future event types). Not an error, no DLQ.
 - dedupe pre-check (H3): connection errors, timeouts and the server's transient replies (READONLY,
   OOM, BUSY, LOADING, MASTERDOWN, CLUSTERDOWN, TRYAGAIN) are retryable with the same
@@ -152,7 +153,8 @@ SUPPORTED_MAJOR = 1
 # Default of TELEMETRY_MAX_RECORD_BYTES: a record value (and its encoded history document) above
 # this size is invalid. A simulator telemetry event is about 1-2 KiB.
 DEFAULT_MAX_RECORD_BYTES = 64 * 1024
-_VERSION = re.compile(r"^([0-9]+)[.]([0-9]+)$")
+# MAJOR is bounded: int() raises ValueError above 4300 digits.
+_VERSION = re.compile(r"^([0-9]{1,9})[.]([0-9]+)$")
 _MAX_ERROR_CHARS = 1000
 _MAX_NAMED_RECORDS = 5  # records named in the history-store and DLQ exit messages
 
@@ -595,7 +597,8 @@ class RecordProcessor:
             raise _Invalid(f"record value of {len(value)} bytes exceeds the {max_bytes}-byte limit")
         try:
             data: Any = json.loads(value)
-        except ValueError as error:  # includes UnicodeDecodeError
+        except (ValueError, RecursionError) as error:
+            # ValueError includes UnicodeDecodeError. RecursionError: nested too deeply.
             raise _Invalid(f"not JSON: {type(error).__name__}") from None
         if not isinstance(data, dict):
             raise _Invalid("not a JSON object")

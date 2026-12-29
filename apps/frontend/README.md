@@ -91,7 +91,8 @@ The redesign of 2026-12-13 follows a reference the owner liked: colourful but ca
 
 - **Login.** `POST /api/v1/auth/login`. The 401 and 429 answers get readable messages.
 - **Header.**
-  - The role, and the feed state: *Live* (snapshot under 3 s old), *Delayed*, or *Not updating* (the last poll failed). The state is a word, with a coloured dot next to it.
+  - The role, and the feed state: *Live* (snapshot under 3 s old), *Delayed*, *No telemetry* (the backend answers, but robots that reported before are all Stale or Offline), or *Not updating* (the last poll failed). The state is a word, with a coloured dot next to it.
+  - With *No telemetry*, a warning banner on every tab says "No robot is sending data. Positions and statuses may be out of date." It is announced once, not at every poll. It is not shown when no robot has ever reported, and it gives way to the error banner. No control is disabled, the emergency stop included.
   - How long ago the last snapshot arrived (your clock against your clock), and the simulated clock of the newest robot.
 - **Fleet summary** (region "Fleet summary"). It is computed from the polled snapshot only, by the pure function `computeFleetKpis` in `src/fleet/kpis.ts`. There is no extra request.
   - **Hero card**: Online, Average battery and Moving (`MOVING` or `EXECUTING_MISSION`), each as "n of N". Average battery covers the robots that report a value, and says how many do.
@@ -389,6 +390,7 @@ The unit and component tests cover:
 - login error handling;
 - 401 → back to login;
 - the 503 banner;
+- the *No telemetry* state and its banner: all Stale, all Offline, one robot online, never reported, a failed request, back to *Live*, no new announcement at each poll, and the emergency stop still enabled;
 - the fleet summary: `computeFleetKpis` on the fixture, with ties, no battery data and an empty snapshot (`kpis.test.ts`); the summary in the dashboard (counts, the lowest-battery click that selects the robot, no live region); and the feed state;
 - the session history (`history.test.ts`): the baseline kept apart, a sample that is not newer ignored (StrictMode), eviction by age and by count, no mutation, the range, and the deltas (none without a change, a baseline or a value);
 - the chart geometry (`chartGeometry.test.ts`): gaps split the line, the y domain (padding, steps, 0 to 100 %), the time-to-pixel mapping, the monotone curve through every point without overshoot, the area and the nearest sample;
@@ -472,7 +474,7 @@ Playwright starts the Vite dev server itself, or reuses one already running. It 
 - **Simulated time.**
   - `last_seen_at` is the simulator's clock (scenario epoch 2026-01-01), not wall-clock time, so the UI never compares it with your clock.
   - Each robot's age is measured against the newest `last_seen_at` in the snapshot. A robot more than 5 s behind is flagged as possibly stale.
-  - Phase 1 never reports STALE or OFFLINE, so this is the only staleness signal.
+  - When the whole fleet goes silent together, that lag stops growing. The connectivity sent by the backend (Stale, Offline) is then the only signal, and the header shows *No telemetry*.
 - **Simulator restarts.** Since 2026-12-14 (backlog P2-09, ADR-0018) a restarted simulator carries a newer producer boot epoch, so the worker applies its events at once. The simulator replays its scenario clock from 2026-01-01T08:00 on each run, so `last_seen_at` jumps back after a restart; until every robot has sent its first event of the new run (well under a second), the robots already on the new run look far behind the newest `last_seen_at` and can be flagged as possibly stale.
 - **The map is fixed to warehouse-1.** The floor plan is copied from the scenario, because the API does not serve site maps yet.
 - **Simulation only.** This is not a certified safety system, its emergency stop included, and the UI says so. The assistant is read-only and cannot command robots.

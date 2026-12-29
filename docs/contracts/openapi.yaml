@@ -155,7 +155,7 @@ paths:
         never is. A registered robot without a usable live hash (none yet, or one that fails the
         `live.v1` contract) has `connectivity: UNKNOWN` and every other property null.
         Not paginated: one snapshot holds at most 2,000 robots; more is a 500, never a truncated list.
-        Phase 1: `connectivity` becomes ONLINE on a heartbeat and never STALE or OFFLINE (Phase 2, P2-06).
+        `connectivity` also covers a stopped telemetry worker: see `RobotLiveState`.
       parameters:
         - { name: site_id, in: query, schema: { $ref: '#/components/schemas/SiteId' } }
       responses:
@@ -562,7 +562,10 @@ components:
       required: [robot_id, connectivity, last_seen_at]
       properties:
         robot_id: { type: string }
-        connectivity: { type: string, enum: [UNKNOWN, ONLINE, STALE, OFFLINE] }
+        connectivity:
+          type: string
+          enum: [UNKNOWN, ONLINE, STALE, OFFLINE]
+          description: As the telemetry worker stored it, except that an ONLINE robot whose state was last written more than 10 s ago is STALE.
         operational_status:
           type: [string, 'null']
           enum: [IDLE, MOVING, EXECUTING_MISSION, CHARGING, ERROR, EMERGENCY_STOPPED, MAINTENANCE, null]
