@@ -87,6 +87,8 @@ enum CommandType {
   CANCEL_MISSION
   EMERGENCY_STOP
   RESET_EMERGENCY_STOP
+  START_MANUAL
+  END_MANUAL
 
   @@schema("control")
 }
@@ -107,12 +109,15 @@ enum CommandResult {
 }
 
 /// Audit trail of every command sent to a robot (ADR-0026). Written only by the control module.
+/// The motion orders of manual driving are not commands: they are never stored (ADR-0027).
 /// robot_id and requested_by have no foreign key: `fleet` and `identity` belong to other modules.
 model RobotCommand {
   commandId   String        @id @map("command_id") @db.Uuid
   robotId     String        @map("robot_id")
   type        CommandType
   missionId   String?       @map("mission_id") @db.Uuid
+  /// The manual driving session, for START_MANUAL and END_MANUAL (ADR-0027).
+  sessionId   String?       @map("session_id") @db.Uuid
   /// The user id (`identity.users.id`) of the operator.
   requestedBy String        @map("requested_by") @db.Uuid
   requestedAt DateTime      @map("requested_at") @db.Timestamptz(3)
@@ -150,6 +155,7 @@ enum MissionFailureReason {
   emergency_stop
   not_connected
   lost_by_robot
+  manual_control_active
 
   @@schema("mission")
 }
