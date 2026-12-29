@@ -1,7 +1,9 @@
 import { useState } from 'react';
 
 import { isActiveMission } from '../api/missions';
+import { DrivePanel } from '../control/DrivePanel';
 import { RobotPanel } from '../control/RobotPanel';
+import { useManualDriving } from '../control/useManualDriving';
 import type { SafetyCommands } from '../control/useSafetyCommands';
 import { ActivityTable } from '../fleet/ActivityTable';
 import { shortRobotId } from '../fleet/format';
@@ -21,7 +23,7 @@ interface OperationsViewProps extends FleetViewProps {
 
 /**
  * Fleet operator view: a large floor map, and next to it the controls of the selected robot
- * (emergency stop, mission) and the last missions. The robots table is under the map.
+ * (emergency stop, driving by hand, mission) and the last missions. The robots table is under the map.
  */
 export function OperationsView({
   items,
@@ -34,6 +36,7 @@ export function OperationsView({
   safety,
 }: OperationsViewProps) {
   const missionsQuery = useMissions();
+  const manualDriving = useManualDriving(selectedId);
   // The point being chosen, with its robot: a point chosen for one robot is never sent to another.
   const [choice, setChoice] = useState<{ robotId: string; draft: TargetDraft } | null>(null);
 
@@ -43,6 +46,17 @@ export function OperationsView({
   const isChoosing =
     choice !== null && choice.robotId === selectedId && missionOfSelected === undefined;
   const draft = isChoosing ? choice.draft : null;
+
+  const safetyWhileDriving: SafetyCommands = {
+    ...safety,
+    send: (robotId, command) => {
+      if (command === 'stop') {
+        // First, so that no drive request keeps the browser's connections from the stop.
+        manualDriving.endForEmergencyStop(robotId);
+      }
+      safety.send(robotId, command);
+    },
+  };
 
   function selectRobot(robotId: string) {
     if (robotId !== selectedId) {
@@ -81,6 +95,9 @@ export function OperationsView({
             newestMs={newestMs}
             selectedId={selectedId}
             onSelect={selectRobot}
+            drivenReport={
+              manualDriving.driving.kind === 'driving' ? manualDriving.report : undefined
+            }
             missions={activeMissions}
             chosenTarget={draft === null ? null : readDraft(draft)}
             onChoosePoint={
@@ -102,8 +119,11 @@ export function OperationsView({
           selectedId={selectedId}
           onSelect={selectRobot}
           canCommand={canCommand}
-          safety={safety}
+          safety={safetyWhileDriving}
         />
+        {canCommand && selectedId !== null && (
+          <DrivePanel key={selectedId} robotId={selectedId} manualDriving={manualDriving} />
+        )}
         {selectedId !== null && (
           <MissionPanel
             robotId={selectedId}

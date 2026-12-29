@@ -124,6 +124,11 @@ export class ContractError extends Error {
   }
 }
 
+/** Ids come from API payloads, which are untrusted: only a UUID goes into a path. */
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -152,7 +157,7 @@ export function oneOf<T extends string>(allowed: readonly T[], value: unknown): 
   return typeof value === 'string' && (allowed as readonly string[]).includes(value);
 }
 
-function parsePose(value: unknown): Pose | null {
+export function parsePose(value: unknown): Pose | null {
   if (value === null || value === undefined) {
     return null;
   }

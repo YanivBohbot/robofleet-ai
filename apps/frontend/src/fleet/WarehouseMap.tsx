@@ -1,7 +1,8 @@
-import { useId, type MouseEvent } from 'react';
+import { memo, useId, type MouseEvent } from 'react';
 
 import type { Mission, MissionTarget } from '../api/missions';
 import type { RobotLiveState } from '../api/types';
+import type { DrivingReportStore } from '../control/drivingReport';
 import { isPossiblyStale, lagSeconds } from './freshness';
 import { MapLegend } from './MapLegend';
 import {
@@ -15,13 +16,15 @@ import {
   worldToSvg,
 } from './mapGeometry';
 import { MapTargets } from './MapTargets';
-import { RobotMarker, type PlacedRobot } from './RobotMarker';
+import { RobotMarker } from './RobotMarker';
 
 export interface WarehouseMapProps {
   items: readonly RobotLiveState[];
   newestMs: number | null;
   selectedId: string | null;
   onSelect: (robotId: string) => void;
+  /** Where the selected robot is while someone drives it: fresher than `items`. */
+  drivenReport?: DrivingReportStore | undefined;
   /** Active missions, drawn as a target and a line from the robot. */
   missions?: readonly Mission[];
   /** Present in choose mode only: a click on the floor then gives a point instead of a robot. */
@@ -33,7 +36,8 @@ export interface WarehouseMapProps {
 const VIEWPORT = DEFAULT_VIEWPORT;
 const SIZE = viewBoxSize(VIEWPORT);
 
-function GridLines() {
+/** About 70 lines that never change. */
+const GridLines = memo(function GridLines() {
   const lines = [];
   for (let x = 0; x <= VIEWPORT.widthM; x += 1) {
     const a = worldToSvg(x, 0, VIEWPORT);
@@ -64,9 +68,9 @@ function GridLines() {
     );
   }
   return <g aria-hidden="true">{lines}</g>;
-}
+});
 
-function FloorMarkings({ hatchId }: { hatchId: string }) {
+const FloorMarkings = memo(function FloorMarkings({ hatchId }: { hatchId: string }) {
   const loop = ROUTE_LOOP.map((name) => {
     const [x, y] = WAREHOUSE.waypoints[name];
     const p = worldToSvg(x, y, VIEWPORT);
@@ -144,23 +148,23 @@ function FloorMarkings({ hatchId }: { hatchId: string }) {
       </text>
     </g>
   );
-}
+});
 
 export function WarehouseMap({
   items,
   newestMs,
   selectedId,
   onSelect,
+  drivenReport,
   missions = [],
   onChoosePoint,
   chosenTarget = null,
 }: WarehouseMapProps) {
-  const placed = items.filter((robot): robot is PlacedRobot => robot.pose !== null);
-  const unplaced = items.length - placed.length;
+  const unplaced = items.filter((robot) => robot.pose === null).length;
   // Unique per map: two maps can be in the document (Overview kept mounted, Operations).
   const hatchId = `dock-hatch-${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
   // Draw the selected robot last so it sits on top of any neighbour.
-  const ordered = [...placed].sort(
+  const ordered = [...items].sort(
     (a, b) => Number(a.robot_id === selectedId) - Number(b.robot_id === selectedId),
   );
 
@@ -206,7 +210,8 @@ export function WarehouseMap({
         <GridLines />
         <FloorMarkings hatchId={hatchId} />
         <MapTargets
-          robots={placed}
+          robots={items}
+          drivenReport={drivenReport}
           missions={missions}
           selectedId={selectedId}
           chosenTarget={chosenTarget}
@@ -215,6 +220,7 @@ export function WarehouseMap({
           <RobotMarker
             key={robot.robot_id}
             robot={robot}
+            drivenReport={robot.robot_id === selectedId ? drivenReport : undefined}
             stale={isPossiblyStale(lagSeconds(robot, newestMs))}
             selected={robot.robot_id === selectedId}
             onSelect={onSelect}

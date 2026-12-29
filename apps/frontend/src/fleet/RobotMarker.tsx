@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from 'react';
 
 import type { RobotLiveState } from '../api/types';
+import { useDrivingReport, type DrivingReportStore } from '../control/drivingReport';
 import { formatPercent, shortRobotId, statusLabel, statusTone } from './format';
 import {
   DEFAULT_VIEWPORT as VIEWPORT,
@@ -15,17 +16,23 @@ import {
 const ROBOT_RADIUS = 17;
 const HEADING_LENGTH_M = 1.25;
 
-export type PlacedRobot = RobotLiveState & { pose: NonNullable<RobotLiveState['pose']> };
-
 interface RobotMarkerProps {
-  robot: PlacedRobot;
+  robot: RobotLiveState;
+  /** While someone drives this robot. */
+  drivenReport: DrivingReportStore | undefined;
   stale: boolean;
   selected: boolean;
   onSelect: (robotId: string) => void;
 }
 
-export function RobotMarker({ robot, stale, selected, onSelect }: RobotMarkerProps) {
-  const { pose } = robot;
+/** Draws nothing for a robot without a position. */
+export function RobotMarker({ robot, drivenReport, stale, selected, onSelect }: RobotMarkerProps) {
+  // The polled position can be 1.5 s old, which is too late to drive with.
+  const drivenPose = useDrivingReport(drivenReport, (report) => report.pose);
+  const pose = drivenPose ?? robot.pose;
+  if (pose === null) {
+    return null;
+  }
   const [x, y] = clampToFloor(pose.x_m, pose.y_m, VIEWPORT);
   const centre = worldToSvg(x, y, VIEWPORT);
   const tip = headingTip(pose, HEADING_LENGTH_M, VIEWPORT);
