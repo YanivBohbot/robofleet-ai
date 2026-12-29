@@ -41,6 +41,17 @@ Owner decision D4 of the [Phase 2 plan](../../roadmap/phase-2-plan.md), implemen
 
 Consequence for the risk above: a blocking retry stalls a partition only for a bounded time, and then the worker stops visibly instead of draining records into the DLQ.
 
+## Amendment 2026-12-29: a stuck Kafka client halts the worker
+
+After a Kafka stall of about 11 s, the telemetry worker froze for good inside a synchronous commit: a fault of librdkafka 2.16.0 (cause, evidence and limits: [worker README](../../../services/telemetry-worker/README.md#when-the-kafka-client-is-stuck)). Implemented in the telemetry worker:
+
+- **Every Kafka consumer call has a deadline (60 s).** Past it, the worker **halts** (exit 1) without calling the library again. This is not a failed commit, which stays non-fatal: nobody knows whether this one was done, and the client can no longer be used.
+- **An idle worker checks its own connection** after 60 s without a record. It halts only if its client stays cut off for 60 s while a fresh client reaches Kafka. When both fail it is an outage, and it keeps waiting.
+- **The process is replaced, not the consumer.** A second consumer in the same process could leave the first one alive in the group, holding its partitions.
+- **At-least-once is unchanged:** the next process starts from the last committed offset, and dedupe drops what was already done.
+
+Cost: a Kafka outage longer than 60 s with a commit in flight now ends the worker too, so **the worker needs a supervisor** (the kubelet, or `pnpm demo`), and its partitions stay unread until the dead member's session ends (up to 45 s).
+
 ## Acceptance criteria
 - Replaying the same batch twice creates no duplicate lifecycle rows.
 - A poison message lands in the DLQ while later records on that partition are processed.
