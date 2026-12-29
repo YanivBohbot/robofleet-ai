@@ -20,6 +20,9 @@
 //   4. start:  AI assistant (the Strands fleet agent, ADR-0017, on 8100), dashboard, simulator
 //
 // Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.
+// The telemetry worker is started again when it exits with an error (it does so on purpose when its
+// Kafka client is stuck, see its README): after 5 s, then twice as long each time, up to 60 s. Not
+// after exit code 2, a wrong configuration.
 // Ctrl+C stops the apps (the infrastructure keeps running: `pnpm infra:down` stops it).
 //
 // Options: --skip-setup (no infra up, migrate, seed, history store or fleet agent database steps),
@@ -73,7 +76,11 @@ const APPS = [
     port: 3000,
     ready: 'http://127.0.0.1:3000/health/ready',
   },
-  { name: 'worker', command: 'uv run --env-file .env robofleet-telemetry-worker' },
+  {
+    name: 'worker',
+    command: 'uv run --env-file .env robofleet-telemetry-worker',
+    restart: true,
+  },
   {
     // The dashboard proxies /assistant to 8100. The process environment wins over uv's
     // --env-file, so this pins the port even if .env sets another FLEET_AGENT_PORT.
@@ -98,9 +105,16 @@ const APPS = [
   },
 ];
 
-/** @type {{ name: string, child: import('node:child_process').ChildProcess }[]} */
-const running = [];
+/** The current process of each app, by name. @type {Map<string, import('node:child_process').ChildProcess>} */
+const running = new Map();
 let stopping = false;
+
+const RESTART_DELAY_MS = 5_000;
+const RESTART_MAX_DELAY_MS = 60_000;
+/** An app that ran this long was healthy: its next restart waits RESTART_DELAY_MS again. */
+const HEALTHY_AFTER_MS = 120_000;
+/** The worker's exit code for a wrong configuration: starting it again cannot help. */
+const EXIT_CONFIG = 2;
 
 function log(message) {
   console.log(`[demo] ${message}`);
@@ -263,9 +277,11 @@ async function waitReady(url, timeoutMs) {
   return false;
 }
 
-function start(app) {
+/** Starts an app. `restartDelayMs` is set when it is started again after a failure. */
+function start(app, restartDelayMs) {
   const logFile = path.join(LOG_DIR, `${app.name}.log`);
-  const out = createWriteStream(logFile, { flags: 'w' });
+  const out = createWriteStream(logFile, { flags: restartDelayMs === undefined ? 'w' : 'a' });
+  const startedAt = Date.now();
   // shell: Windows needs it for pnpm.cmd; detached (POSIX only): its own process group, so
   // stopping it also stops the processes it started.
   const child = spawn(app.command, {
@@ -278,14 +294,30 @@ function start(app) {
   child.stdout.pipe(out);
   child.stderr.pipe(out);
   child.once('exit', (code) => {
-    if (!stopping) {
+    if (!stopping && app.restart && code !== 0 && code !== EXIT_CONFIG) {
+      const wasHealthy = Date.now() - startedAt >= HEALTHY_AFTER_MS;
+      const delayMs =
+        wasHealthy || restartDelayMs === undefined
+          ? RESTART_DELAY_MS
+          : Math.min(restartDelayMs * 2, RESTART_MAX_DELAY_MS);
+      log(
+        `${app.name} exited (code ${String(code)}). Starting it again in ` +
+          `${String(delayMs / 1_000)} s. Logs: ${path.relative(ROOT, logFile)}`,
+      );
+      setTimeout(() => {
+        if (!stopping) {
+          start(app, delayMs);
+          log(`${app.name} started again.`);
+        }
+      }, delayMs);
+    } else if (!stopping) {
       log(
         `${app.name} exited (code ${String(code)}). Logs: ${path.relative(ROOT, logFile)}` +
           (app.name === 'simulator' ? '' : '. Press Ctrl+C to stop the demo.'),
       );
     }
   });
-  running.push({ name: app.name, child });
+  running.set(app.name, child);
   return logFile;
 }
 
@@ -314,10 +346,10 @@ async function stopAll() {
   // Ctrl+C also reached the apps in this console; give them a moment to exit cleanly
   // (the telemetry worker commits its offsets), then stop whatever is left.
   const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline && running.some(({ child }) => child.exitCode === null)) {
+  while (Date.now() < deadline && [...running.values()].some((child) => child.exitCode === null)) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  for (const { child } of [...running].reverse()) {
+  for (const child of [...running.values()].reverse()) {
     kill(child);
   }
   log('Apps stopped. The infrastructure is still running: `pnpm infra:down` stops it.');
