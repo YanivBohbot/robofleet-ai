@@ -7,8 +7,8 @@ info:
     **Status: Proposed (Phase 0).** Endpoints are implemented in Phase 1 (auth, fleet, live state, health)
     and Phase 2 (lifecycle history). Incidents are added in Phase 4.
     Implemented so far: login (P1-06), the caller's current role (`GET /auth/me`, for ADR-0020), the robot
-    registry (P1-07), the live robot state (P1-11), the emergency stop and the missions (ADR-0026) and
-    health (P1-05). The lifecycle history is still proposed.
+    registry (P1-07), the live robot state (P1-11), the emergency stop and the missions (ADR-0026), manual
+    driving (ADR-0027) and health (P1-05). The lifecycle history is still proposed.
 
     Conventions:
     - Base path `/api/v1`. JSON only. Timestamps RFC 3339 UTC. SI units with suffixes (`_m`, `_rad`, `_c`).
@@ -253,6 +253,93 @@ paths:
         '503': { $ref: '#/components/responses/CommandNotSent' }
         '504': { $ref: '#/components/responses/CommandNotConfirmed' }
 
+  /api/v1/robots/{robot_id}/manual-control:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+    post:
+      tags: [control]
+      operationId: takeManualControl
+      summary: Take control of a robot, to drive it by hand (ADR-0027).
+      description: |
+        ADMIN or FLEET_OPERATOR, no body. One driver per robot. An ADMIN may take over from a
+        FLEET_OPERATOR, never from another ADMIN, and anyone may replace their own session. On a takeover,
+        the old driver keeps control until the robot has accepted the new one.
+        The session ends after 5 s without a new order, or 5 s without a state of the robot, and at once
+        at an emergency stop. Simulation only, not certified functional safety.
+        A user can take and release control 10 times in 10 seconds, both counted together.
+      responses:
+        '201':
+          description: The robot confirmed. It stands still until the first order.
+          content: { application/json: { schema: { $ref: '#/components/schemas/DrivingSession' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/ManualControlRefused' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/CommandNotSent' }
+        '504':
+          description: |
+            The robot did not confirm in time: the caller does not have control. If the robot received the
+            request, it stands still, and may refuse missions for 5 seconds. Calling again is safe.
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+
+  /api/v1/robots/{robot_id}/manual-control/{session_id}/drive:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+      - $ref: '#/components/parameters/DrivingSessionId'
+    post:
+      tags: [control]
+      operationId: driveRobot
+      summary: Send one motion order, and get the last known state of the robot.
+      description: |
+        ADMIN or FLEET_OPERATOR, and only the driver of the session. To call about 10 times per second,
+        also to stand still: the robot stops by itself after 0.3 s without a valid order.
+        The backend forwards the order as it is. It never repeats one and never stores one. An order
+        whose `sequence` does not increase is not forwarded, and still gets a 200.
+        200 does not mean that the robot executed the order: compare `last_sequence`.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/DriveOrder' } } }
+      responses:
+        '200':
+          description: The last state that the robot sent for this session.
+          content: { application/json: { schema: { $ref: '#/components/schemas/DrivingState' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/DrivingSessionOver' }
+        '429':
+          description: More than 30 orders in one second. This one was not sent.
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '503': { $ref: '#/components/responses/CommandNotSent' }
+
+  /api/v1/robots/{robot_id}/manual-control/{session_id}/release:
+    parameters:
+      - $ref: '#/components/parameters/RobotId'
+      - $ref: '#/components/parameters/DrivingSessionId'
+    post:
+      tags: [control]
+      operationId: releaseManualControl
+      summary: Give the robot back. It patrols again, or goes to its dock if its battery is low.
+      description: |
+        ADMIN or FLEET_OPERATOR, and only the driver of the session. No body. No order of this session is
+        forwarded any more, whatever the answer is. It can be called again after an error, and it succeeds
+        for a session that has already ended.
+      responses:
+        '200':
+          description: The robot confirmed, or no longer had this session.
+          content: { application/json: { schema: { $ref: '#/components/schemas/DrivingSession' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/DrivingSessionOver' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/CommandNotSent' }
+        '504':
+          description: The robot did not confirm in time. It may have executed the command, and be moving on its own again.
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+
   /api/v1/robots/{robot_id}/lifecycle-events:
     parameters:
       - $ref: '#/components/parameters/RobotId'
@@ -405,6 +492,12 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    DrivingSessionId:
+      name: session_id
+      in: path
+      required: true
+      description: The `session_id` given when control was taken.
+      schema: { type: string, format: uuid }
     RobotId:
       name: robot_id
       in: path
@@ -512,7 +605,7 @@ components:
         failure_reason:
           description: Null unless FAILED, and null even then if the robot gave no reason.
           type: [string, 'null']
-          enum: [outside_warehouse, emergency_stop_active, low_battery, charging_or_returning, another_mission_active, expired, invalid_command, unknown_robot, emergency_stop, not_connected, lost_by_robot, null]
+          enum: [outside_warehouse, emergency_stop_active, low_battery, charging_or_returning, another_mission_active, expired, invalid_command, unknown_robot, emergency_stop, not_connected, lost_by_robot, manual_control_active, null]
         created_at: { type: string, format: date-time }
         started_at: { type: [string, 'null'], format: date-time, description: Null if the backend only learned the end. }
         ended_at: { type: [string, 'null'], format: date-time }
@@ -523,6 +616,50 @@ components:
         command_id: { type: string, format: uuid }
         robot_id: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' }
         result: { type: string, const: ACCEPTED }
+    DrivingSession:
+      type: object
+      required: [session_id, robot_id]
+      properties:
+        session_id: { type: string, format: uuid }
+        robot_id: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' }
+    DriveOrder:
+      type: object
+      additionalProperties: false
+      required: [sequence, linear_mps, angular_radps]
+      properties:
+        sequence:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: Chosen by the caller, strictly increasing within the session. Gaps are allowed.
+        linear_mps: { type: number, minimum: -1.0, maximum: 1.0, description: Forward speed. Negative to reverse. }
+        angular_radps: { type: number, minimum: -1.5, maximum: 1.5, description: Turning speed, counter-clockwise (REP-103). }
+    DrivingState:
+      type: object
+      description: Every property is null until the robot has sent its first state of the session.
+      required: [state, last_sequence, pose, velocity]
+      properties:
+        state:
+          type: [string, 'null']
+          enum: [DRIVING, HALTED, null]
+          description: |
+            HALTED: no valid order for more than 0.3 s, so the robot stopped by itself. A newer order moves
+            it again. A session that ended is a 409, not a state.
+        last_sequence: { type: [integer, 'null'], description: The last order the robot accepted. 0 before the first one. }
+        pose:
+          type: [object, 'null']
+          required: [frame_id, x_m, y_m, yaw_rad]
+          properties:
+            frame_id: { type: string, const: map }
+            x_m: { type: number }
+            y_m: { type: number }
+            yaw_rad: { type: number }
+        velocity:
+          type: [object, 'null']
+          required: [linear_x_mps, angular_z_radps]
+          properties:
+            linear_x_mps: { type: number }
+            angular_z_radps: { type: number }
     Problem:
       type: object
       description: RFC 9457 problem details.
@@ -546,6 +683,16 @@ components:
     ConfirmedCommand:
       description: The robot confirmed that it executes the command.
       content: { application/json: { schema: { $ref: '#/components/schemas/ConfirmedCommand' } } }
+    ManualControlRefused:
+      description: |
+        Someone else drives the robot or is taking control, or the robot refused (on a mission, charging or
+        going back to its charger, emergency stopped). `detail` says which.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    DrivingSessionOver:
+      description: |
+        The session ended, belongs to another user, or is unknown (also for an unknown robot, and after a
+        restart of the backend). `detail` says which, and why the session ended.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     MissionRefused:
       description: |
         The robot or the mission does not allow it (not ready, already on a mission, refused by the robot,

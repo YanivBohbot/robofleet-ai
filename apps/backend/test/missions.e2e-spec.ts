@@ -214,6 +214,20 @@ describe('missions API (e2e, real WebSocket)', () => {
     expect(done.ended_at).toEqual(expect.stringMatching(/Z$/));
   });
 
+  it('refuses a mission while someone drives the robot, and says why', async () => {
+    const robot = await connectRobots(R1);
+    expect((await post(`robots/${R1}/manual-control`)).status).toBe(201);
+    // What the real robot answers then: it decides, not the backend.
+    robot.answer = { result: 'REJECTED', reason: 'manual_control_active' };
+
+    const refused = await create();
+
+    expect(refused.status).toBe(409);
+    expect(detailOf(refused)).toContain('someone is driving it by hand');
+    const [mission] = [...missions.rows.values()];
+    expect(mission).toMatchObject({ state: 'FAILED', failureReason: 'manual_control_active' });
+  });
+
   it('repairs a mission after a cut, from the hello of the next connection', async () => {
     const robot = await connectRobots(R1);
     const { mission_id } = bodyOf(await create());

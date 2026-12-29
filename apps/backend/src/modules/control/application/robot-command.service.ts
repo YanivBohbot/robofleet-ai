@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import { withTimeout } from '../../../common/async/with-timeout';
 import { CommandNotSentError, UnknownRobotError } from '../domain/errors';
-import { missionIdOf, toCommandMessage, type RobotCommand } from '../domain/robot-command';
+import {
+  missionIdOf,
+  sessionIdOf,
+  toCommandMessage,
+  type RobotCommand,
+} from '../domain/robot-command';
 import type { CommandAnswer, CommandRejectionReason } from '../domain/robot-message';
 import type {
   Clock,
@@ -78,6 +83,7 @@ export class RobotCommandService {
       robotId,
       type: command.type,
       missionId: missionIdOf(command),
+      sessionId: sessionIdOf(command),
       requestedBy,
       requestedAt: this.now(),
     };

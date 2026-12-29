@@ -4,7 +4,7 @@ import { performance } from 'node:perf_hooks';
 
 import { WebSocket } from 'ws';
 
-import type { SentCommand } from './robot-control';
+import type { SentCommand, SentDrive, SentMessage } from './robot-control';
 
 /** What the server answered to a WebSocket upgrade it refused. */
 export interface RefusedUpgrade {
@@ -15,6 +15,8 @@ export interface RefusedUpgrade {
 /** A simulator as the backend sees it: a real WebSocket client (used by the e2e and int tests). */
 export class RobotClient {
   readonly commands: SentCommand[] = [];
+  /** The motion orders, which get no answer. */
+  readonly drives: SentDrive[] = [];
   /** `performance.now()` when each command arrived, in the same order. */
   readonly arrivalTimesMs: number[] = [];
   /** Answers every command at once when set. */
@@ -23,13 +25,12 @@ export class RobotClient {
   private constructor(private readonly socket: WebSocket) {
     socket.on('message', (data) => {
       const arrivedAtMs = performance.now();
-      const { event, data: command } = JSON.parse((data as Buffer).toString()) as {
-        event: string;
-        data: SentCommand;
-      };
-      if (event !== 'command') {
-        throw new Error(`unexpected event ${event}`);
+      const message = JSON.parse((data as Buffer).toString()) as SentMessage;
+      if (message.event === 'drive') {
+        this.drives.push(message.data);
+        return;
       }
+      const command = message.data;
       this.commands.push(command);
       this.arrivalTimesMs.push(arrivedAtMs);
       if (this.answer !== undefined) {
@@ -81,6 +82,19 @@ export class RobotClient {
         active_mission_id: null,
         last_mission: null,
       })),
+    });
+  }
+
+  drivingState(robotId: string, sessionId: string, change: object = {}): void {
+    this.send('driving_state', {
+      robot_id: robotId,
+      session_id: sessionId,
+      state: 'DRIVING',
+      end_reason: null,
+      last_sequence: 0,
+      pose: { frame_id: 'map', x_m: 12.4, y_m: 3.25, yaw_rad: 1.5 },
+      velocity: { linear_x_mps: 0.8, angular_z_radps: -0.5 },
+      ...change,
     });
   }
 

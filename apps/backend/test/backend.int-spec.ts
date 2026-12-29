@@ -769,6 +769,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
             robotId: ROBOT_ID,
             type: 'START_MISSION',
             missionId: '0193b0a0-0000-7000-8000-0000000000aa',
+            sessionId: null,
             requestedBy: '11111111-1111-4111-8111-111111111111',
             requestedAt: new Date(),
           });
@@ -788,6 +789,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
             robotId: ROBOT_ID,
             type: 'RESET_EMERGENCY_STOP',
             missionId: null,
+            sessionId: null,
             requestedBy: '11111111-1111-4111-8111-111111111111',
             requestedAt: new Date(),
           });
@@ -1115,6 +1117,60 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
           await robot.disconnect();
         } finally {
           await stopBackend(after.child);
+        }
+      });
+
+      it('stores who drove a robot by hand, never the orders, and a mission refused meanwhile', async () => {
+        const countCommands = async () => {
+          const { rows } = await database.query<{ count: string }>(
+            'SELECT count(*) FROM control.commands',
+          );
+          return Number(rows[0]?.count);
+        };
+        const robot = await connectRobot(backend, R2);
+        try {
+          const taken = await call('POST', `/robots/${R2}/manual-control`, admin);
+          expect(taken.status).toBe(201);
+          const { session_id: sessionId } = (await taken.json()) as { session_id: string };
+          const manualControl = `/robots/${R2}/manual-control/${sessionId}`;
+
+          const rowsBefore = await countCommands();
+          robot.drivingState(R2, sessionId, { last_sequence: 0 });
+          for (let sequence = 1; sequence <= 5; sequence += 1) {
+            const driven = await call('POST', `${manualControl}/drive`, admin, {
+              sequence,
+              linear_mps: 0.5,
+              angular_radps: 0,
+            });
+            expect(driven.status).toBe(200);
+          }
+          await eventually(() => (robot.drives.length === 5 ? true : undefined));
+          expect(await countCommands()).toBe(rowsBefore);
+
+          robot.answer = { result: 'REJECTED', reason: 'manual_control_active' };
+          expect((await createMission(backend, R2)).status).toBe(409);
+          const missions = await database.query(
+            `SELECT state, failure_reason FROM mission.missions
+             WHERE robot_id = $1 ORDER BY created_at DESC LIMIT 1`,
+            [R2],
+          );
+          expect(missions.rows).toEqual([
+            { state: 'FAILED', failure_reason: 'manual_control_active' },
+          ]);
+
+          robot.answer = { result: 'ACCEPTED', reason: null };
+          expect((await call('POST', `${manualControl}/release`, admin)).status).toBe(200);
+          const { rows } = await database.query(
+            `SELECT type, result, mission_id FROM control.commands
+             WHERE session_id = $1 ORDER BY requested_at`,
+            [sessionId],
+          );
+          expect(rows).toEqual([
+            { type: 'START_MANUAL', result: 'ACCEPTED', mission_id: null },
+            { type: 'END_MANUAL', result: 'ACCEPTED', mission_id: null },
+          ]);
+        } finally {
+          await robot.disconnect();
         }
       });
 

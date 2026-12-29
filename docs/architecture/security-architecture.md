@@ -1,6 +1,6 @@
 # Security Architecture
 
-> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control plane is implemented for the emergency stop, missions and the robot channel (§4, ADR-0026); manual driving is still proposed. Last updated 2026-12-28. Decision record: [ADR-0011](adr/0011-security-model.md).
+> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control plane is implemented for the emergency stop, missions and the robot channel (§4, ADR-0026) and for manual driving in the backend and the simulator (§4, ADR-0027); its dashboard panel is still proposed. Last updated 2026-12-28. Decision record: [ADR-0011](adr/0011-security-model.md).
 > **Disclaimer:** RoboFleet AI is a simulation and learning project. Its safety mechanisms are **simulated** and are not certified functional safety (ISO 13849 / IEC 61508 / ISO 10218).
 
 ## 1. Threat model (STRIDE, summary)
@@ -8,7 +8,7 @@
 | Asset / flow | Threat | Mitigation | Phase |
 |---|---|---|---|
 | Operator login and API | Spoofing, credential stuffing | argon2id hashes, login rate limit, short-lived JWT; OIDC later | 1 / 5 |
-| Teleop commands | Tampering, replay, unauthorized control | Lease ID + monotonic sequence + `expires_at`, checked by backend **and** robot; RBAC; audit | 4 |
+| Teleop commands | Tampering, replay, unauthorized control | Session id + increasing sequence + `expires_at` + speed limits (§4, ADR-0027); RBAC; audit of who took control | 4 |
 | Robot → platform telemetry | Spoofed robot identity, flooding | MVP: localhost-only Kafka (trusted sim). Target: per-robot credentials/mTLS at the Robotics Gateway, per-robot rate limits | 1 / 6 |
 | Kafka | Unauthorized produce/consume | MVP: internal network only. Target: SASL_SSL with an ACL per service principal | 1 / 8 |
 | Databases | Lateral movement | One DB user per service with schema-scoped grants; no shared credentials | 5 |
@@ -20,8 +20,8 @@
 
 | Role | Can do |
 |---|---|
-| `ADMIN` | Everything, including registering or decommissioning robots, user management and lease preemption |
-| `FLEET_OPERATOR` | View, create/assign/cancel missions, take control leases, teleoperate, acknowledge alerts |
+| `ADMIN` | Everything, including registering or decommissioning robots, user management and taking over manual control from an operator (ADR-0027) |
+| `FLEET_OPERATOR` | View, create/assign/cancel missions, take manual control and drive a robot, acknowledge alerts |
 | `ROBOTICS_ENGINEER` | View everything including history and diagnostics, use the AI assistant; no teleop by default |
 | `MAINTENANCE_ENGINEER` | View health and history, set robots to MAINTENANCE |
 | `OBSERVER` | Read-only dashboards |
@@ -31,7 +31,7 @@
 - **Implemented:** passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane: the OWASP profile). The password length is checked (8 to 256 characters) before any hashing. An unknown email and a wrong password get the same 401, and an unknown email still runs one verification against a dummy hash, so timing does not reveal which emails exist.
 - **Implemented:** the login route is limited to 5 requests per 60 s per client IP (`@nestjs/throttler`, in-memory); the 6th gets 429 problem details with `Retry-After`.
 - **Implemented:** seeded dev users, one per role (`<role>@robofleet.local`), passwords from `SEED_<ROLE>_PASSWORD`. The seed refuses to run if one is missing or shorter than 12 characters. The code has no default password, but `.env.example` publishes dev-only values; the seed refuses them unless `NODE_ENV` is explicitly `development`, because the emails are public and a re-run overwrites existing hashes.
-- **Implemented** (simulator connected to the platform, P1-09): a seeded **service account** for the simulator, `simulator@robofleet.local`, role ADMIN, password from `SEED_SIMULATOR_PASSWORD`, under the same seed rules. The simulator logs in once and calls `POST /api/v1/robots` (ADMIN only). ADMIN is broader than registration needs. Today it adds no exposure: `POST /api/v1/robots` is the only ADMIN-only route. **Trigger to narrow it** (a registrar role or scope, and a simulator env file that holds only `SIM_*` and `KAFKA_BOOTSTRAP_SERVERS` instead of the whole `.env` with `JWT_SECRET`): before the next ADMIN-only capability lands (user management, Phase 4 commands, E-stop and leases, approval of AI proposals).
+- **Implemented** (simulator connected to the platform, P1-09): a seeded **service account** for the simulator, `simulator@robofleet.local`, role ADMIN, password from `SEED_SIMULATOR_PASSWORD`, under the same seed rules. The simulator logs in once and calls `POST /api/v1/robots` (ADMIN only). ADMIN is broader than registration needs, and this now adds exposure: `POST /api/v1/robots` is still the only ADMIN-only route, but the simulator's credentials also allow stopping robots, sending missions, driving a robot by hand and taking it over from an operator (only an ADMIN can take over, ADR-0027). Not narrowed yet: this is an open decision of the owner. **Trigger to narrow it, already reached** (a registrar role or scope, and a simulator env file that holds only `SIM_*` and `KAFKA_BOOTSTRAP_SERVERS` instead of the whole `.env` with `JWT_SECRET`): it was planned before the next ADMIN capability (user management, Phase 4 commands, E-stop and manual control, approval of AI proposals).
 - **Implemented:** startup refuses a published example `JWT_SECRET` (the `.env.example` value) unless `NODE_ENV` is explicitly `development`. An unset `NODE_ENV` does not count as development here.
 - **Implemented:** two global guards, in this order:
   1. `JwtAuthGuard` requires a valid Bearer token, else 401 with `WWW-Authenticate: Bearer`.
@@ -76,15 +76,26 @@
 - **Limit:** the token is checked when the connection opens, not after. An open connection outlives its 15-minute token and a deleted account, until it closes.
 - **Accepted:** `command_result` messages have no flood limit. Only the simulator's account can send them.
 
-**Proposed**, with manual driving (leases and teleoperation). A motion command is accepted only if **all** of these checks pass, both in the Control module and again in the simulator's safety controller (defense in depth):
-1. The JWT is valid, and the role is `FLEET_OPERATOR` or `ADMIN`.
-2. The caller holds the **active lease** for that robot (`lease_id` matches, not expired).
-3. `sequence` is greater than the session's `last_sequence` (replay protection).
-4. `now < expires_at` (default TTL 500 ms for motion commands; clocks are synchronized by the platform, and the robot also applies a local receive-time bound).
-5. Parameters are within limits (max linear 1.0 m/s and angular 1.5 rad/s, proposed and configurable per robot model).
-6. The robot is not E-stopped (the latch needs a local reset).
+**Implemented** in the backend and the simulator, for manual driving ([ADR-0027](adr/0027-manual-driving.md)). The dashboard panel is Proposed. A motion order moves the robot only if **all** of these checks pass:
 
-The emergency stop needs **no lease**: any `ADMIN` or `FLEET_OPERATOR` may send it, and it is always audited. Stopping is always allowed. Moving requires authority.
+| Check | Backend | Robot |
+|---|---|---|
+| The JWT is valid, and the role is `FLEET_OPERATOR` or `ADMIN`, on every order | yes | no: it does not know users |
+| The caller owns the session, and the session is the current one of the robot | yes | the session only |
+| `sequence` is greater than the last one (replay protection) | yes | yes |
+| The order is not expired (500 ms after the backend received it) | sets the time | yes |
+| At most 1.0 m/s and 1.5 rad/s, finite numbers | yes (400) | yes |
+| No emergency stop | yes: a stop ends the session at once | yes |
+| At most 30 orders per second for one session | yes (429) | no |
+
+Taking and releasing control are limited too: 10 of these requests in 10 seconds for one user, then 429. Otherwise an operator who takes the same robot again and again could block the takeover of an ADMIN and fill `control.commands`. The emergency stop is never limited.
+
+- **Who holds control:** one user per robot, in the memory of the backend process. An `ADMIN` may take over from a `FLEET_OPERATOR`, never from another `ADMIN`. No lease in PostgreSQL (ADR-0027, decision 9). The role is the one of the JWT: a role removed in the database still counts until the token ends (15 minutes at most).
+- **Strict input:** an invalid `drive` message would make the simulator close the channel of all its robots, emergency stop included. So the backend validates every field, and sends its own copy of the session id.
+- **Audit:** `START_MANUAL` and `END_MANUAL` are stored in `control.commands` with their `session_id`. Motion orders are not stored, and a successful one writes no request line in the logs; a refused one does. The backend never sends one of these commands by itself: after an unconfirmed start, the robot stands still and ends the session after 5 s.
+- **Limit:** a session that ends by itself (silence, emergency stop, takeover) is a line in the logs, not a row in the database.
+
+The emergency stop needs **no control of the robot**: any `ADMIN` or `FLEET_OPERATOR` may send it, and it is always audited. Stopping is always allowed. Moving requires authority.
 
 ## 5. Input validation
 
