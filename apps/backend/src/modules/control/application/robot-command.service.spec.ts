@@ -77,12 +77,24 @@ describe('RobotCommandService.send', () => {
       robotId: ROBOT,
       type: 'START_MISSION',
       missionId: MISSION,
+      sessionId: null,
       requestedBy: OPERATOR,
       requestedAt: NOW,
       result: 'ACCEPTED',
       reason: null,
       answeredAt: NOW,
     });
+  });
+
+  it('sends and stores the session of a manual driving command', async () => {
+    const { service, connection, robotAnswers, onlyRow } = setup();
+    robotAnswers({ result: 'ACCEPTED', reason: null });
+    const sessionId = '0193b0a0-0000-7000-8000-0000000000bb';
+
+    await service.send(ROBOT, { type: 'START_MANUAL', sessionId }, OPERATOR);
+
+    expect(connection.commands[0]).toMatchObject({ type: 'START_MANUAL', session_id: sessionId });
+    expect(onlyRow()).toMatchObject({ type: 'START_MANUAL', missionId: null, sessionId });
   });
 
   it("returns and stores the robot's refusal with its reason", async () => {

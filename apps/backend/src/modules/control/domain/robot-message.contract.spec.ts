@@ -5,11 +5,19 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { COMMAND_TYPES, toCommandMessage, type RobotCommand } from './robot-command';
+import {
+  COMMAND_TYPES,
+  toCommandMessage,
+  toDriveMessage,
+  type RobotCommand,
+} from './robot-command';
 import {
   COMMAND_REJECTION_REASONS,
+  DRIVING_END_REASONS,
+  DRIVING_STATES,
   InvalidRobotMessageError,
   MAX_ROBOTS_PER_HELLO,
+  MAX_YAW_RAD,
   MISSION_FAILURE_REASONS,
   MISSION_OUTCOMES,
   ROBOT_ID_PATTERN,
@@ -42,6 +50,7 @@ const INCOMING = {
   'hello.v1': 'hello',
   'command.result.v1': 'command_result',
   'mission.finished.v1': 'mission_finished',
+  'driving.state.v1': 'driving_state',
 };
 
 function incomingFixtures(kind: 'valid' | 'invalid'): [string, string][] {
@@ -66,18 +75,21 @@ describe('robot channel fixtures', () => {
     expect(() => parseFixture('invalid', file, event)).toThrow(InvalidRobotMessageError);
   });
 
-  it('covers the three incoming messages on both sides', () => {
+  it('covers the four incoming messages on both sides', () => {
     for (const kind of ['valid', 'invalid'] as const) {
-      expect(new Set(incomingFixtures(kind).map(([, event]) => event)).size).toBe(3);
+      expect(new Set(incomingFixtures(kind).map(([, event]) => event)).size).toBe(4);
     }
   });
 
   const missionId = '0193b0a0-0000-7000-8000-0000000000aa';
+  const sessionId = '0193b0a0-0000-7000-8000-0000000000bb';
   const commands: [string, RobotCommand][] = [
     ['start-mission', { type: 'START_MISSION', missionId, target: { xM: 30, yM: 20 } }],
     ['cancel-mission', { type: 'CANCEL_MISSION', missionId }],
     ['emergency-stop', { type: 'EMERGENCY_STOP' }],
     ['reset-emergency-stop', { type: 'RESET_EMERGENCY_STOP' }],
+    ['start-manual', { type: 'START_MANUAL', sessionId }],
+    ['end-manual', { type: 'END_MANUAL', sessionId }],
   ];
 
   it.each(commands)('writes the outgoing command exactly like command.v1--%s', (name, command) => {
@@ -93,6 +105,23 @@ describe('robot channel fixtures', () => {
       data: readJson('examples', 'robot-channel', 'valid', `command.v1--${name}.json`),
     });
   });
+
+  it.each([
+    ['forward', { sequence: 12, linearMps: 0.8, angularRadps: -0.5 }],
+    ['stand-still', { sequence: 1, linearMps: 0, angularRadps: 0 }],
+  ])('writes the outgoing motion order exactly like drive.v1--%s', (name, order) => {
+    const message = toDriveMessage({
+      robotId: 'rbt-sim-amr-0001',
+      sessionId,
+      order,
+      expiresAt: new Date('2026-12-28T10:00:00.500Z'),
+    });
+
+    expect(JSON.parse(message)).toEqual({
+      event: 'drive',
+      data: readJson('examples', 'robot-channel', 'valid', `drive.v1--${name}.json`),
+    });
+  });
 });
 
 describe('robot-message.ts mirrors the schemas (drift guard)', () => {
@@ -100,6 +129,11 @@ describe('robot-message.ts mirrors the schemas (drift guard)', () => {
   const result = schema('command.result');
   const finished = schema('mission.finished');
   const command = schema('command');
+  const drive = schema('drive');
+  const driving = schema('driving.state');
+  const common = readJson('schemas', 'common.v1.schema.json');
+  const pose = at(common, '$defs', 'Pose2D');
+  const velocity = at(common, '$defs', 'Twist2D');
   const robot = at(hello.properties, 'robots', 'items');
   const lastMission = at(robot, 'properties', 'last_mission', 'anyOf', 0);
 
@@ -110,6 +144,14 @@ describe('robot-message.ts mirrors the schemas (drift guard)', () => {
       [lastMission, ['mission_id', 'outcome', 'reason']],
       [result, ['command_id', 'robot_id', 'result', 'reason']],
       [finished, ['mission_id', 'robot_id', 'outcome', 'reason']],
+      [
+        driving,
+        ['robot_id', 'session_id', 'state', 'end_reason', 'last_sequence', 'pose', 'velocity'],
+      ],
+      [pose, ['frame_id', 'x_m', 'y_m', 'yaw_rad']],
+      [velocity, ['linear_x_mps', 'angular_z_radps']],
+      // Outgoing: the robot closes the channel of all the robots when a field is missing.
+      [drive, ['robot_id', 'session_id', 'sequence', 'expires_at', 'linear_mps', 'angular_radps']],
     ];
     for (const [object, fields] of expected) {
       expect(Object.keys(at(object, 'properties') as Json).sort()).toEqual([...fields].sort());
@@ -137,8 +179,18 @@ describe('robot-message.ts mirrors the schemas (drift guard)', () => {
     }
   });
 
+  it('has the same driving states, end reasons and limits', () => {
+    expect(at(driving, 'properties', 'state', 'enum')).toEqual([...DRIVING_STATES]);
+    expect(at(driving, 'properties', 'end_reason', 'anyOf', 0, 'enum')).toEqual([
+      ...DRIVING_END_REASONS,
+    ]);
+    expect(at(driving, 'properties', 'last_sequence', 'minimum')).toBe(0);
+    expect(at(pose, 'properties', 'frame_id', 'enum')).toEqual(['map']);
+    expect(at(pose, 'properties', 'yaw_rad', 'maximum')).toBe(MAX_YAW_RAD);
+    expect(at(pose, 'properties', 'yaw_rad', 'minimum')).toBe(-MAX_YAW_RAD);
+  });
+
   it('has the same patterns and the same limit of robots', () => {
-    const common = readJson('schemas', 'common.v1.schema.json');
     expect(at(common, '$defs', 'RobotId', 'pattern')).toBe(ROBOT_ID_PATTERN.source);
     expect(at(common, '$defs', 'Uuid', 'pattern')).toBe(UUID_PATTERN.source);
     expect(at(hello.properties, 'robots', 'minItems')).toBe(1);

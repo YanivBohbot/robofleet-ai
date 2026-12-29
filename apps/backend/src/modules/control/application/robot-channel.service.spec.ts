@@ -3,13 +3,19 @@ import {
   FakeRobotConnection,
   settle,
 } from '../../../../test/fakes/robot-control';
-import type { CommandAnswer, MissionFinished, RobotReport } from '../domain/robot-message';
+import type {
+  CommandAnswer,
+  DrivingReport,
+  MissionFinished,
+  RobotReport,
+} from '../domain/robot-message';
 import { MAX_WAITING_MESSAGES, RobotChannelService } from './robot-channel.service';
 import { RobotConnections } from './robot-connections';
 
 const [R1, R2] = ['rbt-sim-amr-0001', 'rbt-sim-amr-0002'] as const;
 const MISSION = '0193b0a0-0000-7000-8000-0000000000aa';
 const COMMAND = '0193b0a0-0000-7000-8000-000000000001';
+const SESSION = '0193b0a0-0000-7000-8000-0000000000bb';
 const RETRY_MS = 20;
 const NOW = new Date('2026-12-28T10:00:00.000Z');
 
@@ -33,6 +39,17 @@ const missionFinished = (robot_id: string) =>
     reason: null,
   });
 
+const drivingState = (robot_id: string) =>
+  message('driving_state', {
+    robot_id,
+    session_id: SESSION,
+    state: 'DRIVING',
+    end_reason: null,
+    last_sequence: 1,
+    pose: { frame_id: 'map', x_m: 1, y_m: 2, yaw_rad: 0 },
+    velocity: { linear_x_mps: 0.5, angular_z_radps: 0 },
+  });
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function setup() {
@@ -40,11 +57,13 @@ function setup() {
   const robots = new FakeRegisteredRobots();
   robots.robotIds.add(R1).add(R2);
   const receiveAnswer = jest.fn<undefined, [CommandAnswer]>();
+  const receiveState = jest.fn<undefined, [DrivingReport]>();
   const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const channel = new RobotChannelService(
     connections,
     robots,
     { receiveAnswer },
+    { receiveState },
     logger,
     { commandMs: 30, helloMs: 30, retryMs: RETRY_MS },
     () => NOW,
@@ -68,6 +87,7 @@ function setup() {
     connections,
     robots,
     receiveAnswer,
+    receiveState,
     logger,
     listener,
     robotsReported,
@@ -431,6 +451,7 @@ describe('RobotChannelService: messages', () => {
       connections,
       robots,
       { receiveAnswer: jest.fn() },
+      { receiveState: jest.fn() },
       logger,
       { commandMs: 30, helloMs: 30, retryMs: RETRY_MS },
       () => NOW,
@@ -444,5 +465,35 @@ describe('RobotChannelService: messages', () => {
 
     expect(connection.closedWith).toBeUndefined();
     channel.disconnected(connection);
+  });
+});
+
+describe('RobotChannelService: driving_state', () => {
+  it('passes the states on at once while the listener is stuck, and stays open', async () => {
+    const { channel, connect, listener, receiveState } = setup();
+    listener.robotsReported.mockReturnValue(new Promise(() => undefined));
+    const connection = connect();
+    channel.received(connection, hello(R1));
+    await settle();
+
+    for (let i = 0; i <= MAX_WAITING_MESSAGES; i += 1) {
+      channel.received(connection, drivingState(R1));
+    }
+
+    expect(receiveState).toHaveBeenCalledTimes(MAX_WAITING_MESSAGES + 1);
+    expect(receiveState.mock.calls[0]?.[0]).toMatchObject({ robotId: R1, sessionId: SESSION });
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it('ignores the state of a robot that the connection does not hold, without a log line', async () => {
+    const { channel, connect, logger, receiveState } = setup();
+    const connection = connect();
+    channel.received(connection, hello(R1));
+    await settle();
+
+    channel.received(connection, drivingState(R2));
+
+    expect(receiveState).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
