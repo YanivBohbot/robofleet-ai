@@ -39,6 +39,8 @@ export interface CommandRecord {
   robotId: string;
   type: RobotCommand['type'];
   missionId: string | null;
+  /** The manual driving session (ADR-0027). */
+  sessionId: string | null;
   requestedBy: string;
   requestedAt: Date;
 }

@@ -25,6 +25,7 @@ export const FAILURE_REASONS = [
   'emergency_stop',
   'not_connected',
   'lost_by_robot',
+  'manual_control_active',
 ] as const;
 export type FailureReason = (typeof FAILURE_REASONS)[number];
 

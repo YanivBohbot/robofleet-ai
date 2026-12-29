@@ -41,6 +41,7 @@ export type FailureReason =
   | 'expired'
   | 'invalid_command'
   | 'unknown_robot'
+  | 'manual_control_active'
   // The robot gave the mission up (it also uses low_battery).
   | 'emergency_stop'
   // The backend's own.

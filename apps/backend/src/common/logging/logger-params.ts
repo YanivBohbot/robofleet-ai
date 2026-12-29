@@ -5,9 +5,12 @@ import { stdTimeFunctions, type DestinationStream } from 'pino';
 
 import type { LogLevel } from '../../config/env.validation';
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../correlation/correlation-id';
+import { API_PREFIX } from '../http/api-prefix';
 
 /** Paths polled by Docker and orchestrators: logging every probe would drown the useful lines. */
 const QUIET_PATH_PREFIX = '/health/';
+/** Motion orders of manual driving (ADR-0027): 10 requests per second for each driver. */
+const DRIVE_PATH = new RegExp(`^/${API_PREFIX}/robots/[^/]+/manual-control/[^/]+/drive$`);
 
 /**
  * nestjs-pino settings. Each HTTP request gets a correlation id (from `x-correlation-id` when the
@@ -31,6 +34,11 @@ export function buildLoggerParams(level: LogLevel, destination?: DestinationStre
     autoLogging: {
       ignore: (req: IncomingMessage) => req.url?.startsWith(QUIET_PATH_PREFIX) ?? false,
     },
+    // Unlike `ignore` above, this runs when the status is known: only successful orders are silent.
+    customLogLevel: (req: IncomingMessage, res: ServerResponse, error?: Error) =>
+      error === undefined && res.statusCode < 400 && DRIVE_PATH.test(req.url?.split('?')[0] ?? '')
+        ? ('silent' as const)
+        : ('info' as const),
     // Credentials must never reach the logs: Bearer tokens, cookies, and the login password and
     // issued token should a body ever be logged (pino-http does not log bodies by default).
     redact: {

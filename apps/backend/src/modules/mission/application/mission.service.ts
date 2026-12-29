@@ -28,6 +28,7 @@ const REFUSALS = {
   expired: 'the command arrived too late',
   invalid_command: 'it did not understand the command',
   unknown_robot: 'it does not know this robot',
+  manual_control_active: 'someone is driving it by hand',
 } satisfies Partial<Record<FailureReason, string>>;
 
 type RefusalReason = keyof typeof REFUSALS;

@@ -16,6 +16,7 @@ import type {
   RobotConnection,
   RobotListener,
 } from './ports';
+import type { ManualDrivingService } from './manual-driving.service';
 import type { RobotCommandService } from './robot-command.service';
 import type { RobotConnections } from './robot-connections';
 
@@ -52,6 +53,7 @@ export class RobotChannelService {
     private readonly connections: RobotConnections,
     private readonly robots: RegisteredRobots,
     private readonly commands: Pick<RobotCommandService, 'receiveAnswer'>,
+    private readonly driving: Pick<ManualDrivingService, 'receiveState'>,
     private readonly logger: ControlLogger,
     private readonly timeouts: ControlTimeouts,
     private readonly now: Clock,
@@ -109,6 +111,13 @@ export class RobotChannelService {
       case 'command_result':
         // At once: an operator waits for it, and it must not queue behind a slow listener.
         this.handleAnswer(connection, message.answer);
+        break;
+      case 'driving_state':
+        // At once too: at 10 per second, they would fill the queue behind a slow database. And no
+        // warning for a robot of another connection, which would come 10 times per second.
+        if (this.connections.holderOf(message.report.robotId) === connection) {
+          this.driving.receiveState(message.report);
+        }
         break;
     }
   }
