@@ -23,6 +23,7 @@ const FAILURE_TEXT: Record<FailureReason, string> = {
   emergency_stop: 'Stopped by an emergency stop.',
   not_connected: 'The order was never sent to the robot.',
   lost_by_robot: 'The robot no longer had this mission, for example after a restart.',
+  manual_control_active: 'Someone was driving the robot by hand.',
 };
 
 export function failureText(reason: string | null): string {

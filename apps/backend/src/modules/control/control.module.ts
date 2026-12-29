@@ -9,6 +9,7 @@ import {
 import { PRISMA_CLIENT, PrismaModule } from '../../infrastructure/prisma/prisma.module';
 import { RobotChannelGateway } from './adapters/channel/robot-channel.gateway';
 import { EmergencyStopController } from './adapters/http/emergency-stop.controller';
+import { ManualControlController } from './adapters/http/manual-control.controller';
 import { PrismaCommandRepository, type ControlPrisma } from './adapters/prisma-command.repository';
 import {
   COMMAND_REPOSITORY,
@@ -22,6 +23,7 @@ import {
   type RegisteredRobots,
   type RobotChannelAccess,
 } from './application/ports';
+import { ManualDrivingService } from './application/manual-driving.service';
 import { RobotChannelService } from './application/robot-channel.service';
 import { RobotCommandService } from './application/robot-command.service';
 import { RobotConnections } from './application/robot-connections';
@@ -37,8 +39,8 @@ export interface ControlModuleOptions {
 const TIMEOUTS: ControlTimeouts = { commandMs: 2_000, helloMs: 5_000, retryMs: 5_000 };
 
 /**
- * The robot command channel and the emergency stop (ADR-0026). Owns the `control` schema (single
- * writer). Kafka is not involved (ADR-0008).
+ * The robot command channel and the emergency stop (ADR-0026), and manual driving (ADR-0027). Owns
+ * the `control` schema (single writer). Kafka is not involved (ADR-0008).
  *
  * Exports, for the missions module through the composition root: RobotCommandService, to send
  * commands, and RobotChannelService, whose `setListener` receives what the robots report.
@@ -49,7 +51,7 @@ export class ControlModule {
     return {
       module: ControlModule,
       imports: [PrismaModule, ...options.imports],
-      controllers: [EmergencyStopController],
+      controllers: [EmergencyStopController, ManualControlController],
       providers: [
         { provide: CONTROL_REGISTERED_ROBOTS, ...options.registeredRobots },
         { provide: ROBOT_CHANNEL_ACCESS, ...options.channelAccess },
@@ -87,11 +89,27 @@ export class ControlModule {
             ),
         },
         {
+          provide: ManualDrivingService,
+          inject: [RobotConnections, RobotCommandService, CONTROL_CLOCK],
+          useFactory: (
+            connections: RobotConnections,
+            commands: RobotCommandService,
+            clock: Clock,
+          ) =>
+            new ManualDrivingService(
+              connections,
+              commands,
+              new Logger(ManualDrivingService.name),
+              clock,
+            ),
+        },
+        {
           provide: RobotChannelService,
           inject: [
             RobotConnections,
             CONTROL_REGISTERED_ROBOTS,
             RobotCommandService,
+            ManualDrivingService,
             CONTROL_TIMEOUTS,
             CONTROL_CLOCK,
           ],
@@ -99,6 +117,7 @@ export class ControlModule {
             connections: RobotConnections,
             robots: RegisteredRobots,
             commands: RobotCommandService,
+            driving: ManualDrivingService,
             timeouts: ControlTimeouts,
             clock: Clock,
           ) =>
@@ -106,6 +125,7 @@ export class ControlModule {
               connections,
               robots,
               commands,
+              driving,
               new Logger(RobotChannelService.name),
               timeouts,
               clock,

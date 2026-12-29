@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | Postgres schema `identity` | backend `auth` module | — | users, roles, password hashes | durable |
 | Postgres schema `fleet` | backend `fleet` module | — | robots (**implemented**, P1-07); sites, `robot_lifecycle_events`, `processed_events` (proposed) | durable |
-| Postgres schema `control` | backend `control` module | — | `commands` (**implemented**, [ADR-0026](adr/0026-robot-command-channel.md)): every command sent to a robot, who asked, when, and the result; teleoperation sessions and leases (proposed) | durable; retained ≥ 1 year (proposed) |
+| Postgres schema `control` | backend `control` module | — | `commands` (**implemented**, [ADR-0026](adr/0026-robot-command-channel.md)): every command sent to a robot, who asked, when, and the result. Taking and releasing manual control are commands, with their `session_id`; the motion orders are never stored, and who drives is kept in the backend's memory ([ADR-0027](adr/0027-manual-driving.md)) | durable; retained ≥ 1 year (proposed) |
 | Postgres schema `mission` | backend `mission` module | — | `missions` (**implemented**, [ADR-0026](adr/0026-robot-command-channel.md)): who asked, target, state, times. A partial unique index allows one active mission per robot | durable; retained ≥ 1 year (proposed) |
 | Postgres `incident`, `outbox` (P4) | owning module | — | incidents, outbox | durable; audit retained ≥ 1 year (proposed) |
 | MongoDB db `telemetry` (P2) | telemetry-worker, as `telemetry_writer` (custom role `telemetry_samples_writer`: `insert` on `telemetry.samples` only). Created by its setup command `robofleet-telemetry-worker-db` (**implemented**, H1); the batched samples writes (**implemented**, H2) | analytics (read-only user, P4+) | time-series `samples` (**implemented**, written since H2); `diagnostics` documents (proposed) | TTL 30 days on `ingested_at` (`TELEMETRY_HISTORY_TTL_S`, implemented) |
@@ -17,7 +17,7 @@
 | MongoDB db `fleet_agent` | fleet agent's `robofleet-fleet-agent-mongo-db` (seed only) | MongoDB MCP server as `fleet_agent_mcp_reader` (role `read` on this db only, ADR-0019) | FICTIONAL `incident_notes`, `shift_reports` | durable (demo data) |
 | Redis `live:*` | telemetry-worker | backend `live-state` (read-only, **documented exception**) | latest state, last-seen index | ephemeral; rebuildable |
 | Redis `dedupe:*` | telemetry-worker (**implemented**, Phase 2 step H3) | — | processed `event_id`s | TTL 15 min (`TELEMETRY_DEDUPE_TTL_S`, 300–3600 s) |
-| Redis `rt:*`, `rl:*`, `lease:*` | backend | — | socket adapter, rate limits, lease TTL mirror | ephemeral |
+| Redis `rt:*`, `rl:*` (proposed) | backend | — | socket adapter, rate limits | ephemeral |
 
 **Rules:**
 - No service connects to another service's database.

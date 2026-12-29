@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner, 2026-12-28)
 - **Date:** 2026-12-28
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** Phase 4 (subset). **Implemented:** the contracts and the simulator (robot side). **Proposed:** the backend routes and the dashboard panel, so nobody can drive a robot from the dashboard yet
+- **Implementation:** Phase 4 (subset). **Implemented:** the contracts, the simulator (robot side) and the backend routes. **Proposed:** the dashboard panel, so nobody can drive a robot from the dashboard yet
 - **Related:** [ADR-0008](0008-control-plane-and-safety-controller.md) (safety controller; this ADR departs from its lease), [ADR-0026](0026-robot-command-channel.md) (the channel this ADR extends), [ADR-0009](0009-simulation-strategy-and-robot-adapter.md) (determinism)
 
 ## Context and problem
@@ -25,7 +25,7 @@ Two more problems come with it. Storing about 10 orders per second would slow th
    | `drive` | backend to robot | `robot_id`, `session_id`, `sequence`, `expires_at`, `linear_mps`, `angular_radps` |
    | `driving_state` | robot to backend | `robot_id`, `session_id`, `DRIVING`, `HALTED` or `ENDED`, the end reason, the last accepted `sequence`, pose and velocity |
 
-4. **REST from the browser to the backend** (Proposed), not a second WebSocket. The JWT and the role are checked on every order, and no proxy changes.
+4. **REST from the browser to the backend** (backend side implemented), not a second WebSocket. The JWT and the role are checked on every order, and no proxy changes. The answer to each order carries the last `driving_state`, so the browser needs no second poll.
 
 ### The robot protects itself
 
@@ -44,12 +44,14 @@ Two more problems come with it. Storing about 10 orders per second would slow th
 
 8. **Taking control is refused** during an emergency stop, while charging or returning to the dock, and **on a mission** (owner's choice: the operator cancels the mission first). It is not refused for a low battery, because driving is the only way to free a waiting robot then. A mission is refused while someone drives (`manual_control_active`).
 
-### Who holds control (Proposed, backend)
+### Who holds control (implemented in the backend)
 
 9. **One driver per robot, kept in the memory of the backend process** and lost after 5 s of silence. ADR-0008 planned a lease of 30 s in PostgreSQL. We depart from it for three reasons:
    - there is only one backend process, and it already holds the robots' connections;
    - a check in the database for each order would slow it down, and driving would stop with the database;
    - a lease of 30 s would outlive the robot's own session (5 s), and block the robot for nothing.
+
+   Silence means 5 s without a new order sent to the robot, **or** 5 s without a `driving_state` from it. The second condition is needed: a restarted simulator, or a cut, can lose `ENDED`, and the browser would keep alive a session that the robot no longer has. An emergency stop ends the session in the backend at once.
 10. **An `ADMIN` may take over from a `FLEET_OPERATOR`**, and anyone may replace their own session, for example after a page reload. The robot does not know users: it accepts any new session from the backend.
 
 ## Alternatives
@@ -72,7 +74,8 @@ Two more problems come with it. Storing about 10 orders per second would slow th
   - **This is a simulation, not certified functional safety.**
   - No obstacle detection: a robot driven by hand can go through another one. Only the edge of the warehouse holds it back.
   - No acceleration limit: the simulated robot stops at once.
-  - An order can be up to its expiry old when the robot accepts it (0.5 s planned), so the last motion can end 0.85 s after the click in the worst case. The clocks of the backend and the simulator must agree.
+  - The backend sets `expires_at` when it **receives** an order: 0.5 s later. The robot can accept the order until then, so the last motion can end 0.85 s after the reception by the backend in the worst case, not after the click. The clocks of the backend and the simulator must agree.
+  - An order delayed in the network before the backend looks new when it arrives. While the session is alive, it can move the robot later than the driver expects. So the dashboard must abort a drive request that is pending for more than about 500 ms (**Proposed**, with the panel).
   - The 300 ms are simulated time. They are real time only with a real-time factor of 1. The simulator logs the real time of each halt, to measure it.
   - `driving_state` gives the pose of the model, also during a simulated pose sensor fault.
   - A session that ends during a cut or a simulated network drop is told after it. A message lost in the cut itself is not sent again.
@@ -81,10 +84,10 @@ Two more problems come with it. Storing about 10 orders per second would slow th
 ## Acceptance criteria
 
 1. With one accepted order, the robot moves for 300 ms, and its speed is exactly 0 at the next step. **Tested** in the simulator.
-2. Repeated, older, late, too fast, not finite and wrong-session orders never move the robot nor keep it moving. **Tested** in the simulator; the same checks in the backend are Proposed.
+2. Repeated, older, late, too fast, not finite and wrong-session orders never move the robot nor keep it moving. **Tested** in the simulator; the backend also refuses or drops them before the robot (**tested**; the expiry is checked by the robot only).
 3. With the connection cut, the robot halts, then waits, and never leaves by itself. **Tested** in the simulator.
 4. After an emergency stop and its reset, the orders of the old session never move the robot. **Tested** in the simulator.
 5. A run without commands gives the same bytes as before (golden run). **Tested**.
-6. Killing the backend, then Kafka, while driving on the real stack stops the robot in less than 0.4 s (target, not measured yet).
-7. Two people take control at the same time: only one succeeds (Proposed, backend).
-8. No path exists from the AI assistant to `drive`.
+6. Killing the backend, then Kafka, while driving on the real stack stops the robot in less than 0.4 s. **Measured** on the development laptop (2026-12-28, simulator at real-time factor 1): 0.344 s after the last accepted order in both cases, the backend killed alone, then killed with Kafka already down. Six halts without a kill took 0.313 to 0.359 s. This is a small sample on one machine, not a guarantee. With only Kafka down, driving goes on: Kafka is not in the control path.
+7. Two people take control at the same time: only one succeeds. **Tested** in the backend.
+8. No path exists from the AI assistant to `drive`: it has no tool for it.

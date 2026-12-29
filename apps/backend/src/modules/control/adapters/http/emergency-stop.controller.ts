@@ -3,29 +3,17 @@ import {
   Controller,
   HttpCode,
   HttpStatus,
-  NotFoundException,
   Param,
   Post,
   Req,
-  UnauthorizedException,
 } from '@nestjs/common';
 
 import { Roles } from '../../../../common/auth/auth.decorators';
 import type { AuthenticatedRequest } from '../../../../common/auth/authenticated-user';
 import { ExplainedHttpException } from '../../../../common/problem-details/explained-http.exception';
 import { RobotCommandService } from '../../application/robot-command.service';
-import { CommandNotSentError, UnknownRobotError } from '../../domain/errors';
 import { EmergencyStopParams, type ConfirmedCommandResponse } from './emergency-stop.dto';
-
-function toHttpError(error: unknown): unknown {
-  if (error instanceof UnknownRobotError) {
-    return new NotFoundException(error.message);
-  }
-  if (error instanceof CommandNotSentError) {
-    return new ExplainedHttpException(HttpStatus.SERVICE_UNAVAILABLE, error.message);
-  }
-  return error;
-}
+import { callerOf, toHttpError } from './http-errors';
 
 /**
  * The emergency stop and its reset (ADR-0026). 200 means that the robot confirmed: every other
@@ -60,13 +48,10 @@ export class EmergencyStopController {
     robotId: string,
     request: AuthenticatedRequest,
   ): Promise<ConfirmedCommandResponse> {
-    // JwtAuthGuard sets `user` on every non-public route; its absence is a wiring bug: fail closed.
-    if (request.user === undefined) {
-      throw new UnauthorizedException();
-    }
+    const caller = callerOf(request);
     let outcome;
     try {
-      outcome = await this.commands.send(robotId, { type }, request.user.id);
+      outcome = await this.commands.send(robotId, { type }, caller.id);
     } catch (error) {
       throw toHttpError(error);
     }

@@ -1,6 +1,6 @@
 # @robofleet/backend
 
-> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review). Robot command channel and emergency stop **implemented** (2026-12-27, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)); missions **implemented** (2026-12-28, same ADR).
+> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review). Robot command channel and emergency stop **implemented** (2026-12-27, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)); missions **implemented** (2026-12-28, same ADR). Manual driving **implemented** in the backend (2026-12-28, [ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)); its dashboard panel is Proposed.
 
 NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-modular-monolith-first.md)). It compiles to CommonJS with plain `tsc` ([ADR-0014](../../docs/architecture/adr/0014-toolchain-version-pins.md)).
 
@@ -20,6 +20,7 @@ curl -i 'http://127.0.0.1:3000/api/v1/robots?limit=2' -H "authorization: Bearer 
 curl -i 'http://127.0.0.1:3000/api/v1/robots/live?site_id=warehouse-1' -H "authorization: Bearer $TOKEN"
 curl -i http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/live -H "authorization: Bearer $TOKEN"
 curl -i -X POST http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/emergency-stop -H "authorization: Bearer $TOKEN"
+curl -i -X POST http://127.0.0.1:3000/api/v1/robots/rbt-sim-amr-0001/manual-control -H "authorization: Bearer $TOKEN"
 ```
 
 The root `.env` needs the backend variables of `.env.example`: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET` and the six `SEED_*_PASSWORD` (one per role, plus `SEED_SIMULATOR_PASSWORD` for the simulator's service account). Prisma 7 does not read `.env` by itself; `prisma.config.ts` loads the root one when `DATABASE_URL` is not already set.
@@ -55,7 +56,7 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
 ## Behaviour
 
 - **Configuration:** validated before Nest starts (`src/config/env.validation.ts`). An invalid environment ends in one JSON line on stderr and exit code 1. The line names the variables, never their values.
-- **Logs:** JSON lines (pino). Each HTTP request gets a correlation id: `x-correlation-id` when the caller sends a valid one (`[A-Za-z0-9._-]{1,64}`), otherwise a new UUID. The id is echoed in the response and written as `correlation_id` on every line logged during that request. `Authorization` and cookies are redacted. Health probes are not logged.
+- **Logs:** JSON lines (pino). Each HTTP request gets a correlation id: `x-correlation-id` when the caller sends a valid one (`[A-Za-z0-9._-]{1,64}`), otherwise a new UUID. The id is echoed in the response and written as `correlation_id` on every line logged during that request. `Authorization` and cookies are redacted. Health probes and successful motion orders are not logged.
 - **Errors:** every error is `application/problem+json` (RFC 9457), with `correlation_id`. A 4xx explains the request problem. A 5xx carries no message or stack; the error is logged server-side.
 - **Health** (no auth, root path):
   - `/health/live` checks only that the process serves HTTP.
@@ -91,6 +92,15 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
   - **Without the database**, an emergency stop still reaches a robot that is already connected, and the missing audit row is logged as an error. Every other command answers 503 and is not sent. A robot cannot open a new connection until the database is back.
   - **A stop beats older commands.** It does not wait for the database, so it can overtake a reset or a mission that does. The older command is then not sent (`SUPERSEDED`).
   - Every command is a row of `control.commands`. `PENDING` means that the outcome is unknown: the backend stopped, or the database was too slow, at that moment.
+- **Manual driving** (`ManualDrivingService` in `src/modules/control`, ADR-0027). ADMIN and FLEET_OPERATOR only:
+  - `POST /api/v1/robots/{robot_id}/manual-control` takes control: 201 with a `session_id` once the robot confirmed. `.../{session_id}/drive` sends one motion order `{ sequence, linear_mps, angular_radps }` and returns the last state the robot sent (all null before the first one). `.../{session_id}/release` gives the robot back.
+  - **One driver per robot, in memory.** The robot is reserved before the first `await`, so only one of two simultaneous requests succeeds. An ADMIN may take over from a FLEET_OPERATOR, and anyone may replace their own session. The old session stays active until the robot has accepted the new one. A restart of the backend loses the sessions: the robots stop by themselves.
+  - **The backend never invents, repeats or renumbers an order.** One whose `sequence` does not increase is not forwarded, and gets a 200. No order is stored, and a successful one writes no request line in the logs.
+  - **A session needs orders and reports.** It ends after 5 s without a forwarded order, or 5 s without a `driving_state` of the robot (a restarted simulator does not say that it lost the session). This is checked at each access, without timers. An emergency stop ends it at once.
+  - 409 says who or what prevents it, and why a session ended. 503: nothing was sent. 504: the robot did not confirm. 429: more than 30 orders in one second for a session, or more than 10 takes and releases in 10 seconds for a user (the emergency stop is never limited).
+  - **After an unconfirmed start, nothing more is sent.** If the robot did start, it stands still, may refuse missions for 5 s, then ends that session and waits. A new request replaces it. An automatic `END_MANUAL` would send it on patrol with nobody in control. After an unconfirmed **release**, the robot may be moving on its own again.
+  - A release can be repeated, and always asks the robot. No order is forwarded after it, even when it fails.
+  - `driving_state` messages are handled at once, like command answers: behind a slow database they would fill the queue and close the channel.
 - **Missions** (`src/modules/mission`, ADR-0026, owns the `mission` schema):
   - `POST /api/v1/missions` (ADMIN, FLEET_OPERATOR) checks the robot (in service, `navigate`, online, battery 25 % or more, not stopped, not charging), stores the mission as `ASSIGNED`, then sends the start. `IN_PROGRESS` when the robot accepted, still `ASSIGNED` when it did not confirm. A refusal is a 409 and the mission stays in the history as `FAILED`. The limits of the warehouse are the robot's decision.
   - `POST /api/v1/missions/{mission_id}/cancel` changes the state only when the robot confirmed, or when it never had the mission. `GET /api/v1/missions` and `GET /api/v1/missions/{mission_id}`: any role.
@@ -99,13 +109,13 @@ Inside a module: `domain/` (plain TypeScript) → `application/` (use cases and 
   - **After a cut**, the robot's `hello` repairs its active mission: started, closed with its real outcome, or `FAILED lost_by_robot`. A mission that the robot has not confirmed yet is spared for 3 s, because its start may have crossed the `hello`.
   - `src/wiring/robot-missions.ts` connects it to the fleet, live-state and control modules, and gives the robots' reports to `MissionReportsService`.
 - **5xx details:** hidden, except for `ExplainedHttpException`, an expected failure whose message was written for the caller.
-- **Business routes** live under `/api/v1` (login, `auth/me`, robots, live state, emergency stop, missions).
+- **Business routes** live under `/api/v1` (login, `auth/me`, robots, live state, emergency stop, manual driving, missions).
 
 ## Tests
 
 | Command | Needs |
 |---|---|
 | `pnpm --filter @robofleet/backend test`: unit + in-process e2e with fake dependencies | nothing |
-| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, `GET /auth/me` including a role changed in the database after login, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, the emergency stop over a real WebSocket with its row in `control.commands`, also while that table is locked, missions with their unique index, concurrent writers and a backend restarted during a mission, a 503 after Redis stops) | Docker |
+| `pnpm --filter @robofleet/backend test:int`: builds, migrates and seeds a PostgreSQL container, then runs `dist/main.js` against it and Redis (login with seeded users, `GET /auth/me` including a role changed in the database after login, schema drift check, robot registry over HTTP including concurrent registration, the Prisma robot repository, the live robot state with hashes written by the test in the worker's place, the emergency stop over a real WebSocket with its row in `control.commands`, also while that table is locked, missions with their unique index, concurrent writers and a backend restarted during a mission, manual driving with its two rows and no row per order, a 503 after Redis stops) | Docker |
 
 Details: [testing strategy](../../docs/testing/testing-strategy.md).

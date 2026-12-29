@@ -86,6 +86,12 @@ describe('MissionService.create', () => {
       'outside the warehouse',
     ],
     [{ result: 'REJECTED', reason: 'low_battery' }, 'low_battery', MissionRefusedError, 'battery'],
+    [
+      { result: 'REJECTED', reason: 'manual_control_active' },
+      'manual_control_active',
+      MissionRefusedError,
+      'someone is driving it by hand',
+    ],
     // Answers that make no sense for a start: the API has no such reason.
     [
       { result: 'REJECTED', reason: 'unknown_mission' },

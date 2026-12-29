@@ -77,17 +77,36 @@ export interface SentCommand {
   expires_at: string;
   mission_id: string | null;
   target: { x_m: number; y_m: number } | null;
+  /** START_MANUAL and END_MANUAL only. */
+  session_id?: string;
 }
+
+export interface SentDrive {
+  robot_id: string;
+  session_id: string;
+  sequence: number;
+  expires_at: string;
+  linear_mps: number;
+  angular_radps: number;
+}
+
+export type SentMessage =
+  { event: 'command'; data: SentCommand } | { event: 'drive'; data: SentDrive };
 
 /** A connection that keeps what the backend sent and how it was closed. */
 export class FakeRobotConnection implements RobotConnection {
   readonly commands: SentCommand[] = [];
+  readonly drives: SentDrive[] = [];
   closedWith: CloseReason | undefined;
   /** Called with every command, to answer it at once. */
   onCommand: ((command: SentCommand) => void) | undefined;
 
   send(message: string): void {
-    const { data } = JSON.parse(message) as { data: SentCommand };
+    const { event, data } = JSON.parse(message) as SentMessage;
+    if (event === 'drive') {
+      this.drives.push(data);
+      return;
+    }
     this.commands.push(data);
     this.onCommand?.(data);
   }

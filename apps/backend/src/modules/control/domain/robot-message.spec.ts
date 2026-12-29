@@ -8,6 +8,17 @@ const ROBOT = {
   last_mission: { mission_id: MISSION_ID, outcome: 'FAILED', reason: 'low_battery' },
 };
 
+const SESSION_ID = '0193b0a0-0000-7000-8000-0000000000bb';
+const DRIVING = {
+  robot_id: 'rbt-sim-amr-0001',
+  session_id: SESSION_ID,
+  state: 'DRIVING',
+  end_reason: null,
+  last_sequence: 12,
+  pose: { frame_id: 'map', x_m: 12.4, y_m: 3.25, yaw_rad: 1.5 },
+  velocity: { linear_x_mps: 0.8, angular_z_radps: -0.5 },
+};
+
 const parse = (event: unknown, data: unknown) => parseRobotMessage(JSON.stringify({ event, data }));
 
 function problemOf(text: string): string {
@@ -35,6 +46,41 @@ describe('parseRobotMessage', () => {
         },
       ],
     });
+  });
+
+  it('reads a driving state', () => {
+    expect(parse('driving_state', DRIVING)).toEqual({
+      event: 'driving_state',
+      report: {
+        robotId: 'rbt-sim-amr-0001',
+        sessionId: SESSION_ID,
+        state: 'DRIVING',
+        endReason: null,
+        lastSequence: 12,
+        pose: { xM: 12.4, yM: 3.25, yawRad: 1.5 },
+        velocity: { linearMps: 0.8, angularRadps: -0.5 },
+      },
+    });
+  });
+
+  it.each([
+    ['a robot id that is not one', { robot_id: 'x' }],
+    ['a session id that is not a UUID', { session_id: 'x' }],
+    ['a sequence with decimals', { last_sequence: 1.5 }],
+    ['a position as text', { pose: { ...DRIVING.pose, x_m: '1' } }],
+    ['a yaw above pi', { pose: { ...DRIVING.pose, yaw_rad: 3.2 } }],
+    ['another frame', { pose: { ...DRIVING.pose, frame_id: 'odom' } }],
+    ['no speed', { velocity: {} }],
+  ])('rejects a driving state with %s', (_case, change) => {
+    expect(() => parse('driving_state', { ...DRIVING, ...change })).toThrow(
+      InvalidRobotMessageError,
+    );
+  });
+
+  it('rejects a number too large for a float (1e999 in JSON)', () => {
+    const text = JSON.stringify({ event: 'driving_state', data: DRIVING }).replace('12.4', '1e999');
+
+    expect(problemOf(text)).toBe('pose.x_m is invalid');
   });
 
   it('ignores unknown fields (tolerant reader)', () => {
