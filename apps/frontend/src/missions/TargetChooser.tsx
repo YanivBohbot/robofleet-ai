@@ -66,7 +66,7 @@ export function TargetChooser({
       noValidate
       onSubmit={onSubmit}
     >
-      <p>Click the floor map, pick a point, or type x and y.</p>
+      <p>Click the 2D map, pick a point, or type x and y.</p>
       <div className="button-row" role="group" aria-label="Named points">
         {POINT_NAMES.map((name) => {
           const point = namedTarget(name);

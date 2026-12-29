@@ -1,6 +1,6 @@
 import { useGLTF } from '@react-three/drei';
 import { useThree } from '@react-three/fiber';
-import { Suspense, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { Suspense, memo, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import {
   Box3,
   BufferGeometry,
@@ -667,7 +667,13 @@ function HatchedArea({ rect }: { rect: Rect }) {
 }
 
 /** Everything that is not the floor, the route tape, the docks or a robot. */
-export function WarehouseScenery({ colors, dark }: { colors: ThemeColors; dark: boolean }) {
+export const WarehouseScenery = memo(function WarehouseScenery({
+  colors,
+  dark,
+}: {
+  colors: ThemeColors;
+  dark: boolean;
+}) {
   const wall = dark ? '#3f4a55' : '#d3d9de';
   const kick = dark ? '#262e36' : '#6b7782';
   return (
@@ -698,7 +704,7 @@ export function WarehouseScenery({ colors, dark }: { colors: ThemeColors; dark: 
       <InstancedModel url={URLS.cone} placements={PROP_PARTS.cones} />
     </group>
   );
-}
+});
 
 // Start the downloads with the 3D chunk.
 for (const url of Object.values(URLS)) {
