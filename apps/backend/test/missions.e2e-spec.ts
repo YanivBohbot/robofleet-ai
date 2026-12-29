@@ -25,6 +25,7 @@ import {
   liveRobotKey,
   type HashPipeline,
 } from '../src/modules/live-state/adapters/redis-live-state.reader';
+import { LIVE_STATE_CLOCK } from '../src/modules/live-state/application/ports';
 import { MISSION_REPOSITORY } from '../src/modules/mission/application/ports';
 import { InMemoryRobotRepository } from './fakes/in-memory-robot.repository';
 import { InMemoryMissionRepository } from './fakes/missions';
@@ -44,6 +45,7 @@ const LIVE_HASH = {
   last_sequence: '1',
   updated_at: '2026-12-28T10:00:00.000Z',
 };
+const NOW = new Date('2026-12-28T10:00:00.500Z');
 
 interface MissionBody {
   mission_id: string;
@@ -108,6 +110,8 @@ describe('missions API (e2e, real WebSocket)', () => {
       .useValue(registry)
       .overrideProvider(LIVE_HASH_PIPELINE)
       .useValue(pipeline)
+      .overrideProvider(LIVE_STATE_CLOCK)
+      .useValue(() => NOW)
       .overrideProvider(COMMAND_REPOSITORY)
       .useValue(commands)
       .overrideProvider(MISSION_REPOSITORY)
@@ -376,6 +380,21 @@ describe('missions API (e2e, real WebSocket)', () => {
 
     expect(second.status).toBe(409);
     expect(detailOf(second)).toContain('already on a mission');
+  });
+
+  it('refuses a mission when nobody updates the live state, but still stops and drives the robot', async () => {
+    const robot = await connectRobots(R1);
+    // What a stopped telemetry worker leaves behind.
+    live.set(liveRobotKey(R1), { ...LIVE_HASH, updated_at: '2026-12-28T09:59:50.000Z' });
+
+    const refused = await create();
+
+    expect(refused.status).toBe(409);
+    expect(detailOf(refused)).toContain('it is not online');
+    expect(robot.commands).toEqual([]);
+    expect((await post(`robots/${R1}/emergency-stop`)).status).toBe(200);
+    expect((await post(`robots/${R1}/emergency-stop/reset`)).status).toBe(200);
+    expect((await post(`robots/${R1}/manual-control`)).status).toBe(201);
   });
 
   it('answers 503 when the robot is not connected, or a store is down', async () => {

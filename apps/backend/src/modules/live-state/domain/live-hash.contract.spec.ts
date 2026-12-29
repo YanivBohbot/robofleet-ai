@@ -85,7 +85,11 @@ describe('live.v1 contract fixtures', () => {
 
     expect(result.valid).toBe(true);
     if (result.valid) {
-      const state = toRobotLiveState('rbt-sim-amr-0001', result.hash);
+      const state = toRobotLiveState(
+        'rbt-sim-amr-0001',
+        result.hash,
+        new Date(result.hash.updated_at),
+      );
       expect(state.robotId).toBe('rbt-sim-amr-0001');
       expect(state.lastSeenAt).toBe(result.hash.last_seen_at);
       for (const value of [state.batteryPercentage, state.temperatureC, state.pose?.xM]) {

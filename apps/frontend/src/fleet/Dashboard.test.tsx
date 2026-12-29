@@ -1,8 +1,15 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { LiveSnapshot } from '../api/types';
 import { hasWebGL } from '../fleet3d/webgl';
-import { LOGIN_OK, jsonResponse, problem } from '../test/fixtures';
+import {
+  LOGIN_OK,
+  jsonResponse,
+  problem,
+  snapshotFixture,
+  snapshotWithConnectivity,
+} from '../test/fixtures';
 import { backend, renderApp, renderLoggedIn, submitLogin } from '../test/renderApp';
 import type { WarehouseMapProps } from './WarehouseMap';
 
@@ -153,6 +160,107 @@ describe('KPI strip', () => {
   });
 });
 
+describe('no telemetry', () => {
+  const NO_TELEMETRY = /No robot is sending data/;
+
+  /** Logs in; every poll gets the current answer, which `answerWith` changes. */
+  async function openWith(snapshot: LiveSnapshot) {
+    let answer = () => jsonResponse(200, snapshot);
+    const fetchMock = await renderLoggedIn(
+      backend((url) => (url === '/api/v1/robots/live' ? answer() : undefined)),
+    );
+    return {
+      answerWith(next: () => Response) {
+        answer = next;
+      },
+      polls: () => fetchMock.mock.calls.filter(([url]) => url === '/api/v1/robots/live').length,
+    };
+  }
+
+  function findFeed(label: string) {
+    return within(screen.getByLabelText('Data freshness')).findByText(label);
+  }
+
+  it.each(['STALE', 'OFFLINE'] as const)(
+    'warns instead of showing Live when every robot is %s',
+    async (connectivity) => {
+      await openWith(snapshotWithConnectivity(connectivity));
+      expect((await findFeed('No telemetry')).className).toBe('feed feed--warn');
+      const banner = screen.getByText(NO_TELEMETRY);
+      expect(banner.closest('[role="status"]')).not.toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+    },
+  );
+
+  it('stays Live while one robot is online among stale ones', async () => {
+    const snapshot = snapshotWithConnectivity('STALE');
+    const [first, ...others] = snapshot.items;
+    if (first === undefined) {
+      throw new Error('the fixture has no robot');
+    }
+    await openWith({ ...snapshot, items: [{ ...first, connectivity: 'ONLINE' }, ...others] });
+    await findFeed('Live');
+    expect(screen.queryByText(NO_TELEMETRY)).toBeNull();
+  });
+
+  it('does not warn before any robot has reported', async () => {
+    const snapshot = snapshotFixture();
+    await openWith({
+      ...snapshot,
+      items: snapshot.items.filter((robot) => robot.last_seen_at === null),
+    });
+    await findFeed('Live');
+    expect(screen.queryByText(NO_TELEMETRY)).toBeNull();
+  });
+
+  it('gives way to the error banner when the request fails', async () => {
+    const live = await openWith(snapshotWithConnectivity('STALE'));
+    await screen.findByText(NO_TELEMETRY);
+    live.answerWith(() => problem(503, 'Service Unavailable'));
+    await findFeed('Not updating');
+    expect(screen.getByRole('alert').textContent).toContain('Live state is unavailable');
+    expect(screen.queryByText(NO_TELEMETRY)).toBeNull();
+  });
+
+  it('goes back to Live, without the banner, when a robot is online again', async () => {
+    const live = await openWith(snapshotWithConnectivity('STALE'));
+    await findFeed('No telemetry');
+    live.answerWith(() => jsonResponse(200, snapshotFixture()));
+    await findFeed('Live');
+    expect(screen.queryByText(NO_TELEMETRY)).toBeNull();
+  });
+
+  it('is announced once: the next polls do not touch the live region', async () => {
+    const stale = snapshotWithConnectivity('STALE');
+    const live = await openWith(stale);
+    const region = (await screen.findByText(NO_TELEMETRY)).closest('[role="status"]');
+    if (region === null) {
+      throw new Error('the banner is not in a live region');
+    }
+    const onChange = vi.fn();
+    const observer = new MutationObserver(onChange);
+    observer.observe(region, {
+      childList: true,
+      characterData: true,
+      attributes: true,
+      subtree: true,
+    });
+    live.answerWith(() =>
+      jsonResponse(200, {
+        ...stale,
+        items: stale.items.map((robot) => ({ ...robot, battery_percentage: 42 })),
+      }),
+    );
+    const pollsBefore = live.polls();
+    await waitFor(() => {
+      expect(live.polls()).toBeGreaterThan(pollsBefore + 1);
+    });
+    expect(screen.getAllByText(/42/).length).toBeGreaterThan(0);
+    expect(onChange).not.toHaveBeenCalled();
+    observer.disconnect();
+  });
+});
+
 describe('floor view toggle (2D / 3D)', () => {
   it('shows the 3D view by default when WebGL is available, with 3D pressed', async () => {
     await renderLoggedIn(backend());
@@ -206,11 +314,10 @@ describe('floor view toggle (2D / 3D)', () => {
     expect(
       within(toggle()).getByRole('button', { name: '2D map' }).getAttribute('aria-pressed'),
     ).toBe('true');
-    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText(/needs WebGL/)).toBeNull();
     fireEvent.click(within(toggle()).getByRole('button', { name: '3D view' }));
 
-    const notice = screen.getByRole('status');
-    expect(notice.textContent).toContain('needs WebGL');
+    expect(screen.getByText(/needs WebGL/).closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByTestId('warehouse-3d')).toBeNull();
     const map = screen.getByRole('group', { name: /Warehouse floor map/ });
     fireEvent.click(within(map).getByRole('button', { name: /rbt-sim-amr-0001/ }));

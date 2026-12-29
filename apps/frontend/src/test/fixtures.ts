@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 
 import type { Mission } from '../api/missions';
-import type { LiveSnapshot, RobotLiveState } from '../api/types';
+import type { Connectivity, LiveSnapshot, RobotLiveState } from '../api/types';
 
 /** A snapshot shaped like the warehouse-1 scenario: 5 robots, one 8 s behind, one never seen. */
 export function snapshotFixture(): LiveSnapshot {
@@ -55,6 +55,17 @@ export function snapshotFixture(): LiveSnapshot {
         last_seen_at: null,
       },
     ],
+  };
+}
+
+/** The fixture with every robot that has reported in one connectivity; robot 5 never reported. */
+export function snapshotWithConnectivity(connectivity: Connectivity): LiveSnapshot {
+  const snapshot = snapshotFixture();
+  return {
+    ...snapshot,
+    items: snapshot.items.map((robot) =>
+      robot.last_seen_at === null ? robot : { ...robot, connectivity },
+    ),
   };
 }
 

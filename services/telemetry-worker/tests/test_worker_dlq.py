@@ -144,6 +144,10 @@ def _logs(stream: io.StringIO) -> list[dict[str, object]]:
 
 # --- invalid records ---------------------------------------------------------------------------
 
+# Both are under the 64 KiB cap. Without a verdict they would stop the worker at every restart.
+NESTED_TOO_DEEP = b"[" * 30_000 + b"]" * 30_000
+HUGE_MAJOR = telemetry_event(envelope={"schema_version": "9" * 5000 + ".0"})
+
 
 def test_an_invalid_record_goes_to_the_dlq_and_the_next_record_is_applied_and_committed() -> None:
     bad = b'{"not": "an event"'
@@ -176,6 +180,8 @@ def test_every_kind_of_invalid_record_is_dead_lettered_with_a_reason_and_never_t
         (b"", "empty record value"),
         (b"[1, 2]", "not a JSON object"),
         (telemetry_event(envelope={"schema_version": "2.0"}), "unsupported schema_version MAJOR"),
+        (HUGE_MAJOR, "schema_version missing or not MAJOR.MINOR"),
+        (NESTED_TOO_DEEP, "not JSON: RecursionError"),
         (telemetry_event(sequence="7"), "schema validation failed"),
         (telemetry_event(robot_id="rbt-a", envelope={"aggregate_id": "rbt-b"}), "aggregate_id"),
         (telemetry_event(sequence=2**63, robot_id=secret), "64-bit integer"),
@@ -194,8 +200,31 @@ def test_every_kind_of_invalid_record_is_dead_lettered_with_a_reason_and_never_t
         assert letter.error_class is DeadLetterClass.INVALID_RECORD
         assert reason in letter.error_message, letter.error_message
         assert secret not in letter.error_message
+        assert "99999" not in letter.error_message
         assert "out of range" not in letter.error_message
     assert consumer.commits == [{(TOPIC, 0): len(cases)}]
+
+
+@pytest.mark.parametrize(
+    "poison",
+    [
+        pytest.param(NESTED_TOO_DEEP, id="nested-too-deep"),
+        pytest.param(HUGE_MAJOR, id="5000-digit-major"),
+    ],
+)
+def test_a_poison_record_does_not_stop_the_worker(poison: bytes) -> None:
+    first = [record(poison, 0), record(telemetry_event(sequence=1), 1)]
+    second = [record(telemetry_event(sequence=2), 2)]  # only read if the worker is still running
+    worker, consumer, store, _history, dlq, invariant = _setup([first, second])
+
+    asyncio.run(_run_until_drained(worker, consumer))
+
+    assert [letter.record for letter in dlq.letters] == [first[0]]
+    assert dlq.letters[0].error_class is DeadLetterClass.INVALID_RECORD
+    assert [s for _r, s in store.seen] == [1, 2]
+    assert worker.counts == {Outcome.APPLIED: 2, Outcome.INVALID: 1}
+    assert consumer.commits == [{(TOPIC, 0): 3}]
+    assert invariant.checked == 3
 
 
 def test_an_unknown_event_type_is_still_ignored_not_dead_lettered() -> None:

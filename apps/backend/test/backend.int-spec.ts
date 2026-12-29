@@ -833,8 +833,9 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         temperature_c: '41.2',
         last_seen_at: '2026-12-09T09:59:59.250Z',
         last_sequence: '1842',
-        updated_at: '2026-12-09T09:59:59.262Z',
       };
+      /** HASH as a running worker writes it: `updated_at` is its wall clock, now. */
+      const freshHash = () => ({ ...HASH, updated_at: new Date().toISOString() });
       type LiveItem = Record<string, unknown> & { robot_id: string; connectivity: string };
 
       beforeAll(async () => {
@@ -843,10 +844,15 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
           password: REDIS_PASSWORD,
         });
         await worker.connect();
-        await worker.hSet('live:v1:robot:rbt-sim-amr-0001', HASH);
+        await worker.hSet('live:v1:robot:rbt-sim-amr-0001', freshHash());
         // A hash for a robot the registry does not know: never returned.
-        await worker.hSet('live:v1:robot:rbt-ghost-0001', HASH);
+        await worker.hSet('live:v1:robot:rbt-ghost-0001', freshHash());
       });
+
+      // The backend reports ONLINE as STALE when the last write is more than 10 s old.
+      beforeEach(() =>
+        worker.hSet('live:v1:robot:rbt-sim-amr-0001', 'updated_at', new Date().toISOString()),
+      );
 
       afterAll(() => {
         worker.destroy();
@@ -895,7 +901,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
           battery_percentage: '76.4',
           last_seen_at: '2026-12-09T10:00:00.250Z',
           last_sequence: '1843',
-          updated_at: '2026-12-09T10:00:00.262Z',
+          updated_at: new Date().toISOString(),
         });
         // A faulted sensor: the worker deletes the field, so it becomes unknown (null).
         await worker.hDel('live:v1:robot:rbt-sim-amr-0001', 'temperature_c');
@@ -928,7 +934,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
 
       it('reports an invalid hash or a key of the wrong type as UNKNOWN, logging robot and rules only', async () => {
         await worker.hSet('live:v1:robot:rbt-sim-amr-0004', {
-          ...HASH,
+          ...freshHash(),
           charging: 'leaked-value',
         });
         await worker.set('live:v1:robot:rbt-sim-amr-0005', 'not-a-hash');
@@ -950,6 +956,19 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         const wrongType = await waitForLog(backend.logs, (l) => l.robot_id === 'rbt-sim-amr-0005');
         expect(wrongType).toMatchObject({ level: 40, problems: ['(key): WRONGTYPE'] });
         expect(JSON.stringify(backend.logs)).not.toContain('leaked-value');
+      });
+
+      it('reports an ONLINE robot as STALE when nobody has updated it for more than 10 s', async () => {
+        await worker.hSet(
+          'live:v1:robot:rbt-sim-amr-0001',
+          'updated_at',
+          new Date(Date.now() - 11_000).toISOString(),
+        );
+
+        const res = await call('GET', '/robots/rbt-sim-amr-0001/live', observer);
+
+        expect(await res.json()).toMatchObject({ connectivity: 'STALE' });
+        expect(await worker.hGet('live:v1:robot:rbt-sim-amr-0001', 'connectivity')).toBe('ONLINE');
       });
 
       it('only reads: no write and no MULTI/EXEC reaches Redis while the live routes are served', async () => {
@@ -1012,7 +1031,17 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         return robot;
       }
 
-      function createMission(on: RunningBackend, robotId: string) {
+      /** Asks for a mission, just after the worker wrote the robot's live state. */
+      async function createMission(on: RunningBackend, robotId: string) {
+        await worker.hSet(`live:v1:robot:${robotId}`, {
+          connectivity: 'ONLINE',
+          operational_status: 'IDLE',
+          battery_percentage: '80',
+          charging: 'false',
+          last_seen_at: '2026-12-28T10:00:00.000Z',
+          last_sequence: '1',
+          updated_at: new Date().toISOString(),
+        });
         return fetch(`${on.baseUrl}/api/v1/missions`, {
           method: 'POST',
           headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' },
@@ -1024,17 +1053,6 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         const env = backendEnv();
         worker = createClient({ url: env.REDIS_URL, password: REDIS_PASSWORD });
         await worker.connect();
-        for (const robotId of [R2, R3]) {
-          await worker.hSet(`live:v1:robot:${robotId}`, {
-            connectivity: 'ONLINE',
-            operational_status: 'IDLE',
-            battery_percentage: '80',
-            charging: 'false',
-            last_seen_at: '2026-12-28T10:00:00.000Z',
-            last_sequence: '1',
-            updated_at: '2026-12-28T10:00:00.000Z',
-          });
-        }
         database = new Client({ connectionString: databaseUrl });
         await database.connect();
       });

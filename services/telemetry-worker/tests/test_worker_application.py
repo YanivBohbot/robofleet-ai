@@ -149,8 +149,18 @@ def test_telemetry_and_heartbeat_share_one_sequence() -> None:
         b"[1, 2]",
         b"{}",
         b'{"event_type": 7}',
+        b"[" * 30_000 + b"]" * 30_000,
     ],
-    ids=["tombstone", "empty", "not-json", "not-utf8", "not-object", "no-event-type", "bad-type"],
+    ids=[
+        "tombstone",
+        "empty",
+        "not-json",
+        "not-utf8",
+        "not-object",
+        "no-event-type",
+        "bad-type",
+        "nested-too-deep",
+    ],
 )
 def test_undecodable_records_are_invalid(value: bytes | None) -> None:
     store = FakeStore()
@@ -158,7 +168,10 @@ def test_undecodable_records_are_invalid(value: bytes | None) -> None:
     assert store.calls == 0
 
 
-@pytest.mark.parametrize("version", ["2.0", "0.9", "1", "one.zero", None])
+@pytest.mark.parametrize(
+    "version",
+    ["2.0", "0.9", "1", "one.zero", None, pytest.param("9" * 5000 + ".0", id="5000-digit-major")],
+)
 def test_unsupported_schema_version_is_invalid(version: str | None) -> None:
     store = FakeStore()
     assert _process(store, telemetry_event(envelope={"schema_version": version})) is Outcome.INVALID

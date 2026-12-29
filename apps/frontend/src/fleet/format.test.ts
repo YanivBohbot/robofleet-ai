@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { snapshotFixture } from '../test/fixtures';
+import { snapshotFixture, snapshotWithConnectivity } from '../test/fixtures';
 import {
   formatPercent,
   formatSimTime,
@@ -18,6 +18,7 @@ import {
   isPossiblyStale,
   lagSeconds,
   newestSeenAtMs,
+  noRobotIsSending,
 } from './freshness';
 
 describe('relative age on the simulated clock', () => {
@@ -49,6 +50,28 @@ describe('relative age on the simulated clock', () => {
     expect(formatLag(2.5)).toBe('2.5 s behind');
     expect(formatLag(72)).toBe('1 min 12 s behind');
     expect(formatLag(null)).toBe('no data');
+  });
+});
+
+describe('no robot is sending', () => {
+  it('is true when robots have reported and none is online', () => {
+    expect(noRobotIsSending(snapshotWithConnectivity('STALE').items)).toBe(true);
+    expect(noRobotIsSending(snapshotWithConnectivity('OFFLINE').items)).toBe(true);
+  });
+
+  it('is false as soon as one robot is online', () => {
+    const [first, ...others] = snapshotWithConnectivity('STALE').items;
+    if (first === undefined) {
+      throw new Error('the fixture has no robot');
+    }
+    expect(noRobotIsSending([{ ...first, connectivity: 'ONLINE' }, ...others])).toBe(false);
+  });
+
+  it('is false when no robot has ever reported', () => {
+    const neverSeen = snapshotFixture().items.filter((robot) => robot.last_seen_at === null);
+    expect(neverSeen).toHaveLength(1);
+    expect(noRobotIsSending(neverSeen)).toBe(false);
+    expect(noRobotIsSending([])).toBe(false);
   });
 });
 

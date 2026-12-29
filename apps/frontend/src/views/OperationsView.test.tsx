@@ -12,6 +12,7 @@ import {
   missionFixture,
   problem,
   snapshotFixture,
+  snapshotWithConnectivity,
   stubFetch,
 } from '../test/fixtures';
 import { backendAs, renderLoggedIn } from '../test/renderApp';
@@ -274,6 +275,21 @@ describe('follow and cancel a mission', () => {
 });
 
 describe('emergency stop', () => {
+  it('stays enabled and sends when no robot is sending data', async () => {
+    const fetchMock = await openRobot1((url) => {
+      if (url === '/api/v1/robots/live') {
+        return jsonResponse(200, snapshotWithConnectivity('STALE'));
+      }
+      return url === STOP_1 ? confirmation() : undefined;
+    });
+    screen.getByText(/No robot is sending data/);
+    expect(stopButton().disabled).toBe(false);
+    fireEvent.click(stopButton());
+    await waitFor(() => {
+      expect(posts(fetchMock, STOP_1)).toHaveLength(1);
+    });
+  });
+
   it('sends on one click, and shows the confirmation of the robot, not a stopped robot', async () => {
     let answer: (response: Response) => void = () => undefined;
     const fetchMock = await openRobot1((url) =>
