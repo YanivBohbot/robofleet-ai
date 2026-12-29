@@ -259,10 +259,13 @@ apps:
     # batch deadline, which is counted from the start of the batch and so includes the MongoDB
     # insert and its retries, plus one more retry chain for the record in hand when the deadline
     # passes (the DLQ's, about 67 s with the jitter, step H4), plus one poll (0.2 s) and the
-    # liveness monitor's lag query (at most one 5 s OffsetFetch, step H5): about 222 s. A liveness
+    # liveness monitor's lag query (at most one 5 s OffsetFetch, step H5): about 222 s. One slow
+    # commit can add up to 60 s (then the worker exits): about 287 s with the 5 s between beats.
+    # That is over 240 s, but the kubelet needs 3 failures in a row, 30 s apart. A liveness
     # round runs only after an iteration shorter than 1 s and lasts at most about 7 s, so it never
-    # adds to that (services/telemetry-worker application.WorkerOptions). Liveness must allow more
-    # than that, or it kills the worker in the middle of a recovery; readiness can be strict.
+    # adds to that (services/telemetry-worker application.WorkerOptions). Liveness and its 3
+    # failures must allow more than that, or the kubelet kills the worker in the middle of a
+    # recovery; readiness can be strict.
     healthMaxAgeSeconds:
       liveness: 240
       readiness: 30

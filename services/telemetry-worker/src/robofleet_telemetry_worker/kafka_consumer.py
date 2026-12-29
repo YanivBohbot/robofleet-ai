@@ -5,8 +5,16 @@
   records whose Redis write succeeded (application.TelemetryWorker). `auto.offset.reset=earliest`:
   a new group starts from the oldest retained record (the live state is rebuildable from Kafka).
 - `consume(num_messages, timeout)` amortizes AIOConsumer's thread-pool hop over a batch. The short
-  timeout keeps a stop request noticed within about `poll_timeout_s`. A consume call in flight is
-  never cancelled: its executor thread would keep running and `close()` would queue behind it.
+  timeout keeps a stop request noticed within about `poll_timeout_s`. A call in flight is never
+  cancelled: its executor thread would keep running and `close()` would queue behind it.
+- Every library call has a deadline (`CALL_DEADLINE_S`). librdkafka 2.16.0 can stay cut off from
+  Kafka for good after a stall, and a synchronous commit then never returns (README, "When the
+  Kafka client is stuck"). Past the deadline the consumer is `broken`: `KafkaConsumerError`, and no
+  library call any more, not even `close()`, which would wait behind the stuck one. The process
+  must then exit (`__main__`); a new consumer here would leave the old one in the group.
+- The same fault with no commit in flight only looks like a quiet topic. After
+  `IDLE_PROBE_AFTER_S` without a record, `poll_batch` asks Kafka for the topic, with this client
+  and, if that fails, with a fresh one: see `_check_connection`.
 - AIOConsumer runs callbacks on the event loop and awaits them, so `on_revoke`, `on_lost`,
   `on_assign` and `error_cb` must be coroutines. A commit made from `on_revoke` is a re-entrant
   call that AIOConsumer admits (see `_common.ReentryContext`).
@@ -23,11 +31,14 @@
   caught up". The poll-count fallback of the plan is not needed.
 """
 
+import asyncio
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from confluent_kafka import OFFSET_INVALID, KafkaError, KafkaException, TopicPartition
+from confluent_kafka.admin import AdminClient
 from confluent_kafka.aio import AIOConsumer
 
 from .application import (
@@ -41,13 +52,31 @@ from .application import (
 from .config import TELEMETRY_TOPIC
 from .logs import get_logger
 
-__all__ = ["TELEMETRY_TOPIC", "KafkaConsumerError", "KafkaTelemetryConsumer", "consumer_config"]
+__all__ = [
+    "CALL_DEADLINE_S",
+    "TELEMETRY_TOPIC",
+    "KafkaConsumerError",
+    "KafkaTelemetryConsumer",
+    "consumer_config",
+    "kafka_answers",
+]
+
+# The longest one library call may take. After a stall, a commit that did recover took 30 s
+# (measured), and the group drops a silent member after 45 s (session.timeout.ms), so a call still
+# waiting at 60 s has nothing left to win. Part of the budget of application.WorkerOptions.
+CALL_DEADLINE_S = 60.0
+# This long without a record, ask Kafka whether this client is still connected.
+IDLE_PROBE_AFTER_S = 60.0
+PROBE_TIMEOUT_S = 5.0
+# Between two probes while they fail, so a refused connection is not retried on every poll.
+PROBE_RETRY_S = 5.0
 
 _log = get_logger("kafka")
 
 
 class KafkaConsumerError(Exception):
-    """A fatal consumer error (librdkafka says the client cannot recover)."""
+    """The consumer cannot go on: librdkafka reports a fatal error, a library call did not return
+    within its deadline, or this client is cut off while Kafka answers another one."""
 
 
 def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> dict[str, Any]:
@@ -71,7 +100,24 @@ def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> di
     }
 
 
+def kafka_answers(config: dict[str, Any], topic: str) -> bool:
+    """Whether a fresh client gets an answer from Kafka. Blocking: call it in a thread."""
+    client = AdminClient(
+        {
+            "bootstrap.servers": config["bootstrap.servers"],
+            "client.id": f"{config['client.id']}-probe",
+            "log_level": 0,  # its failure is an answer here, not something to log
+        }
+    )
+    try:
+        client.list_topics(topic, timeout=PROBE_TIMEOUT_S)
+    except KafkaException:
+        return False
+    return True
+
+
 AIOConsumerFactory = Callable[[dict[str, Any]], Any]
+KafkaAnswers = Callable[[dict[str, Any], str], bool]
 
 
 def _header_name(name: Any) -> str:
@@ -130,6 +176,10 @@ class KafkaTelemetryConsumer:
         poll_timeout_s: float = 0.5,
         lag_query_timeout_s: float = 5.0,
         factory: AIOConsumerFactory = AIOConsumer,
+        call_deadline_s: float = CALL_DEADLINE_S,
+        idle_probe_after_s: float = IDLE_PROBE_AFTER_S,
+        kafka_answers: KafkaAnswers = kafka_answers,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = {**config, "error_cb": self._on_error}
         self._topic = topic
@@ -142,6 +192,16 @@ class KafkaTelemetryConsumer:
         self._on_assign: AssignHandler | None = None
         self._on_revoke: RevokeHandler | None = None
         self._fatal: KafkaError | None = None
+        self._call_deadline_s = call_deadline_s
+        # True once the client is given up: the process must exit without waiting for its threads.
+        self.broken = False
+        self._idle_probe_after_s = idle_probe_after_s
+        self._kafka_answers = kafka_answers
+        self._monotonic = monotonic
+        self._next_probe_at = 0.0
+        self._last_probe_failed = False
+        # Since when our probes fail although Kafka answers another client.
+        self._cut_off_since: float | None = None
         # H5: the partitions this member owns, and where the fetch of a partition with nothing
         # consumed yet started (committed offset, or the low watermark): see `caught_up`.
         self._owned_partitions: set[PartitionKey] = set()
@@ -152,7 +212,9 @@ class KafkaTelemetryConsumer:
         self._on_assign = on_assign
         self._on_revoke = on_revoke
         self._consumer = self._factory(self._config)
-        await self._consumer.subscribe(
+        self._note_connected()
+        await self._call(
+            "subscribe",
             [self._topic],
             on_assign=self._assigned,
             on_revoke=self._revoked,
@@ -162,8 +224,8 @@ class KafkaTelemetryConsumer:
 
     async def poll_batch(self) -> list[ConsumedRecord]:
         self._raise_if_fatal()
-        messages = await self._consumer.consume(
-            num_messages=self._batch_size, timeout=self._poll_timeout_s
+        messages = await self._call(
+            "consume", num_messages=self._batch_size, timeout=self._poll_timeout_s
         )
         records: list[ConsumedRecord] = []
         for message in messages:
@@ -190,16 +252,24 @@ class KafkaTelemetryConsumer:
                 )
             )
         self._raise_if_fatal()
+        if records:
+            self._note_connected()
+        elif self._monotonic() >= self._next_probe_at:
+            await self._check_connection()
         return records
 
     async def commit(self, offsets: dict[PartitionKey, int]) -> None:
+        """Raises CommitError, or KafkaConsumerError when the commit does not return in time (the
+        worker must then stop, not carry on without it)."""
+        if self.broken:
+            raise CommitError("no commit: the kafka client is stuck")
         partitions = [
             TopicPartition(topic, partition, offset)
             for (topic, partition), offset in offsets.items()
         ]
         try:
-            result: list[TopicPartition] = await self._consumer.commit(
-                offsets=partitions, asynchronous=False
+            result: list[TopicPartition] = await self._call(
+                "commit", offsets=partitions, asynchronous=False
             )
         except KafkaException as error:
             raise CommitError(f"commit failed: {error}") from error
@@ -215,7 +285,7 @@ class KafkaTelemetryConsumer:
         """Seek owned partitions back to records fetched but not handled (batch deadline). The next
         consume() starts there, so nothing is skipped."""
         for (topic, partition), offset in positions.items():
-            await self._consumer.seek(TopicPartition(topic, partition, offset))
+            await self._call("seek", TopicPartition(topic, partition, offset))
             self._starts.pop((topic, partition), None)  # position reads -1001 again after a seek
         _log.info(
             "partitions rewound",
@@ -225,22 +295,23 @@ class KafkaTelemetryConsumer:
     async def caught_up(self) -> bool:
         """True when every owned partition has been read up to its high watermark as known from
         the last fetch response (lag 0). False with no partition, before the first fetch, while a
-        partition lags, or when a query fails. Local calls only, except ONE OffsetFetch (bounded by
+        partition lags, when a query fails, or while the idle probe fails (the cached watermarks
+        are then too old to prove anything). Local calls only, except ONE OffsetFetch (bounded by
         `lag_query_timeout_s`) for the partitions nothing was consumed from since their
         assignment, whose starts are then cached."""
-        if self._consumer is None or not self._owned_partitions:
+        if self._consumer is None or not self._owned_partitions or self._last_probe_failed:
             return False
         owned = sorted(self._owned_partitions)
         try:
-            positions: list[TopicPartition] = await self._consumer.position(
-                [TopicPartition(topic, partition) for topic, partition in owned]
+            positions: list[TopicPartition] = await self._call(
+                "position", [TopicPartition(topic, partition) for topic, partition in owned]
             )
             unread: dict[PartitionKey, tuple[int, int]] = {}  # key -> (low, high)
             for tp in positions:
                 if tp.error is not None:
                     return False
-                marks = await self._consumer.get_watermark_offsets(
-                    TopicPartition(tp.topic, tp.partition), cached=True
+                marks = await self._call(
+                    "get_watermark_offsets", TopicPartition(tp.topic, tp.partition), cached=True
                 )
                 if marks is None:
                     return False
@@ -268,8 +339,10 @@ class KafkaTelemetryConsumer:
         missing = sorted(key for key in lows if key not in self._starts)
         if not missing:
             return True
-        committed: list[TopicPartition] = await self._consumer.committed(
-            [TopicPartition(*key) for key in missing], timeout=self._lag_query_timeout_s
+        committed: list[TopicPartition] = await self._call(
+            "committed",
+            [TopicPartition(*key) for key in missing],
+            timeout=self._lag_query_timeout_s,
         )
         found = {(tp.topic, tp.partition): tp for tp in committed or []}
         if any(key not in found or found[key].error is not None for key in missing):
@@ -282,15 +355,77 @@ class KafkaTelemetryConsumer:
     async def close(self) -> None:
         """Leave the group and free the pool. Idempotent. The reference is kept until close()
         returns: closing fires a final revoke, whose hook may commit what is still pending (after a
-        failed shutdown commit). AIOConsumer admits that re-entrant commit while it closes."""
+        failed shutdown commit). AIOConsumer admits that re-entrant commit while it closes.
+        Never raises for a stuck client: `_call` leaves it alone, and `broken` tells the caller."""
         if self._consumer is None or self._closing:
             return
         self._closing = True
         try:
-            await self._consumer.close()
+            await self._call("close")
+        except KafkaConsumerError:
+            return  # _give_up logged it
         finally:
             self._consumer = None
         _log.info("kafka consumer closed")
+
+    # --- a client that is stuck ------------------------------------------------------------------
+
+    async def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        """One library call, with the deadline."""
+        if self.broken:
+            raise KafkaConsumerError(f"no {method}(): the kafka client is stuck")
+        return await self._within_deadline(method, getattr(self._consumer, method)(*args, **kwargs))
+
+    async def _within_deadline(self, name: str, call: Coroutine[Any, Any, Any]) -> Any:
+        task = asyncio.create_task(call)
+        # Not wait_for(): it cancels the call, then waits for it to end. AIOConsumer.close() ends
+        # only when its executor's threads do, the stuck one included.
+        done, _late = await asyncio.wait({task}, timeout=self._call_deadline_s)
+        if not done:
+            raise self._give_up(f"{name}() did not return within {self._call_deadline_s:g} s")
+        return task.result()
+
+    def _give_up(self, reason: str) -> KafkaConsumerError:
+        self.broken = True
+        _log.error("kafka client is stuck, giving it up", extra={"fields": {"reason": reason}})
+        return KafkaConsumerError(f"the kafka client is stuck: {reason}")
+
+    def _note_connected(self) -> None:
+        self._next_probe_at = self._monotonic() + self._idle_probe_after_s
+        self._last_probe_failed = False
+        self._cut_off_since = None
+
+    async def _check_connection(self) -> None:
+        """No record for a long time: a quiet topic, a Kafka outage, or a client that will never
+        reconnect? Owning no partition says nothing: a standby replica is in that state."""
+        try:
+            await self._call("list_topics", self._topic, timeout=PROBE_TIMEOUT_S)
+        except KafkaException as error:
+            _log.warning(
+                "no record for a while and kafka does not answer",
+                extra={"fields": {"error": str(error)}},
+            )
+        else:
+            self._note_connected()
+            return
+        self._last_probe_failed = True
+        other_client_works = await self._within_deadline(
+            "probe client", asyncio.to_thread(self._kafka_answers, self._config, self._topic)
+        )
+        now = self._monotonic()
+        self._next_probe_at = now + PROBE_RETRY_S
+        if not other_client_works:
+            self._cut_off_since = None  # a real outage: librdkafka reconnects when it ends
+        elif self._cut_off_since is None:
+            self._cut_off_since = now  # Kafka may just be back: leave this client time to reconnect
+            _log.warning(
+                "kafka answers another client: this one is given up unless it reconnects",
+                extra={"fields": {"within_s": self._call_deadline_s}},
+            )
+        elif now - self._cut_off_since >= self._call_deadline_s:
+            raise self._give_up(
+                f"Kafka answers another client, but not this one for {self._call_deadline_s:g} s"
+            )
 
     # --- callbacks (coroutines, run on the event loop by AIOConsumer) ----------------------------
 
@@ -305,6 +440,9 @@ class KafkaTelemetryConsumer:
         )
 
     async def _revoked(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        # The hook commits. If that commit is stuck, so is the consume() that waits for this
+        # callback; its deadline started first, so run() gets the error from there and does not
+        # depend on what the library does with an exception raised here.
         self._forget(_keys(partitions))
         if self._on_revoke is not None:
             await self._on_revoke(_keys(partitions), False)

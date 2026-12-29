@@ -11,19 +11,23 @@ silent on event time to STALE then OFFLINE. Logs are JSON lines on stderr. Exit 
 - 0: clean shutdown (SIGTERM/SIGINT, or Ctrl+C/Ctrl+Break on Windows);
 - 1: Redis or MongoDB unreachable at startup or for longer than the retry budget, MongoDB refusing
   the writer (credentials, rights), the DLQ topic missing at startup or the DLQ unavailable for
-  longer than the retry budget, an unexpected error (logged by its class only), or a fatal Kafka
-  client error (a broker outage is not one: librdkafka keeps reconnecting and the worker keeps
-  waiting);
+  longer than the retry budget, an unexpected error (logged by its class only), a fatal Kafka
+  client error, or a Kafka client that is stuck: a call still waiting after CALL_DEADLINE_S, or a
+  client cut off while Kafka answers others. A broker outage with no commit in flight is waited
+  out (librdkafka reconnects); one that holds a commit longer than the deadline ends the worker,
+  and its supervisor starts it again;
 - 2: configuration error (TELEMETRY_MONGO_WRITER_PASSWORD missing included).
 Exit code 3 (a poison record halted the worker) is gone since step H4: such a record now goes to
 the DLQ and the worker carries on.
 """
 
 import asyncio
+import logging
 import os
 import socket
 import sys
 import uuid
+from typing import NoReturn
 
 from pydantic import ValidationError
 
@@ -40,7 +44,12 @@ from .application import (
 from .config import WorkerSettings, describe_errors
 from .dlq_producer import DeadLetterTopicError, KafkaDeadLetterProducer, producer_config
 from .health import HealthFile
-from .kafka_consumer import KafkaConsumerError, KafkaTelemetryConsumer, consumer_config
+from .kafka_consumer import (
+    CALL_DEADLINE_S,
+    KafkaConsumerError,
+    KafkaTelemetryConsumer,
+    consumer_config,
+)
 from .liveness import LivenessSettings, LivenessTracker
 from .logs import configure_logging, get_logger, set_run_id
 from .mongo_store import MongoHistoryStore, create_mongo_client
@@ -50,6 +59,8 @@ from .shutdown import install_stop_handlers
 _PROG = "robofleet-telemetry-worker"
 EXIT_FAILURE = 1
 EXIT_CONFIG = 2
+# For the stores together, when the Kafka client is stuck (the DLQ flush alone may take 5 s).
+CLOSE_TIMEOUT_S = 10.0
 _log = get_logger("main")
 
 
@@ -75,6 +86,7 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
         consumer_config(settings.kafka_bootstrap_servers, settings.telemetry_group_id, client_id),
         batch_size=settings.telemetry_batch_max_records,
         poll_timeout_s=settings.telemetry_batch_max_wait_ms / 1000,
+        call_deadline_s=CALL_DEADLINE_S,
     )
     _log.info(
         "worker starting",
@@ -140,11 +152,24 @@ async def run(settings: WorkerSettings, mongo_writer_password: str) -> int:
         return EXIT_FAILURE
     finally:
         await consumer.close()
+        if consumer.broken:
+            closes = [asyncio.create_task(it.close()) for it in (dead_letters, store, history)]
+            await asyncio.wait(closes, timeout=CLOSE_TIMEOUT_S)
+            _exit_now()
         await dead_letters.close()  # flush (nothing is normally queued: each send waits)
         await store.close()
         await history.close()
         remove_handlers()
     return 0
+
+
+def _exit_now() -> NoReturn:
+    """Leave without waiting for the Kafka client's threads. A normal exit joins them, and one of
+    them is inside a library call that never returns; so would the end of asyncio.run(), which is
+    why this is called before it."""
+    _log.error("leaving without the stuck kafka client", extra={"fields": {"exit": EXIT_FAILURE}})
+    logging.shutdown()
+    os._exit(EXIT_FAILURE)
 
 
 def main() -> int:

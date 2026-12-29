@@ -366,7 +366,8 @@ class ConsumerPort(Protocol):
         ...
 
     async def commit(self, offsets: dict[PartitionKey, int]) -> None:
-        """Commit `offsets` (the NEXT offset to read, per partition). Raises CommitError."""
+        """Commit `offsets` (the NEXT offset to read, per partition). Raises CommitError (not fatal,
+        committed again later), or the consumer's own error when the client is stuck (fatal)."""
         ...
 
     async def rewind(self, positions: dict[PartitionKey, int]) -> None:
@@ -651,10 +652,16 @@ class WorkerOptions:
     # OffsetFetch, `lag_query_timeout_s` = 5 s) and, only when the iteration so far took under
     # `LivenessMonitor.stall_after_s` (1 s), one round after it (one ZRANGEBYSCORE, then moves
     # until its 2 s budget, one call in flight: at most about 7 s with the 5 s Redis timeout).
-    # Worst case: max(0.2 s poll + 5 + 217, 1 + 7) = about 222 s, plus the commit. It stays under
-    # the consumer's max.poll.interval.ms (300 s), so the group never evicts a worker slowly
-    # working through an outage, and under the liveness probe's 240 s (Helm
-    # `healthMaxAgeSeconds.liveness`).
+    # Worst case: max(0.2 s poll + 5 + 217, 1 + 7) = about 222 s, plus ONE commit of at most 60 s
+    # (`kafka_consumer.CALL_DEADLINE_S`, past it the worker exits) = about 282 s, or 287 s for the
+    # health file, touched at most every 5 s. Only one: the deadline is checked before each record,
+    # and a failed commit restarts the commit cadence, so no second one follows it directly. It
+    # stays under the consumer's max.poll.interval.ms (300 s), so the group never evicts a worker
+    # slowly working through an outage. It is over the liveness probe's 240 s (Helm
+    # `healthMaxAgeSeconds.liveness`), but the kubelet restarts the pod at the third failure in a
+    # row, 30 s apart, so not before 300 s. A poll has its own 60 s (it runs the commit of a
+    # revoke), so the health file is touched before and after it. The idle probe (about 10 s) runs
+    # only when a poll returned nothing, so it never adds to a batch.
     batch_deadline_s: float = 150.0
     # After a stop request, how long the batch in hand may go on with its live writes (its
     # documents are already written, so finishing avoids duplicates on redelivery). Bounded, so a
@@ -936,6 +943,7 @@ class TelemetryWorker:
             while not self._stop.is_set():
                 await self._beat()
                 records = await self._consumer.poll_batch()
+                await self._beat()  # a poll can be long (a commit on revoke): see WorkerOptions
                 # H5: the lag is measured right after the poll, before its records are handled,
                 # so a boot-epoch reset found in them waits for the NEXT caught-up poll. No lag
                 # query once a stop is requested: the shutdown goes straight to the commit.
@@ -1376,11 +1384,13 @@ class TelemetryWorker:
             # Kept pending: the next commit carries them again. If the partition moves meanwhile,
             # the new owner reprocesses from the last committed offset (the sequence guard holds).
             _log.warning("offset commit failed", extra={"fields": {"error": _cap(str(error))}})
-            return
-        for key, offset in offsets.items():
-            if self._pending.get(key) == offset:
-                del self._pending[key]
+        else:
+            for key, offset in offsets.items():
+                if self._pending.get(key) == offset:
+                    del self._pending[key]
         if partitions is None:
+            # After a failure too: a commit can take a minute to fail, so the next one waits for the
+            # usual cadence instead of following every record (the budget of WorkerOptions).
             self._since_commit = 0
             self._last_commit = self._monotonic()
 
