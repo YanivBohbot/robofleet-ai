@@ -1,5 +1,6 @@
 import { Component, Suspense, lazy, useMemo, type ReactNode } from 'react';
 
+import type { Warehouse3DProps } from '../fleet3d/Warehouse3D';
 import { hasWebGL } from '../fleet3d/webgl';
 import { WarehouseMap, type WarehouseMapProps } from './WarehouseMap';
 
@@ -69,7 +70,12 @@ function MapWithNotice({ notice, ...props }: WarehouseMapProps & { notice: strin
 }
 
 /** The floor in the chosen view. The 2D map is the fallback whenever 3D cannot run. */
-export function FloorView({ mode, ...props }: WarehouseMapProps & { mode: FloorViewMode }) {
+export function FloorView({
+  mode,
+  canFollow = false,
+  onContextLost,
+  ...props
+}: Warehouse3DProps & { mode: FloorViewMode }) {
   // Probed once per switch to 3D (the probe context is released at once).
   const webgl = useMemo(() => mode === '3d' && hasWebGL(), [mode]);
 
@@ -91,7 +97,7 @@ export function FloorView({ mode, ...props }: WarehouseMapProps & { mode: FloorV
       }
     >
       <Suspense fallback={<p className="empty scene-loading">Loading the 3D view…</p>}>
-        <Warehouse3D {...props} />
+        <Warehouse3D {...props} canFollow={canFollow} onContextLost={onContextLost} />
       </Suspense>
     </ViewErrorBoundary>
   );

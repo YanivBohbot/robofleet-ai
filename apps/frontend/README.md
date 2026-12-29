@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They were display only, except the admin registration form, until the robot controls below. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The robot controls of the Operations view (missions and emergency stop, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)) and the larger maps were **implemented** on 2026-12-28, and run against the live stack the same day. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md) and the Zustand live store are still **proposed**. Manual driving ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)) was **implemented** on 2026-12-29, tested with a mocked API and checked on the running stack.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They were display only, except the admin registration form, until the robot controls below. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The robot controls of the Operations view (missions and emergency stop, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)) and the larger maps were **implemented** on 2026-12-28, and run against the live stack the same day. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md) and the Zustand live store are still **proposed**. Manual driving ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)) was **implemented** on 2026-12-29, tested with a mocked API and checked on the running stack. The 3D view of Operations, with its follow camera, was **implemented** on 2026-12-29 (in review) and measured on the running stack.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -85,7 +85,7 @@ The redesign of 2026-12-13 follows a reference the owner liked: colourful but ca
 - **Status colours** stay reserved for status, always next to a word. In the table the status is coloured text with a dot.
 - **Icons** are inline SVG line icons drawn for the app (`src/ui/icons.tsx`), all decorative and next to a label. There is no icon library, no chart library and no web font: the system stack (Segoe UI Variable on Windows) is used.
 - **Dark theme.** A deep-navy variant of the same tokens (`light-dark()`), with the tints darkened and their inks lightened.
-- **Motion.** The only ambient motion is the pulsing dot of a "Moving" status. Nothing in the chart animates. With `prefers-reduced-motion` the pulse is off, and so are the typing dots.
+- **Motion.** The only ambient motion is the pulsing dot of a "Moving" status. It animates only `transform` and `opacity`: with a shadow, it repainted the page at every frame. Nothing in the chart animates. With `prefers-reduced-motion` the pulse is off, and so are the typing dots.
 
 ### Panels
 
@@ -170,9 +170,9 @@ The robot controls (missions, manual driving, emergency stop) are in the Operati
 - **Tabs.** WAI-ARIA tabs with automatic activation (`src/app/ViewTabs.tsx`): `role="tablist"`, `tab` and `tabpanel`, `aria-selected`, and a roving tabindex. Left and Right move and select, Home and End go to the first and last tab.
   - The tab is React state only. It is not mirrored in the URL: the token is in memory, so a reload logs out anyway.
   - The live snapshot is polled once, by the shell, and shared by every view. The selected robot is shared too, so a robot picked in the overview is the one Diagnostics opens on.
-  - The Overview stays mounted (hidden) while another tab is shown, so the assistant conversation and the 2D/3D choice survive a tab switch. Its floor view is unmounted while hidden, so a hidden 3D canvas does not keep drawing.
+  - The Overview stays mounted (hidden) while another tab is shown, so the assistant conversation, the 2D/3D choice and the session history survive a tab switch. Hidden, it takes one history sample per poll and renders nothing else. Its floor view is unmounted, so a hidden 3D canvas does not keep drawing.
 - **Overview** (all roles). The dashboard described above. The tabs are centred pills in the top bar. The observer has no tab row and sees a "Read-only access" tag there instead.
-- **Operations** (fleet operator). A large 2D floor map, the controls of the selected robot beside it, and the robots table under it: robots on a mission first, then moving, then the rest (`operationsOrder` in `src/fleet/operations.ts`). Under 1100 px everything is in one column. The robot panel is sticky, so the emergency stop stays on screen while the page scrolls.
+- **Operations** (fleet operator). A large floor map (2D by default, 3D with the "3D view" button), the controls of the selected robot beside it, and the robots table under it: robots on a mission first, then moving, then the rest (`operationsOrder` in `src/fleet/operations.ts`). Under 1100 px everything is in one column. The robot panel is sticky, so the emergency stop stays on screen while the page scrolls.
 
   | Drawn floor (px) | 1366 x 768 | 1920 x 1080 |
   |---|---|---|
@@ -185,6 +185,8 @@ The robot controls (missions, manual driving, emergency stop) are in the Operati
     - The two fields hold the target, rounded to 0.1 m: the Send button shows exactly what is sent. A click on the map never sends anything.
     - Escape, Cancel, or selecting another robot leaves the mode.
     - The page coordinates go through `screenToSvg` and `svgToWorld` (`src/fleet/mapGeometry.ts`). A click outside the floor is ignored, not moved to the wall.
+    - **In 3D** the floor is not clickable. The hint says so, and the buttons A to E and the x and y fields still work.
+  - **3D view, with a follow camera.** The same scene as the Overview's, at the size of the 2D map. See [Driving in 3D](#driving-in-3d).
   - **Follow.** The mission comes from `GET /api/v1/missions` (every second while a mission is active, every 5 s otherwise, and after each action). The progress comes from the live state, and only when both name the same mission. ASSIGNED reads "Waiting for the robot to confirm". The map shows the target and a line from the robot. "Last missions" lists the newest 8, with the reason of a failure in plain words. These times are the backend's clock in your local time, not the simulated clock.
   - **Emergency stop.** One click, no confirmation, never disabled: every press sends a request at once, even while another request or an earlier stop still waits.
     - The panel shows what the API answered: "Robot 1 confirmed the stop at …" (200 only), "Not confirmed: it may still be moving" (504, no answer after 5 s, or any answer in doubt), or "Not connected: nothing was sent" (503 with the backend's explanation). The last two are alerts that name their robot, and stay until dismissed, on every tab.
@@ -284,6 +286,21 @@ The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor w
   - "Reset view" goes back to the opening view.
 - **Labels.** The labels are plain DOM spans over the canvas, in the main React tree. Each rendered frame moves them to their projected position. drei's `<Html>` was tried first and dropped: it creates one React root per label, and under `StrictMode`'s double mount in dev one label could end up empty.
 
+### Driving in 3D
+
+Only in the Operations view (2026-12-29). The Overview has none of this.
+
+- **The driven robot moves from its own reports**, 10 per second, like on the 2D map. `Robot3D.tsx` subscribes to the report store and asks for a frame, without any React render. The robot is drawn at a steady speed toward the last report over 150 ms (`reportGlide.ts`). When the driving ends, it glides back to the polled pose.
+- **"Follow Robot N"** (`followCamera.ts` for the geometry, `SceneCamera.tsx` for the scene). The camera sits 7 m behind the robot and 3.6 m high, and looks 5 m ahead of it: forward is up, left is left.
+  - It turns on when control is taken in 3D. The operator can turn it off, and "Reset view" or another selected robot turns it off too. The view then stays where it is.
+  - The orbit controls are off while it follows.
+  - It never goes through a wall. A wall, a rack or a shelf behind the robot brings the camera closer and higher, up to right above the robot, at 4.4 m. The operator then sees only about 3 m ahead.
+  - The turns are smoothed (0.15 s), the distance too (0.3 s). The position of the robot is not smoothed again.
+  - With `prefers-reduced-motion` the camera moves and never turns: 10 m above the floor, north at the top. That is higher than the walls and the roof trusses, because from 4.4 m the operator would see about 1 m on one side of the robot.
+- **Active missions** are drawn flat on the floor: a ring and a dot at the target, and a line from the robot. The point that is chosen and not sent yet says so.
+- **Another robot can be clicked by mistake.** Like on the 2D map, a click on another robot selects it, and that ends the driving: the robot stops by itself.
+- **Safety.** Nothing in the scene sends an order. A press on the canvas, or on the Follow and 2D/3D buttons, takes the focus out of the drive controls, so the robot stops. If the 3D code cannot be downloaded or the browser takes the graphics context back, a notice appears with the 2D map, and the driving and the emergency stop go on.
+
 ### Warehouse scenery
 
 **Decoration only.** The simulator has no obstacles: robots do not see, avoid or bump into any of this. The scenery makes the view read as a warehouse. The legend says so too.
@@ -319,13 +336,13 @@ The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor w
 
 ### Lazy loading
 
-`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-13, after the colourful redesign. Before it, the entry chunk was 328.40 kB (98.32 kB gzip) and the CSS 27.21 kB (6.07 kB gzip). The 3D chunk was re-measured on 2026-12-14, after the glTF robots were added: it grew from 947.39 kB (251.81 kB gzip) because of the glTF loader. On 2026-12-15 the warehouse scenery added 11.2 kB more (1,022.59 kB to 1,033.80 kB). The entry chunk did not change:
+`FloorView` loads `src/fleet3d/Warehouse3D.tsx` with `React.lazy` and `Suspense`. three.js, fiber and drei are only in that chunk. The entry chunk imports nothing from them: the WebGL probe (`webgl.ts`) and the geometry stay three-free. Measured with `vite build` on 2026-12-29, with the driving panel and the 3D view of Operations. On 2026-12-13, after the colourful redesign, the entry chunk was 346.79 kB (104.22 kB gzip) and the CSS 37.93 kB (8.26 kB gzip); before the redesign, 328.40 kB (98.32 kB gzip) and 27.21 kB (6.07 kB gzip). The 3D chunk was re-measured on 2026-12-14, after the glTF robots were added: it grew from 947.39 kB (251.81 kB gzip) because of the glTF loader. On 2026-12-15 the warehouse scenery added 11.2 kB more (1,022.59 kB to 1,033.80 kB). The entry chunk did not change with the scenery. Today:
 
 | Chunk | Size | gzip |
 |---|---|---|
-| `index-*.js` (initial) | 346.79 kB | 104.22 kB |
-| `index-*.css` | 37.93 kB | 8.26 kB |
-| `Warehouse3D-*.js` (on first 3D use) | 1,033.80 kB | 278.24 kB |
+| `index-*.js` (initial) | 384.17 kB | 116.59 kB |
+| `index-*.css` | 45.31 kB | 9.53 kB |
+| `Warehouse3D-*.js` (on first 3D use) | 1,038.19 kB | 279.59 kB |
 | `models/*.glb` (fetched with the 3D chunk: the robot, then 8 scenery models) | 466.49 kB (331.29 + 135.20) | not compressed by Vite |
 
 Vite warns that the 3D chunk is over 500 kB. The warning is left on, because that chunk is separate: it is fetched only when the 3D view is shown, and never without WebGL.
@@ -347,7 +364,18 @@ The frozen case also shows that the dashboard's 1 s clock re-render does not tri
 
 While robots move, the glide keeps the loop running at whatever rate the machine can draw. That cost buys the smooth motion; on SwiftShader the limit is the software renderer. Reduced motion brings it down to about one frame per poll.
 
-In the same run, the browser console showed:
+**While driving**, measured on 2026-12-29 on the development laptop: Edge headless, Intel UHD Graphics (Direct3D 11), 1440 x 900, the real stack, the Vite dev server. Each run holds forward and left for 12 s in Operations. An order should leave every 100 ms, and the robot halts after 300 ms without one.
+
+| Case | Runs | Gap between orders, p95 | Longest gap | Gaps over 250 ms | Frames per second | Main thread busy |
+|---|---|---|---|---|---|---|
+| 2D, before the 3D view was added | 2 | 247 and 266 ms | 373 and 455 ms | 5 and 6 | - | 63 % (one run) |
+| 2D | 2 | 102 to 113 ms | 162 ms | 0 | - | 15 to 20 % |
+| 3D, follow off | 2 | 129 to 134 ms | 203 ms | 0 | 56 to 57 | 42 to 45 % |
+| 3D, follow on | 4 | 141 to 171 ms | 233 ms | 0 | 56 to 57 | 49 to 53 % |
+
+Two more runs did not drive: the robot was charging or returning to its dock, and refused. Three later follow runs, on a more loaded laptop, had a p95 of 141 to 163 ms and 54 to 55 frames per second; one of them had one gap of 501 ms. These are small samples on one machine, not a guarantee. Three causes of regular stalls were removed: the pulsing dot repainted the page at every frame, the clock of the header rendered the whole page every second, and the hidden Overview rendered at every poll. **A loaded laptop can still stall long enough to halt the robot.** It happened once in another check, on a moment when the page itself took 36 s to open, and one of the runs above had an unexplained stall of 0.7 s before the driving.
+
+In the run of 2026-12-10, the browser console showed:
 
 - one `THREE.Clock` deprecation warning, from inside @react-three/fiber 9.8.2, not from our code;
 - SwiftShader's "GPU stall due to ReadPixels" driver message.
@@ -361,6 +389,8 @@ In the same run, the browser console showed:
 ### Limits
 
 - Fixed to warehouse-1, like the 2D map. The racks, walls and props are decoration placed around the scenario's paths. The scenario itself has no obstacles, and the robots do not see them.
+- **Driving in 3D, short pauses:** when no new pose comes for 200 to 400 ms, the picture stands still for a moment, then goes on. In three runs of 6 s straight ahead there were 1 to 7 pauses over 40 ms, the longest of 217 ms. Some answers repeat the last pose, because the page and the robot each have their own 10 Hz clock. A longer glide would hide the pauses, but show the robot later.
+- **Driving in 3D, racks:** a robot driven into a rack is hidden by it. Use the 2D map to get it out. In the east aisle, a roof truss or a lamp can cross the view for a moment.
 - The drawn pose lags the data by about the glide time constant. The table and the detail panel always show the raw values.
 - The click target is larger than the robot, so robots closer than about 2 m apart (for example two on one dock) can take each other's clicks. The table is exact.
 - No keyboard orbit controls. Use the table, or the 2D map, which is keyboard-selectable.
@@ -379,6 +409,10 @@ The unit and component tests cover:
   - the map-to-scene transform and the yaw sign, checked with three.js;
   - the angle wrap and the glide: frame-rate independence, the shortest arc, the snap on a far jump or with reduced motion, and settling;
   - the camera framing (every corner in view at 4 aspect ratios), the dashed route and the label projection;
+- the follow camera (`followCamera.test.ts`): at 4,488 poses over the whole floor, it stays inside the building with the whole robot in the picture and forward up, and no rack is between them; and smooth turns against a wall;
+- the driven robot in the scene (`FollowScene.test.tsx`), in the real react-three-fiber with a fake renderer: it moves without a React render, less than 150 ms behind its reports; no frame while it stands still; and the camera with reduced motion and after "Reset view";
+- the 3D view of Operations (`src/views/Operations3D*.test.tsx`): 2D by default, the Follow button, the hint in 3D, and the driving and the stop when the 3D code or the graphics context is lost;
+- the hidden Overview (`src/fleet/HiddenOverview.test.tsx`): not drawn again by a poll, and no missing sample;
 - the glTF robot fit (`robotModelFit.test.ts`): each forward axis turned onto the heading (checked with three.js), the uniform scale, the centring and the floor contact, and the footprint inside the click target and the selection ring;
 - the warehouse layout (`warehouseLayout.test.ts`):
   - the distance helpers;
@@ -498,5 +532,5 @@ Playwright starts the Vite dev server itself, or reuses one already running. It 
 - **Simulation only.** This is not a certified safety system, its emergency stop included, and the UI says so. The assistant is read-only and cannot command robots.
 - **The emergency stop needs a session.** When the 15-minute token expires, the login screen replaces the page, stop button included. A robot driven at that moment stops by itself after 0.3 s and waits.
 - **The end of the driving can move the robot back on the map** for a moment: the map goes back to the polled position, which can be 1.5 s old.
-- **Missions are drawn in the Operations view only**, not on the Overview's 2D map or in 3D.
+- **Missions are drawn in the Operations view only** (2D and 3D), not in the Overview.
 - **No React-specific lint rules.** `eslint-plugin-react-hooks` is not installed (no dependency without approval). Hook dependency arrays are reviewed by hand.

@@ -1384,19 +1384,34 @@ figure {
   --tone: var(--tone-neutral);
 }
 
-/* The one ambient motion: a moving robot's dot pulses. Off with reduced motion. */
-@media (prefers-reduced-motion: no-preference) {
-  .status--active::before {
+/* The one ambient motion: a moving robot's dot pulses. Off with reduced motion. Only transform and
+   opacity change: anything else repaints the page at every frame, and delays the drive orders. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .status.status--active {
+    position: relative;
+  }
+
+  .status.status--active::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: calc(50% - 4px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--tone);
     animation: pulse 1.6s ease-out infinite;
   }
 }
 
 @keyframes pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 55%, transparent);
+    opacity: 0.55;
+    transform: scale(1);
   }
   100% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 0%, transparent);
+    opacity: 0;
+    transform: scale(2.25);
   }
 }
 
@@ -1866,13 +1881,24 @@ figure {
   touch-action: none;
 }
 
-.scene__reset {
+.scene__buttons {
   position: absolute;
   top: 8px;
   right: 8px;
   z-index: 30;
+  display: flex;
+  gap: 6px;
+}
+
+.scene__follow,
+.scene__reset {
   font-size: 12px;
   padding: 3px 10px;
+}
+
+.scene__follow[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-tint);
 }
 
 /* Labels projected over the canvas each frame: decoration only, clicks go through to the robots. */
@@ -1947,6 +1973,13 @@ figure {
   font-weight: 600;
   white-space: nowrap;
   color: var(--ink-muted);
+}
+
+.scene__note--target {
+  color: var(--ink);
+  text-shadow:
+    0 0 3px var(--map-floor),
+    0 0 3px var(--map-floor);
 }
 
 /* Robot detail */
@@ -2514,6 +2547,25 @@ figure {
 
 .operations__map .map__svg {
   max-height: var(--map-max-h);
+}
+
+/* The 3D view has the size of the 2D map (its viewBox), so the switch moves nothing. */
+.operations__map .scene-frame,
+.operations__map .scene-loading {
+  width: 100%;
+  aspect-ratio: 856 / 556;
+  max-height: var(--map-max-h);
+}
+
+.operations__map .scene {
+  position: absolute;
+  inset: 0;
+  height: auto;
+}
+
+/* Next to the title: the hint of the choose mode takes the other side. */
+.operations__map .segmented {
+  margin-left: 0;
 }
 
 .operations__robots {

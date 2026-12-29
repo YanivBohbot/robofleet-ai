@@ -20,7 +20,8 @@ import { RegistryView } from '../views/RegistryView';
 import { formatSimTime } from './format';
 import { newestSeenAtMs, noRobotIsSending } from './freshness';
 import { OverviewView, type FleetViewProps } from './OverviewView';
-import { useLiveSnapshot, useNow } from './useLiveSnapshot';
+import { SnapshotAge, SnapshotFeed } from './SnapshotFreshness';
+import { useLiveSnapshot } from './useLiveSnapshot';
 
 function roleLabel(role: string): string {
   return role
@@ -50,9 +51,6 @@ export function liveErrorMessage(error: unknown): string {
   return 'The live state request failed.';
 }
 
-/** A snapshot older than this (browser clock) is shown as delayed. Polling is every 1 s. */
-const DELAYED_AFTER_MS = 3000;
-
 function BrandMark() {
   return (
     <svg className="brand__mark" viewBox="0 0 28 28" aria-hidden="true" focusable="false">
@@ -70,11 +68,6 @@ export function initials(email: string): string {
   const letters =
     words.length >= 2 ? `${words[0]?.[0] ?? ''}${words[1]?.[0] ?? ''}` : local.slice(0, 2);
   return letters.toUpperCase() || '?';
-}
-
-function formatAge(ms: number): string {
-  const seconds = Math.max(0, ms) / 1000;
-  return seconds < 60 ? `${seconds.toFixed(0)} s ago` : `${(seconds / 60).toFixed(0)} min ago`;
 }
 
 interface ViewPanelProps {
@@ -113,7 +106,6 @@ export function Dashboard() {
   const { session, logout } = useAuth();
   const role = session?.role ?? '';
   const live = useLiveSnapshot();
-  const now = useNow(1000);
   const views = useMemo(() => visibleViews(role), [role]);
   const [selectedView, setView] = useState<ViewId>(() => homeView(role));
   // Never show a view the role does not have, whatever the state says.
@@ -143,17 +135,6 @@ export function Dashboard() {
   const tabbed = views.length > 1;
   const readOnly = isReadOnlyRole(role);
   const mountedPanels: ViewId[] = view === 'overview' ? ['overview'] : ['overview', view];
-
-  const ageMs = now - live.dataUpdatedAt;
-  const feed: { tone: 'ok' | 'warn' | 'critical' | 'neutral'; label: string } = !hasData
-    ? { tone: 'neutral', label: live.isError ? 'No data' : 'Connecting' }
-    : live.isError
-      ? { tone: 'critical', label: 'Not updating' }
-      : ageMs > DELAYED_AFTER_MS
-        ? { tone: 'warn', label: 'Delayed' }
-        : noTelemetry
-          ? { tone: 'warn', label: 'No telemetry' }
-          : { tone: 'ok', label: 'Live' };
 
   const fleet: FleetViewProps = {
     items,
@@ -201,8 +182,12 @@ export function Dashboard() {
             <div>
               <dt>Snapshot</dt>
               <dd>
-                <span className={`feed feed--${feed.tone}`}>{feed.label}</span>{' '}
-                <span className="num">{hasData ? formatAge(ageMs) : '—'}</span>
+                <SnapshotFeed
+                  hasData={hasData}
+                  isError={live.isError}
+                  noTelemetry={noTelemetry}
+                  receivedAtMs={live.dataUpdatedAt}
+                />
               </dd>
             </div>
             <div>
@@ -235,9 +220,13 @@ export function Dashboard() {
       {live.isError && (
         <p className="banner banner--error" role="alert">
           {liveErrorMessage(live.error)}{' '}
-          {hasData
-            ? `Showing the last snapshot, received ${formatAge(ageMs)}. Retrying every second.`
-            : 'Retrying every second.'}
+          {hasData && (
+            <>
+              Showing the last snapshot, received <SnapshotAge receivedAtMs={live.dataUpdatedAt} />
+              .{' '}
+            </>
+          )}
+          Retrying every second.
         </p>
       )}
 

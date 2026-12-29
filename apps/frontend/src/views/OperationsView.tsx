@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { isActiveMission } from '../api/missions';
 import { DrivePanel } from '../control/DrivePanel';
@@ -6,10 +6,10 @@ import { RobotPanel } from '../control/RobotPanel';
 import { useManualDriving } from '../control/useManualDriving';
 import type { SafetyCommands } from '../control/useSafetyCommands';
 import { ActivityTable } from '../fleet/ActivityTable';
+import { FloorView, FloorViewToggle, type FloorViewMode } from '../fleet/FloorView';
 import { shortRobotId } from '../fleet/format';
 import { isInMotion } from '../fleet/operations';
 import type { FleetViewProps } from '../fleet/OverviewView';
-import { WarehouseMap } from '../fleet/WarehouseMap';
 import { MissionList } from '../missions/MissionList';
 import { MissionPanel } from '../missions/MissionPanel';
 import { draftOf, readDraft, snapToNamedPoint, type TargetDraft } from '../missions/targetPoint';
@@ -22,8 +22,9 @@ interface OperationsViewProps extends FleetViewProps {
 }
 
 /**
- * Fleet operator view: a large floor map, and next to it the controls of the selected robot
- * (emergency stop, driving by hand, mission) and the last missions. The robots table is under the map.
+ * Fleet operator view: a large floor map (2D, or 3D on demand), and next to it the controls of the
+ * selected robot (emergency stop, driving by hand, mission) and the last missions. The robots table
+ * is under the map.
  */
 export function OperationsView({
   items,
@@ -39,6 +40,9 @@ export function OperationsView({
   const manualDriving = useManualDriving(selectedId);
   // The point being chosen, with its robot: a point chosen for one robot is never sent to another.
   const [choice, setChoice] = useState<{ robotId: string; draft: TargetDraft } | null>(null);
+
+  const [floorView, setFloorView] = useState<FloorViewMode>('2d');
+  const [hasLost3D, setHasLost3D] = useState(false);
 
   const missions = missionsQuery.data ?? [];
   const activeMissions = missions.filter(isActiveMission);
@@ -57,6 +61,16 @@ export function OperationsView({
       safety.send(robotId, command);
     },
   };
+
+  const leaveLost3D = useCallback(() => {
+    setHasLost3D(true);
+    setFloorView('2d');
+  }, []);
+
+  function changeFloorView(mode: FloorViewMode) {
+    setHasLost3D(false);
+    setFloorView(mode);
+  }
 
   function selectRobot(robotId: string) {
     if (robotId !== selectedId) {
@@ -82,15 +96,26 @@ export function OperationsView({
           <h2 id="ops-map-title" className="panel__title">
             Floor map
           </h2>
+          <FloorViewToggle mode={floorView} onChange={changeFloorView} />
           {isChoosing && (
             <p className="choose-hint" role="status">
-              Click where {shortRobotId(choice.robotId)} must go. Nothing is sent yet. Escape
-              leaves.
+              {floorView === '2d'
+                ? `Click where ${shortRobotId(choice.robotId)} must go.`
+                : `Choose A to E or x and y for ${shortRobotId(choice.robotId)}. Clicks on the floor work in 2D only.`}{' '}
+              Nothing is sent yet. Escape leaves.
             </p>
           )}
         </div>
+        {hasLost3D && (
+          <p className="notice" role="status">
+            The 3D view stopped working. Showing the 2D map.
+          </p>
+        )}
         {hasData ? (
-          <WarehouseMap
+          <FloorView
+            mode={floorView}
+            canFollow
+            onContextLost={leaveLost3D}
             items={items}
             newestMs={newestMs}
             selectedId={selectedId}
