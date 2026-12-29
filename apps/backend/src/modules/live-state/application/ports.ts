@@ -35,7 +35,7 @@ export interface LiveStateReader {
   readMany(robotIds: readonly string[]): Promise<Map<string, LiveHashV1 | null>>;
 }
 
-/** Current time. A port so tests control `generated_at`. */
+/** Current time. A port so tests control `generated_at` and the age of the last write. */
 export type Clock = () => Date;
 
 export const REGISTERED_ROBOTS = Symbol('REGISTERED_ROBOTS');

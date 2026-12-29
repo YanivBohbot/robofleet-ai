@@ -21,7 +21,8 @@ export interface LiveSnapshot {
 /**
  * Use cases of the live robot state (read side only). The registry decides which robots exist;
  * Redis only says what was last seen of them. A registered robot without a usable hash is UNKNOWN.
- * Eventually consistent: values are as fresh as the telemetry worker's last write.
+ * Eventually consistent: values are as fresh as the telemetry worker's last write, and an ONLINE
+ * robot that the worker stopped updating is reported as STALE.
  */
 export class LiveStateService {
   constructor(
@@ -40,9 +41,10 @@ export class LiveStateService {
       throw new LiveSnapshotTooLargeError(MAX_LIVE_SNAPSHOT_ROBOTS);
     }
     const hashes = await this.reader.readMany(robotIds);
+    const now = this.now();
     return {
-      items: robotIds.map((id) => toRobotLiveState(id, hashes.get(id) ?? null)),
-      generatedAt: this.now(),
+      items: robotIds.map((id) => toRobotLiveState(id, hashes.get(id) ?? null, now)),
+      generatedAt: now,
     };
   }
 
@@ -51,6 +53,6 @@ export class LiveStateService {
       throw new RobotNotRegisteredError(robotId);
     }
     const hashes = await this.reader.readMany([robotId]);
-    return toRobotLiveState(robotId, hashes.get(robotId) ?? null);
+    return toRobotLiveState(robotId, hashes.get(robotId) ?? null, this.now());
   }
 }

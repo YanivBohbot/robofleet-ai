@@ -10,6 +10,13 @@ import type { LiveHashV1 } from './live-hash';
 export const CONNECTIVITY_STATES = ['UNKNOWN', 'ONLINE', 'STALE', 'OFFLINE'] as const;
 export type ConnectivityState = (typeof CONNECTIVITY_STATES)[number];
 
+/**
+ * A robot stored as ONLINE is reported as STALE when its last write is older than this. The worker
+ * writes a live robot about every 0.5 s and marks a silent one STALE after 3 s, so 10 s without a
+ * write means that nobody updates the state any more (the worker stopped).
+ */
+const ONLINE_EXPIRES_AFTER_MS = 10_000;
+
 /** `OperationalStatus` in common.v1.schema.json. */
 export const OPERATIONAL_STATUSES = [
   'IDLE',
@@ -72,18 +79,31 @@ function decimal(value: string | undefined): number | null {
   return value === undefined ? null : Number(value);
 }
 
+function connectivityOf(hash: LiveHashV1, now: Date): ConnectivityState {
+  // `updated_at` is the worker's wall clock. `last_seen_at` is simulated time: never compare it with `now`.
+  const sinceLastWriteMs = now.getTime() - Date.parse(hash.updated_at);
+  if (hash.connectivity === 'ONLINE' && sinceLastWriteMs > ONLINE_EXPIRES_AFTER_MS) {
+    return 'STALE';
+  }
+  return hash.connectivity ?? 'UNKNOWN';
+}
+
 /**
  * Maps a VALIDATED live.v1 hash (validateLiveHash) to the domain value. `hash` null means the
  * robot has no usable hash. The pose is all or nothing: a partial pose is unknown, not a guess.
  */
-export function toRobotLiveState(robotId: string, hash: LiveHashV1 | null): RobotLiveState {
+export function toRobotLiveState(
+  robotId: string,
+  hash: LiveHashV1 | null,
+  now: Date,
+): RobotLiveState {
   if (hash === null) {
     return unknownLiveState(robotId);
   }
   const { x_m: x, y_m: y, yaw_rad: yaw } = hash;
   return {
     robotId,
-    connectivity: hash.connectivity ?? 'UNKNOWN',
+    connectivity: connectivityOf(hash, now),
     operationalStatus: hash.operational_status ?? null,
     pose:
       x !== undefined && y !== undefined && yaw !== undefined
