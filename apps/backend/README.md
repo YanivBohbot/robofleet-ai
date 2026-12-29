@@ -1,6 +1,6 @@
 # @robofleet/backend
 
-> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review). Robot command channel and emergency stop **implemented** (2026-12-27, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)); missions **implemented** (2026-12-28, same ADR). Manual driving **implemented** in the backend (2026-12-28, [ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)); its dashboard panel is Proposed.
+> **Status:** Skeleton **implemented** (P1-05, 2026-12-07). User login and roles **implemented** (P1-06, 2026-12-07). Robot registry **implemented** (P1-07, 2026-12-07). Live robot state API **implemented** (P1-11, 2026-12-09, in review). `GET /api/v1/auth/me` **implemented** (2026-12-15, for ADR-0020, in review). Robot command channel and emergency stop **implemented** (2026-12-27, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)); missions **implemented** (2026-12-28, same ADR). Manual driving **implemented** (2026-12-28, [ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)); the dashboard's Operations view calls it.
 
 NestJS 12 modular monolith ([ADR-0002](../../docs/architecture/adr/0002-nestjs-modular-monolith-first.md)). It compiles to CommonJS with plain `tsc` ([ADR-0014](../../docs/architecture/adr/0014-toolchain-version-pins.md)).
 

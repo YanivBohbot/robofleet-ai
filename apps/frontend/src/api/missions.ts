@@ -2,7 +2,7 @@
  * The missions API (/api/v1/missions): send a robot to a point, follow it, cancel it. Only ADMIN
  * and FLEET_OPERATOR may send or cancel: the backend enforces it.
  */
-import { ContractError, isRecord, oneOf, stringOrNull } from './types';
+import { ContractError, isRecord, isUuid, oneOf, stringOrNull } from './types';
 
 export const MISSION_STATES = [
   'ASSIGNED',
@@ -48,8 +48,6 @@ export interface Mission {
   started_at: string | null;
   ended_at: string | null;
 }
-
-const MISSION_ID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function parseTarget(value: unknown): MissionTarget {
   if (
@@ -99,9 +97,8 @@ export function isActiveMission(mission: Mission): boolean {
   return mission.state === 'ASSIGNED' || mission.state === 'IN_PROGRESS';
 }
 
-/** Ids come from API payloads, which are untrusted: only a UUID goes into a path. */
 export function cancelMissionPath(missionId: string): string {
-  if (!MISSION_ID_PATTERN.test(missionId)) {
+  if (!isUuid(missionId)) {
     throw new ContractError('mission_id');
   }
   return `/api/v1/missions/${missionId}/cancel`;

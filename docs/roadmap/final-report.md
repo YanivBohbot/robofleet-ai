@@ -4,7 +4,7 @@
 
 > **Update 2026-12-14:** the LangChain/OpenAI assistant described below (`services/ai-assistant`) was removed and replaced by the Strands fleet agent ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md), [`services/fleet-agent`](../../services/fleet-agent/README.md)). The assistant rows of this report are kept as a historical record of the 2026-12-10 state.
 
-> **Update 2026-12-28:** a first part of Phase 4 was built after this report: the robot command channel, missions to one point and the simulated emergency stop, in the simulator, the backend and the dashboard ([ADR-0026](../architecture/adr/0026-robot-command-channel.md)). The [roadmap](implementation-roadmap.md) says what was measured and what is still Proposed.
+> **Update 2026-12-28:** a first part of Phase 4 was built after this report: the robot command channel, missions to one point and the simulated emergency stop, in the simulator, the backend and the dashboard ([ADR-0026](../architecture/adr/0026-robot-command-channel.md)). Manual driving followed on 2026-12-29 ([ADR-0027](../architecture/adr/0027-manual-driving.md)). The [roadmap](implementation-roadmap.md) says what was measured and what is still Proposed.
 
 ## 1. What runs
 
@@ -63,7 +63,7 @@ These parts have their full design in the docs and ADRs. None of their code exis
 
 - **Phase 2, event hardening:** MongoDB history, dedupe, DLQ, backpressure, liveness monitor (STALE and OFFLINE). The sequence-reset fix (P2-09) was built afterwards, on 2026-12-14 (ADR-0018).
 - **Phase 3, the rest:** the WebSocket gateway with conflation (the dashboard polls instead).
-- **Phase 4, missions and control:** state machines, outbox, control leases, the direct robot command channel, the simulated safety controller, teleoperation, incidents. The channel, missions to one point and the emergency stop were built afterwards, on 2026-12-28 (ADR-0026).
+- **Phase 4, missions and control:** state machines, outbox, control leases, the direct robot command channel, the simulated safety controller, teleoperation, incidents. The channel, missions to one point and the emergency stop were built afterwards, on 2026-12-28 (ADR-0026), and manual driving on 2026-12-29 (ADR-0027).
 - **Phase 5, service extraction:** API gateway, OIDC, service credentials.
 - **Phase 6, robotics:** ROS 2, Gazebo.
 - **Phase 7, the rest:** a multi-agent supervisor, RAG, MCP servers, and executable proposals with human approval.

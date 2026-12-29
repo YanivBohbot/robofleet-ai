@@ -1,6 +1,6 @@
 # Robotics Integration
 
-> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink **Implemented** (P1-09). "Go to this point" missions, a simulated emergency stop and the robot side of the command channel **Implemented** in the simulator (2026-12-27, [ADR-0026](adr/0026-robot-command-channel.md)). The robot side of manual driving, with its 300 ms watchdog, is **Implemented** in the simulator (2026-12-28, [ADR-0027](adr/0027-manual-driving.md)); its backend and dashboard are Proposed (see section 4). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-28. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** Stage A core **Implemented** (P1-08, 2026-12-07): `SimClock`, scenario YAML, unicycle, battery and thermal models, failure injection, `InMemorySink`, deterministic event ids, golden-run test. KafkaSink **Implemented** (P1-09). "Go to this point" missions, a simulated emergency stop and the robot side of the command channel **Implemented** in the simulator (2026-12-27, [ADR-0026](adr/0026-robot-command-channel.md)). The robot side of manual driving, with its 300 ms watchdog, is **Implemented** in the simulator (2026-12-28, [ADR-0027](adr/0027-manual-driving.md)), and so are its backend routes and its dashboard panel (see section 4). Stage A (Python simulator) runs in Phases 1–4, Stages B/C (ROS 2 + Gazebo) in Phase 6, and Stage D (Isaac Sim) is future work and not feasible on current hardware. Last updated 2026-12-29. Decision records: [ADR-0008](adr/0008-control-plane-and-safety-controller.md), [ADR-0009](adr/0009-simulation-strategy-and-robot-adapter.md).
 
 ## 1. Staged strategy
 
@@ -94,17 +94,17 @@ This is a simulated safety controller, not certified functional safety.
 | `command.*` and `mission.*` Kafka events | Proposed, with their first consumer |
 | Manual driving, robot side: session, sequence, expiry and speed checks, 300 ms watchdog, wait after 5 s of silence, position sent back at 10 Hz | **Implemented** in the simulator (`safety.py`, `driving.py`, `driving_reports.py`, [ADR-0027](adr/0027-manual-driving.md)) |
 | Manual driving, backend side: one driver per robot, checks on every order, routes to take control, drive and release | **Implemented** in the backend (`modules/control`, ADR-0027) |
-| Manual driving, dashboard panel | Proposed (ADR-0027) |
+| Manual driving, dashboard panel: hold to move, 10 orders per second, at most 2 waiting | **Implemented** in the dashboard (`apps/frontend/src/control`, ADR-0027) |
 | Acceleration limit | Proposed |
 | Obstacle detection | Not planned |
 
 The robot reports a mission ended by a stop or a low battery as `FAILED` with a reason. The backend stores the same outcome (2026-12-28). `INTERRUPTED`, in the target [mission state machine](domain-model.md#5-mission-state-machine-phase-4), comes with reassignment.
 
-**Manual driving** ([ADR-0027](adr/0027-manual-driving.md)). The part between the backend and the robot is defined by the contracts, and both sides are **Implemented**. The backend routes for the browser are **Implemented** too; the dashboard panel that will call them is **Proposed**:
+**Manual driving** ([ADR-0027](adr/0027-manual-driving.md)). The part between the backend and the robot is defined by the contracts, and both sides are **Implemented**. The backend routes for the browser and the dashboard panel that calls them are **Implemented** too:
 
 ```mermaid
 sequenceDiagram
-  participant UI as Operator UI (Proposed)
+  participant UI as Operator UI (Implemented)
   participant C as Control module (Implemented)
   participant R as Robot in the simulator (Implemented)
   UI->>C: take control (robot 3)

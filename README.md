@@ -94,10 +94,10 @@ docs/                       architecture, ADRs, diagrams, roadmap
 ## Status and docs
 
 **Built and tested:**
-- the simulator, Kafka pipeline, live state, API with roles, missions and simulated emergency stop, dashboard and AI agent;
+- the simulator, Kafka pipeline, live state, API with roles, missions, manual driving and simulated emergency stop, dashboard and AI agent;
 - every design decision recorded as an [ADR](docs/architecture/adr/README.md).
 
-**Designed but not built:** labelled *Proposed* in the docs. This covers teleoperation, incidents and alerts, ROS 2/Gazebo and cloud deployment.
+**Designed but not built:** labelled *Proposed* in the docs. This covers incidents and alerts, ROS 2/Gazebo and cloud deployment.
 
 Read more:
 - [system design](docs/architecture/system-design.md)

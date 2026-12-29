@@ -108,7 +108,8 @@ export function isRobotId(value: string): boolean {
   return ROBOT_ID_PATTERN.test(value);
 }
 
-export type RobotPathSuffix = '' | '/live' | '/emergency-stop' | '/emergency-stop/reset';
+export type RobotPathSuffix =
+  '' | '/live' | '/emergency-stop' | '/emergency-stop/reset' | '/manual-control';
 
 /** `suffix` is a closed set: no caller can append untrusted text to the path. */
 export function robotPath(robotId: string, suffix: RobotPathSuffix = ''): string {

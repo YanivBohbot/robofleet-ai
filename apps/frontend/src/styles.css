@@ -2559,7 +2559,8 @@ figure {
     display: contents;
   }
 
-  .robot-panel {
+  .robot-panel,
+  .drive-panel {
     order: -1;
   }
 
@@ -2714,6 +2715,128 @@ figure {
   padding: 10px 12px;
   border-radius: var(--radius-m);
   background: var(--warn-tint);
+}
+
+/* Right under the robot panel: the emergency stop and the drive controls are seen together. */
+.drive-panel {
+  gap: 8px;
+}
+
+.drive-panel__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.drive-status {
+  flex: 1 1 150px;
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.drive-status__headline {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.drive-speed {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.drive-speed div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.drive-speed dt {
+  color: var(--ink-muted);
+}
+
+/* The focus ring is drawn around it. */
+.drive-controls {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  border-radius: var(--radius-m);
+}
+
+/* The arrow keys drive only while the focus is in here: show it for any kind of focus. */
+.drive-controls:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 5px;
+}
+
+/* Placed like the arrow keys. */
+.drive-pad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas:
+    '. forward .'
+    'left back right';
+  gap: 6px;
+}
+
+.drive-pad__button {
+  min-height: 48px;
+  padding: 0 4px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  /* A finger that holds a button must not scroll, zoom, select text or open a menu. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.drive-pad__button--forward {
+  grid-area: forward;
+}
+
+.drive-pad__button--left {
+  grid-area: left;
+}
+
+.drive-pad__button--back {
+  grid-area: back;
+}
+
+.drive-pad__button--right {
+  grid-area: right;
+}
+
+.drive-pad__button:hover {
+  background: var(--panel-3);
+}
+
+.drive-pad__button[data-held='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.drive-note {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.drive-note--warn {
+  padding: 0 10px;
+  border-left: 3px solid var(--tone-warn);
+  border-radius: var(--radius-s);
+  background: var(--warn-tint);
+  color: var(--ink);
 }
 
 .active-mission__state {

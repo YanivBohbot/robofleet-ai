@@ -1,6 +1,6 @@
 # Security Architecture
 
-> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control plane is implemented for the emergency stop, missions and the robot channel (§4, ADR-0026) and for manual driving in the backend and the simulator (§4, ADR-0027); its dashboard panel is still proposed. Last updated 2026-12-28. Decision record: [ADR-0011](adr/0011-security-model.md).
+> **Status:** Partly implemented. User login and roles (P1-06, 2026-12-07) is **implemented** as described in §2; the rest of the Phase 1 baseline is marked per item, and the control plane is implemented for the emergency stop, missions and the robot channel (§4, ADR-0026) and for manual driving (§4, ADR-0027). Last updated 2026-12-29. Decision record: [ADR-0011](adr/0011-security-model.md).
 > **Disclaimer:** RoboFleet AI is a simulation and learning project. Its safety mechanisms are **simulated** and are not certified functional safety (ISO 13849 / IEC 61508 / ISO 10218).
 
 ## 1. Threat model (STRIDE, summary)
@@ -48,7 +48,7 @@
 - **`JWT_SECRET` is checked for length (32+ characters), not entropy.** Generate it as 32 random bytes (the command is in `.env.example`).
 - **The global guards do not cover WebSocket connections.** Nest guards run on message handlers, not on the connection itself. The robot channel therefore checks the token at the upgrade (section 4); a gateway for browsers will need its own check.
 - **The simulator's account can also stop robots, reset stops, and create and cancel missions** (ADR-0026), because it is ADMIN. This is the "Phase 4 commands" trigger above: a narrower role for this account is now due.
-- **No rate limit on the `/api/v1/robots` and `/api/v1/missions` routes** (robot registry, P1-07, live state, P1-11, and missions, ADR-0026). Only login is throttled. Any authenticated caller can send list and get requests as fast as the server answers, and an ADMIN can do the same with registrations. Each registry request is bounded: `limit` ≤ 200, a body of at most 100 KB, and validation in linear time. `GET /robots/live` costs more: up to 11 keyset queries on the registry and one Redis pipeline of up to 2,000 `HGETALL`. Each mission request that passes the first checks leaves a row in `mission.missions` and at most two in `control.commands`, even when the robot refuses it, and nothing purges them yet. Before any non-local exposure: a per-user limit on the API, stored in Redis, with a tighter one on `/robots/live` and on missions, and never one on the emergency stop.
+- **No rate limit on the `/api/v1/robots` and `/api/v1/missions` routes** (robot registry, P1-07, live state, P1-11, and missions, ADR-0026). Only the login (§2) and the manual driving routes (§4) are limited. Any authenticated caller can send list and get requests as fast as the server answers, and an ADMIN can do the same with registrations. Each registry request is bounded: `limit` ≤ 200, a body of at most 100 KB, and validation in linear time. `GET /robots/live` costs more: up to 11 keyset queries on the registry and one Redis pipeline of up to 2,000 `HGETALL`. Each mission request that passes the first checks leaves a row in `mission.missions` and at most two in `control.commands`, even when the robot refuses it, and nothing purges them yet. Before any non-local exposure: a per-user limit on the API, stored in Redis, with a tighter one on `/robots/live` and on missions, and never one on the emergency stop.
 - **Live-state reads under a stalled Redis** (P1-11, security review L2). Each read times out after 1 s (503), but node-redis keeps a command it already wrote in its reply queue until Redis answers. If Redis stalls without dropping the connection, repeated snapshot requests grow that queue, and the `/health/ready` PING waits behind it. Fix before any load test: coalesce concurrent snapshot reads (single-flight) or cap the live reads in flight.
 - **One warning per invalid live hash, per request** (P1-11, review L3). If the worker and the validator drift apart, every poll logs one line per robot. Fix with the dashboard's polling in production: one aggregated warning per request, or a per-robot dedupe window.
 - **Read-only on Redis is enforced by code, not by the credential** (P1-11, review L4). The backend connects as the `default` user with the worker's password, so it could write `live:*`. Only `HGETALL` (live state) and `PING` (health) are called, and the Testcontainers test checks it with `INFO commandstats`. Fix in Phase 5 with per-service credentials: a Redis ACL user that can only read `live:v1:robot:*`, plus the connection commands node-redis needs (`HELLO`, `CLIENT SETINFO`, `PING`).
@@ -76,7 +76,7 @@
 - **Limit:** the token is checked when the connection opens, not after. An open connection outlives its 15-minute token and a deleted account, until it closes.
 - **Accepted:** `command_result` messages have no flood limit. Only the simulator's account can send them.
 
-**Implemented** in the backend and the simulator, for manual driving ([ADR-0027](adr/0027-manual-driving.md)). The dashboard panel is Proposed. A motion order moves the robot only if **all** of these checks pass:
+**Implemented** for manual driving ([ADR-0027](adr/0027-manual-driving.md)): the backend and the simulator check the orders, and the dashboard panel only sends them. A motion order moves the robot only if **all** of these checks pass:
 
 | Check | Backend | Robot |
 |---|---|---|
@@ -126,7 +126,7 @@ The emergency stop needs **no control of the robot**: any `ADMIN` or `FLEET_OPER
 ## 7. Operational security baseline (Phase 1)
 
 - Infrastructure ports bound to `127.0.0.1`. Containers run as non-root, with read-only filesystems where possible.
-- `@nestjs/throttler` rate limits (in-memory in Phase 1, Redis-backed when scaled out). **Implemented** on login only (user login and roles, P1-06): 5 requests per 60 s per client IP, no per-account limit yet. Other routes are not rate-limited yet.
+- `@nestjs/throttler` rate limits (in-memory in Phase 1, Redis-backed when scaled out). **Implemented** on login only (user login and roles, P1-06): 5 requests per 60 s per client IP, no per-account limit yet. Manual driving has its own limits, per session and per user, in the memory of the backend (§4). Other routes are not rate-limited yet.
 - Security headers (helmet) and a strict CORS allow-list (the Vite dev origin).
 - Dependency scanning in CI (`pnpm audit`, `pip-audit` / `uv` equivalent; verify in Phase 1).
 - Supply-chain exception (2026-12-07): a scoped pnpm override forces `effect` 3.22.6 under `@prisma/config` 7.10.1 to clear the high advisory GHSA-7589-6fvf-x4pw, which Prisma's exact pin would otherwise bring in. Reasons, verification and exit condition: [ADR-0014](adr/0014-toolchain-version-pins.md) (update "`effect` override"). Review by 2027-01-15.
