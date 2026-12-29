@@ -1384,19 +1384,34 @@ figure {
   --tone: var(--tone-neutral);
 }
 
-/* The one ambient motion: a moving robot's dot pulses. Off with reduced motion. */
-@media (prefers-reduced-motion: no-preference) {
-  .status--active::before {
+/* The one ambient motion: a moving robot's dot pulses. Off with reduced motion. Only transform and
+   opacity change: anything else repaints the page at every frame, and delays the drive orders. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .status.status--active {
+    position: relative;
+  }
+
+  .status.status--active::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: calc(50% - 4px);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--tone);
     animation: pulse 1.6s ease-out infinite;
   }
 }
 
 @keyframes pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone) 55%, transparent);
+    opacity: 0.55;
+    transform: scale(1);
   }
   100% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 0%, transparent);
+    opacity: 0;
+    transform: scale(2.25);
   }
 }
 

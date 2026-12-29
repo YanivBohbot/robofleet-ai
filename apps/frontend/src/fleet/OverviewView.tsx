@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 
 import type { RobotLiveState } from '../api/types';
 import { AssistantPanel } from '../assistant/AssistantPanel';
@@ -10,7 +10,7 @@ import { FleetSummary } from './FleetSummary';
 import { FleetTable } from './FleetTable';
 import { FloorView, FloorViewToggle, type FloorViewMode } from './FloorView';
 import { EMPTY_HISTORY, appendSample, sampleFromKpis, type SessionHistory } from './history';
-import { computeFleetKpis } from './kpis';
+import { computeFleetKpis, type FleetKpis } from './kpis';
 import { RobotDetail } from './RobotDetail';
 
 export interface FleetViewProps {
@@ -33,36 +33,17 @@ interface OverviewProps extends FleetViewProps {
 }
 
 /**
- * The overview: the fleet summary (hero and tiles), the floor view, the fleet table and the robot
- * detail on the left; alerts, the session battery chart and the assistant on the right.
- * The shell keeps it mounted while another tab is shown (so the conversation, the 2D/3D choice and
- * the session history survive a tab switch), but `active` false unmounts the floor view, so a
- * hidden 3D canvas does not keep drawing.
+ * The overview. The shell keeps it mounted while another tab is shown, so that the conversation, the
+ * 2D/3D choice and the session history survive a tab switch. Hidden, it only takes one sample per
+ * poll: drawing its table, charts and alerts again would delay the orders of a driving operator.
  */
-export function OverviewView({
-  items,
-  newestMs,
-  hasData,
-  isError,
-  selectedId,
-  onSelect,
-  active,
-  receivedAtMs,
-  onOpenMaintenance,
-  onOpenDiagnostics,
-}: OverviewProps) {
-  // 3D is the default when the browser has WebGL (the probe does not download three.js);
-  // otherwise the 2D map. The 3D chunk loads when the 3D view is first rendered.
-  const [floorView, setFloorView] = useState<FloorViewMode>(() => (hasWebGL() ? '3d' : '2d'));
-  const [filter, setFilter] = useState<FleetFilter>('all');
+export function OverviewView(props: OverviewProps) {
+  const { items, newestMs, hasData, receivedAtMs } = props;
   const [history, setHistory] = useState<SessionHistory>(EMPTY_HISTORY);
-  const selected = items.find((robot) => robot.robot_id === selectedId) ?? null;
   const kpis = useMemo(
     () => (hasData ? computeFleetKpis(items, newestMs) : null),
     [hasData, items, newestMs],
   );
-  const counts = useMemo(() => filterCounts(items, newestMs), [items, newestMs]);
-  const shown = useMemo(() => filterFleet(items, filter, newestMs), [items, filter, newestMs]);
 
   // One sample per successful poll. appendSample ignores a sample that is not newer, so
   // StrictMode's double effect in dev cannot duplicate a point.
@@ -72,6 +53,43 @@ export function OverviewView({
     }
     setHistory((previous) => appendSample(previous, sampleFromKpis(kpis, receivedAtMs)));
   }, [kpis, receivedAtMs]);
+
+  return <OverviewContent {...props} kpis={kpis} history={history} />;
+}
+
+interface OverviewContentProps extends OverviewProps {
+  kpis: FleetKpis | null;
+  history: SessionHistory;
+}
+
+/** It renders once more when it gets hidden, because that unmounts the floor view. */
+const OverviewContent = memo(OverviewCards, (previous, next) => !previous.active && !next.active);
+
+/**
+ * The fleet summary (hero and tiles), the floor view, the fleet table and the robot detail on the
+ * left; alerts, the session battery chart and the assistant on the right. `active` false unmounts
+ * the floor view, so a hidden 3D canvas does not keep drawing.
+ */
+function OverviewCards({
+  items,
+  newestMs,
+  hasData,
+  isError,
+  selectedId,
+  onSelect,
+  active,
+  onOpenMaintenance,
+  onOpenDiagnostics,
+  kpis,
+  history,
+}: OverviewContentProps) {
+  // 3D is the default when the browser has WebGL (the probe does not download three.js);
+  // otherwise the 2D map. The 3D chunk loads when the 3D view is first rendered.
+  const [floorView, setFloorView] = useState<FloorViewMode>(() => (hasWebGL() ? '3d' : '2d'));
+  const [filter, setFilter] = useState<FleetFilter>('all');
+  const selected = items.find((robot) => robot.robot_id === selectedId) ?? null;
+  const counts = useMemo(() => filterCounts(items, newestMs), [items, newestMs]);
+  const shown = useMemo(() => filterFleet(items, filter, newestMs), [items, filter, newestMs]);
 
   return (
     <main className="overview">
