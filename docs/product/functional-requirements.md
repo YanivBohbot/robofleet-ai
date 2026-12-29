@@ -1,6 +1,6 @@
 # Functional Requirements
 
-> **Status:** Proposed (Phase 0). Each requirement carries its delivery phase. Last updated 2026-12-28.
+> **Status:** Proposed (Phase 0). Each requirement carries its delivery phase. Last updated 2026-12-29.
 > IDs are stable. Backlog stories reference them ([backlog.md](../roadmap/backlog.md)).
 
 ## FR-FLT: Fleet management
@@ -48,6 +48,8 @@
 | FR-MIS-05 | Mission history and audit trail. | 4 |
 
 ## FR-CTL: Teleoperation and control
+
+> **Status (2026-12-29, [ADR-0027](../architecture/adr/0027-manual-driving.md)):** partly **implemented**. FR-CTL-01: one driver per robot, in the backend's memory and not a stored lease. FR-CTL-02: velocity orders and the emergency stop. FR-CTL-04: the watchdog; the emergency stop is reset from the dashboard. FR-CTL-05: with the session id in place of the lease ID. The lifecycle of FR-CTL-03 is Proposed.
 
 | ID | Requirement | Phase |
 |---|---|---|

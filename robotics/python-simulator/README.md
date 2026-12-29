@@ -1,6 +1,6 @@
 # robofleet-simulator
 
-> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented**, and so is the simulator side of the command channel that carries them ([ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)), tested against a local WebSocket server. The robot side of manual driving, with a 300 ms watchdog, is **implemented** ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)); the backend and the dashboard cannot drive yet (**proposed**). Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
+> **Status:** core **implemented** (P1-08). It covers the sim clock, scenarios, robot models, failure injection, deterministic events and an `InMemorySink`. The backend registration and the `KafkaSink` are **implemented** (P1-09): unit tests with fakes, and an integration test against a real `apache/kafka:4.4.0` broker (Testcontainers). The manual end-to-end run against the local backend and infrastructure is still pending. "Go to this point" missions and a simulated emergency stop are **implemented**, and so is the simulator side of the command channel that carries them ([ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)), tested against a local WebSocket server. The robot side of manual driving, with a 300 ms watchdog, is **implemented** ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)); the backend and the dashboard send the orders. Design: [robotics-integration.md](../../docs/architecture/robotics-integration.md), [ADR-0009](../../docs/architecture/adr/0009-simulation-strategy-and-robot-adapter.md).
 
 This is a Stage A simulator: a deterministic, multi-robot telemetry source that runs without hardware, ROS or a GPU. **It simulates; it is not certified functional safety.**
 
@@ -82,7 +82,7 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 
 ## Manual driving
 
-> A simulation, **not certified functional safety**: no obstacle detection, no acceleration limit. Robot side only ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)): nothing sends these messages yet.
+> A simulation, **not certified functional safety**: no obstacle detection, no acceleration limit. This is the robot side ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)). The orders come from the dashboard, through the backend.
 
 | `Robot` method | Behaviour |
 |---|---|

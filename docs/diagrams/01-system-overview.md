@@ -44,7 +44,8 @@ flowchart LR
 | Backend auth, registry, live state; React dashboard (1 s polling, 2D/3D floor) | Implemented |
 | Fleet agent (Strands, Bedrock Nova Lite, 6 read-only tools) | Implemented. Per its README, the live smoke test against the real stack and the eval have not been run yet |
 | Direct command channel, missions, emergency stop latch and speed limit in the simulator (ADR-0026) | Implemented |
-| Teleoperation, leases, 300 ms watchdog (ADR-0008, Phase 4) | Proposed |
+| Manual driving from the dashboard, with a 300 ms watchdog in the simulator (ADR-0027) | Implemented |
+| Control leases in PostgreSQL (ADR-0008) | Proposed. Today the backend keeps the driver in memory |
 | WebSocket gateway (ADR-0010) | Proposed |
 | MongoDB telemetry history (ADR-0007, Phase 2) | Proposed |
 

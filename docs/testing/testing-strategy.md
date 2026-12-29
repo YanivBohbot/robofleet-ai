@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> **Status:** Partly implemented. Contract suites, the simulator golden run and the backend unit, e2e and integration suites exist (§1, §2). Four Playwright tests run by hand against the running stack ([frontend README](../../apps/frontend/README.md)); one sends a robot on a mission, stops it, resets it and cancels a mission. The rest is Proposed. Last updated 2026-12-28.
+> **Status:** Partly implemented. Contract suites, the simulator golden run and the backend unit, e2e and integration suites exist (§1, §2). Five Playwright tests run by hand against the running stack ([frontend README](../../apps/frontend/README.md)); one sends a robot on a mission, stops it, resets it and cancels a mission, and one drives a robot by hand (run on 2026-12-29). The rest is Proposed. Last updated 2026-12-29.
 > **Rule:** a test result is reported only after the test was actually run, with its real output.
 
 ## 1. Test pyramid

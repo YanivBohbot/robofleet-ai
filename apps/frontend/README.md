@@ -1,6 +1,6 @@
 # @robofleet/frontend
 
-> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They were display only, except the admin registration form, until the robot controls below. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The robot controls of the Operations view (missions and emergency stop, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)) and the larger maps were **implemented** on 2026-12-28, and run against the live stack the same day. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md), teleop and the Zustand live store are still **proposed**.
+> **Status:** Thin Phase 3 dashboard **implemented** (2026-12-09, in review): login, fleet table, warehouse map, robot detail and the assistant chat panel. It polls the REST API. A lazy-loaded 3D floor view was **implemented** on 2026-12-10 (in review). A visual refresh (one-screen layout, KPI strip, chat redesign) was **implemented** on 2026-12-10; its layout is superseded by the 2026-12-13 redesign below. Views by role (Operations, Maintenance, Diagnostics, Registry) were **implemented** on 2026-12-10 (in review). They were display only, except the admin registration form, until the robot controls below. A colourful redesign (hero card, pastel tiles, alerts card, session battery chart, filterable fleet table) was **implemented** on 2026-12-13 (in review). The chat panel is coded against the AI assistant's contract, served since 2026-12-14 by the Strands fleet agent (`services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py`: same route, port and fields; the earlier LangChain assistant was removed). Its unit tests use a mocked API; it was run against the fleet agent on 2026-12-13 for the current screenshot. The maintenance proposal card of [ADR-0020](../../docs/architecture/adr/0020-maintenance-proposals-human-approval.md) (step B, approve or reject a proposed work order) was **implemented** on 2026-12-15 against a mocked API only: it has **not been run** against the live fleet agent, and ADR-0020 is still Proposed. The robot controls of the Operations view (missions and emergency stop, [ADR-0026](../../docs/architecture/adr/0026-robot-command-channel.md)) and the larger maps were **implemented** on 2026-12-28, and run against the live stack the same day. The WebSocket gateway of [ADR-0010](../../docs/architecture/adr/0010-realtime-websocket-fanout.md) and the Zustand live store are still **proposed**. Manual driving ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)) was **implemented** on 2026-12-29, tested with a mocked API and checked on the running stack.
 
 A single-page operations console for the simulated warehouse-1 fleet. It runs on React 19, Vite 8, TypeScript strict, TanStack Query 5 and plain CSS. There is no router and no UI kit. The 3D floor view (added 2026-12-10, the default when WebGL is available) uses three.js 0.187.0, @react-three/fiber 9.8.2 and @react-three/drei 10.7.9, loaded as a separate chunk only when the 3D view is shown.
 
@@ -165,7 +165,7 @@ The top bar has the view tabs, as centred pills. Each role sees only its own tab
 
 **This is presentation, not security.** The backend's RBAC (`@Roles` on every route) is the real enforcement. Hiding the Registry tab from a non-admin is a convenience: `POST /api/v1/robots` still answers 403 to every role but `ADMIN`, and the form handles that answer too.
 
-The robot controls (missions, emergency stop) are in the Operations view only, and only for `ADMIN` and `FLEET_OPERATOR` (`canCommandRobots`). The other writes in the UI are the admin's robot registration and the decision on a maintenance proposal. Teleoperation is not implemented.
+The robot controls (missions, manual driving, emergency stop) are in the Operations view only, and only for `ADMIN` and `FLEET_OPERATOR` (`canCommandRobots`). The other writes in the UI are the admin's robot registration and the decision on a maintenance proposal.
 
 - **Tabs.** WAI-ARIA tabs with automatic activation (`src/app/ViewTabs.tsx`): `role="tablist"`, `tab` and `tabpanel`, `aria-selected`, and a roving tabindex. Left and Right move and select, Home and End go to the first and last tab.
   - The tab is React state only. It is not mirrored in the URL: the token is in memory, so a reload logs out anyway.
@@ -191,7 +191,17 @@ The robot controls (missions, emergency stop) are in the Operations view only, a
     - The robot's status comes only from the live state. A press never shows a robot as stopped.
     - TanStack Query pauses a mutation while the browser is offline and sends it later. That is turned off here (`networkMode: 'always'`): a late stop, or a late reset, would be a surprise.
     - The reset asks for a confirmation in the page, because the robot then goes back to its patrol and moves at once. It is not a modal dialog, which would block the stop button.
-  - Code: `src/control/` (stop and reset), `src/missions/` (missions), `src/api/missions.ts`.
+  - **Drive by hand** ([ADR-0027](../../docs/architecture/adr/0027-manual-driving.md)). "Take control" in the *Drive Robot N* panel, right under the emergency stop. Both fit on one screen at 1366 x 768.
+    - **Hold to move.** Four hold buttons (mouse, touch, Space or Enter) or the arrow keys, at 0.6 m/s and 1.0 rad/s (`src/control/heldMotion.ts`). Forward and a turn go together, opposite directions cancel out. Everything held is let go on key or pointer up, when the focus leaves the drive controls, when the window loses the focus or is hidden, and when a context menu opens (the browser's menu can swallow the key up). It then takes a new press.
+    - **The arrow keys drive only while the focus is in the drive controls**, which get it when control is taken, unless the operator is already on another control. The panel says when they do not have it. Ctrl, Alt and Cmd shortcuts never drive, and stop what is held.
+    - **The orders** (`src/control/driveLoop.ts`) leave every 100 ms, also at speed 0, and at once when the motion changes. At most 2 wait for an answer, because a browser opens about 6 connections to one host over HTTP/1.1, and the emergency stop needs one. An order is aborted after 500 ms, and as soon as the motion ends.
+    - **The map** draws the driven robot from the answers, 10 times per second. The other robots, and this one when an answer has no position, come from the poll.
+    - **One answer renders only what it changes** (`src/control/drivingReport.ts`): the marker of the driven robot, the state and the speed. The report is not React state of the view. When it was, the whole view rendered 10 times per second, and the orders left so late that the robot halted while a key was held.
+    - **The state is the robot's own report.** "Standing still" needs a reported speed of 0 and a `last_sequence` after the last order to move. Without a new report for 1 s the panel says "The robot reports nothing", and without a confirmed order for 1 s "No order confirmed".
+    - **The end.** After 5 s without a confirmed order, or after a 400, 403, 404, 409 or unreadable answer, the page stops driving and says why. It never takes control again by itself. A 429, a 503 or a network error does not end it: the order is only not confirmed, and the final text shows the API's last explanation. These texts tell what happened, never what the robot does now.
+    - **An emergency stop** of the driven robot first ends the driving in the page, then is sent as always.
+    - **Leaving** (another robot, another tab, logout) stops the orders, and does not release the robot. It stops by itself after 0.3 s and waits there, instead of going back on patrol because someone changed tab.
+  - Code: `src/control/` (stop, reset, manual driving), `src/missions/` (missions), `src/api/missions.ts`, `src/api/manualControl.ts`.
 
   ![Operations view](../../docs/assets/view-operations.png)
 
@@ -427,6 +437,12 @@ The unit and component tests cover:
     - ASSIGNED, the live progress of the right mission only, the cancel, and the failure reasons;
     - the stop: one click, never shown as stopped before the live state says so, 504 and 503, a hung request, a second press, the client timeout, and an offline browser;
     - the reset question, and no control for a role that may not command;
+  - Manual driving, with a fake clock:
+    - the renders (`src/control/DrivingRenders.test.tsx`): an answer renders neither the missions, the table nor the other markers;
+    - the loop (`src/control/driveLoop.test.ts`): the period, a change sent at once, the 500 ms abort, at most 2 waiting, the 1 s and 5 s limits, and which errors end it;
+    - hold to move (`src/control/HoldToMove.test.tsx`): every way to let go, two fingers, repeated keys, shortcuts, and the arrows left to the rest of the page;
+    - the panel (`src/control/ManualDriving.test.tsx`): the double click, the errors, the release, and the live region that stays quiet;
+    - the emergency stop while driving, leaving, and a late "take control" (`src/control/StopAndLeave.test.tsx`);
   - the maintenance watchlist (`src/fleet/health.test.ts`): every threshold at its edge, charging one level lower, status and data rules, the sort order, and the rendered reasons;
   - Diagnostics: telemetry, the registry record, the raw JSON with an `<img onerror>` string rendered as text, and a 404;
   - Registry (`src/api/robots.test.ts` and the component tests):
@@ -460,7 +476,9 @@ E2E_ADMIN_EMAIL=admin@robofleet.local E2E_ADMIN_PASSWORD=... pnpm --filter @robo
 
 A fourth Playwright test (`e2e/missions.spec.ts`, same variables) moves the simulated Robot 1: it sends it to point C, stops it, waits for the E-stopped status, resets it, sends it again with a click on the map, and cancels. The robot must be online, charged and not on a mission. With `E2E_SCREENSHOTS=1` it also writes `docs/assets/view-operations.png`.
 
-The four tests passed on 2026-12-28 against the live stack, with the built dashboard (`vite preview`). On that very loaded laptop the Vite dev server was too slow: the page did not load within the 90 s limit.
+A fifth Playwright test (`e2e/manual-driving.spec.ts`, same variables) takes control of Robot 1, drives it with the arrow key, stops it while driving, resets it, takes it again, drives it with a hold button, and releases it. It passed on the running stack on 2026-12-29, in Edge.
+
+The first four tests passed on 2026-12-28 against the live stack, with the built dashboard (`vite preview`). On that very loaded laptop the Vite dev server was too slow: the page did not load within the 90 s limit.
 
 Playwright starts the Vite dev server itself, or reuses one already running. It has no retries, because login is rate-limited to 5 attempts per minute per IP. Traces and videos are off, so the typed password is never recorded.
 
@@ -469,7 +487,7 @@ Playwright starts the Vite dev server itself, or reuses one already running. It 
 - **Polling, not WebSocket.** `GET /api/v1/robots/live` runs every second with TanStack Query: `refetchInterval: 1000` and `retry: false`.
   - It never polls in a background tab (TanStack's default).
   - A failed poll keeps the last snapshot on screen under an error banner.
-  - That is at most 1 UI update per second per robot. The WebSocket fan-out with conflation (ADR-0010) is still proposed.
+  - That is at most 1 UI update per second per robot, except the robot driven by hand: 10 per second, from the answers to its orders. The WebSocket fan-out with conflation (ADR-0010) is still proposed.
 - **The token is in memory only.** It lives in React state, never in localStorage or sessionStorage. Reloading the page logs you out. There is no refresh token, so after 15 minutes (`expires_in_s`) the next call gets a 401 and the login screen comes back.
 - **Simulated time.**
   - `last_seen_at` is the simulator's clock (scenario epoch 2026-01-01), not wall-clock time, so the UI never compares it with your clock.
@@ -478,6 +496,7 @@ Playwright starts the Vite dev server itself, or reuses one already running. It 
 - **Simulator restarts.** Since 2026-12-14 (backlog P2-09, ADR-0018) a restarted simulator carries a newer producer boot epoch, so the worker applies its events at once. The simulator replays its scenario clock from 2026-01-01T08:00 on each run, so `last_seen_at` jumps back after a restart; until every robot has sent its first event of the new run (well under a second), the robots already on the new run look far behind the newest `last_seen_at` and can be flagged as possibly stale.
 - **The map is fixed to warehouse-1.** The floor plan is copied from the scenario, because the API does not serve site maps yet.
 - **Simulation only.** This is not a certified safety system, its emergency stop included, and the UI says so. The assistant is read-only and cannot command robots.
-- **The emergency stop needs a session.** When the 15-minute token expires, the login screen replaces the page, stop button included.
+- **The emergency stop needs a session.** When the 15-minute token expires, the login screen replaces the page, stop button included. A robot driven at that moment stops by itself after 0.3 s and waits.
+- **The end of the driving can move the robot back on the map** for a moment: the map goes back to the polled position, which can be 1.5 s old.
 - **Missions are drawn in the Operations view only**, not on the Overview's 2D map or in 3D.
 - **No React-specific lint rules.** `eslint-plugin-react-hooks` is not installed (no dependency without approval). Hook dependency arrays are reviewed by hand.
