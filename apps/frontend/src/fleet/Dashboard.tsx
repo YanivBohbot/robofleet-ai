@@ -18,7 +18,7 @@ import { MaintenanceView } from '../views/MaintenanceView';
 import { OperationsView } from '../views/OperationsView';
 import { RegistryView } from '../views/RegistryView';
 import { formatSimTime } from './format';
-import { newestSeenAtMs } from './freshness';
+import { newestSeenAtMs, noRobotIsSending } from './freshness';
 import { OverviewView, type FleetViewProps } from './OverviewView';
 import { useLiveSnapshot, useNow } from './useLiveSnapshot';
 
@@ -104,9 +104,10 @@ function ViewPanel({ view, tabbed, hidden = false, className, children }: ViewPa
 }
 
 /**
- * The app shell: top bar (freshness, role, view tabs), the live-state error banner and the view of
- * the selected tab. The live snapshot is polled once here and shared by every view. Which tabs a
- * role sees is presentation only (src/app/views.ts): the backend's RBAC is the real enforcement.
+ * The app shell: top bar (freshness, role, view tabs), the live-state banners (request error, no
+ * telemetry) and the view of the selected tab. The live snapshot is polled once here and shared by
+ * every view. Which tabs a role sees is presentation only (src/app/views.ts): the backend's RBAC is
+ * the real enforcement.
  */
 export function Dashboard() {
   const { session, logout } = useAuth();
@@ -138,6 +139,7 @@ export function Dashboard() {
   const items = useMemo(() => live.data?.items ?? [], [live.data]);
   const newestMs = newestSeenAtMs(items);
   const hasData = live.data !== undefined;
+  const noTelemetry = noRobotIsSending(items);
   const tabbed = views.length > 1;
   const readOnly = isReadOnlyRole(role);
   const mountedPanels: ViewId[] = view === 'overview' ? ['overview'] : ['overview', view];
@@ -149,7 +151,9 @@ export function Dashboard() {
       ? { tone: 'critical', label: 'Not updating' }
       : ageMs > DELAYED_AFTER_MS
         ? { tone: 'warn', label: 'Delayed' }
-        : { tone: 'ok', label: 'Live' };
+        : noTelemetry
+          ? { tone: 'warn', label: 'No telemetry' }
+          : { tone: 'ok', label: 'Live' };
 
   const fleet: FleetViewProps = {
     items,
@@ -236,6 +240,15 @@ export function Dashboard() {
             : 'Retrying every second.'}
         </p>
       )}
+
+      {/* Always in the page, and a fixed text: screen readers announce it once, not at every poll. */}
+      <div role="status" className="telemetry-notice">
+        {noTelemetry && !live.isError && (
+          <p className="banner banner--warn">
+            No robot is sending data. Positions and statuses may be out of date.
+          </p>
+        )}
+      </div>
 
       {/* The Operations view shows them next to the stop button. */}
       {view !== 'operations' && (

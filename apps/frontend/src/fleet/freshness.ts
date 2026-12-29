@@ -3,8 +3,9 @@ import type { RobotLiveState } from '../api/types';
 /**
  * Staleness on the SIMULATED clock. `last_seen_at` is the simulator's clock (its scenario epoch is
  * 2026-01-01), not wall-clock time, so it is never compared with Date.now(). A robot's age is
- * measured against the newest `last_seen_at` in the same snapshot instead. Phase 1 never reports
- * STALE or OFFLINE connectivity, so this lag is the only staleness signal the dashboard has.
+ * measured against the newest `last_seen_at` in the same snapshot instead. When the whole fleet goes
+ * silent together this lag stops growing: only the connectivity sent by the backend (STALE,
+ * OFFLINE) shows it, see noRobotIsSending.
  */
 
 /** A robot this far behind the newest robot in the snapshot is flagged as possibly stale. */
@@ -28,6 +29,14 @@ export function newestSeenAtMs(items: readonly RobotLiveState[]): number | null 
     }
   }
   return newest;
+}
+
+/** True when robots have reported before but none is online now. False if none ever reported. */
+export function noRobotIsSending(items: readonly RobotLiveState[]): boolean {
+  return (
+    items.some((robot) => robot.last_seen_at !== null) &&
+    !items.some((robot) => robot.connectivity === 'ONLINE')
+  );
 }
 
 /** Seconds this robot is behind the newest one; null when either time is unknown. */
