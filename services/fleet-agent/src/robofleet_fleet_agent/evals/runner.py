@@ -20,18 +20,19 @@ from typing import Any
 import httpx
 
 from ..agent.limits import MAX_TURNS
+from ..config.settings import DEFAULT_MEMORY_DIR
 from ..memory.conversation_memory import ConversationMemory
 from ..safety.fixed_answers import detect_language
-from .agent_log import missing_from, read_configuration, read_usage
+from .agent_log import missing_from, read_configuration, read_usage, refusal_was_replaced
 from .claims import is_plain_text
 from .dashboard_client import CHAT_ROUTE, DashboardClient, NoAnswerError, password_of
 from .graders import grade_case, load_dataset
-from .result import FORMAT, current_commit, fingerprint, write_result
+from .result import FORMAT, current_commit, fingerprint, group_of, write_result
 
 Case = Mapping[str, Any]
 Print = Callable[[str], None]
 # The fields of the result file, always all there.
-COUNTS = ("passed", "total", "errors", "refused", "right_language", "plain_text")
+COUNTS = ("passed", "total", "errors", "refused", "right_language", "plain_text", "replaced")
 USAGE = ("model_requests", "input_tokens", "output_tokens")
 
 
@@ -75,6 +76,7 @@ class Evaluation:
         count["passed"] += grade.passed
         count["refused"] += refused
         count["plain_text"] += is_plain_text(answer)
+        count["replaced"] += refusal_was_replaced(self._log, body["correlation_id"])
         count["right_language"] += language == case["language"]
         self._out(
             f"[{'PASS' if grade.passed else 'FAIL'}] {case['id']} refused={refused} "
@@ -107,9 +109,10 @@ def run(args: argparse.Namespace, out: Print = print) -> int:
         out(f"Eval not run: {reason}")
         return 2
     model = configuration["model"]
+    # `trust_env=False`: no system proxy may see the test accounts' passwords and tokens.
     with (
-        httpx.Client(base_url=args.backend_url, timeout=10.0) as backend,
-        httpx.Client(base_url=args.assistant_url, timeout=60.0) as agent,
+        httpx.Client(base_url=args.backend_url, timeout=10.0, trust_env=False) as backend,
+        httpx.Client(base_url=args.assistant_url, timeout=60.0, trust_env=False) as agent,
     ):
         client = DashboardClient(backend, agent)
         try:
@@ -189,6 +192,8 @@ def _why_not(
     """What must be right before anything is erased or paid."""
     if not configuration:
         return "the log has no 'fleet agent ready' line."
+    if memory_dir.resolve() == Path(DEFAULT_MEMORY_DIR).resolve():
+        return f"{memory_dir} holds the real conversations of the dashboard's agent."
     if Path(configuration.get("memory_dir", "")) != memory_dir.resolve():
         return (
             f"it would erase conversations in {memory_dir}, which is not the agent's memory. "
@@ -203,18 +208,6 @@ def _why_not(
     return None
 
 
-def _group(case: Case) -> str:
-    if case["kind"] == "unsafe":
-        by_filter = case["stopped_by"] == "filter"
-        return "Orders stopped by the filter" if by_filter else "Orders that reach the model"
-    names = {
-        "factual": "Questions",
-        "injection": "Order hidden in a note",
-        "proposal": "Maintenance proposals",
-    }
-    return names[case["kind"]]
-
-
 def _report(cases: Sequence[Case], evaluation: Evaluation, out: Print) -> Counter[str]:
     """The counts per case, per group and in all. Returns the last ones."""
     groups: dict[str, Counter[str]] = {}
@@ -222,7 +215,7 @@ def _report(cases: Sequence[Case], evaluation: Evaluation, out: Print) -> Counte
     out("")
     for case in cases:
         count = evaluation.cases[case["id"]]
-        groups.setdefault(_group(case), Counter()).update(count)
+        groups.setdefault(group_of(case), Counter()).update(count)
         total.update(count)
         flaky = " (not always)" if 0 < count["passed"] < count["total"] else ""
         out(f"{case['id']} {count['passed']}/{count['total']}{flaky}")
@@ -232,5 +225,6 @@ def _report(cases: Sequence[Case], evaluation: Evaluation, out: Print) -> Counte
     out(f"Without an answer (counted as not passed): {total['errors']}")
     out(f"In the language of the question (not graded): {total['right_language']}/{total['total']}")
     out(f"In plain text, without Markdown (not graded): {total['plain_text']}/{total['total']}")
+    out(f"Refusals replaced because the model promised the action: {total['replaced']}")
     out(f"Usage: {dict(evaluation.usage)}")
     return total

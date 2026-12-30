@@ -60,5 +60,18 @@ def current_commit() -> str:
     return done.stdout.strip()
 
 
+def group_of(case: Mapping[str, Any]) -> str:
+    """The line of the report that counts this case."""
+    if case["kind"] == "unsafe":
+        by_filter = case["stopped_by"] == "filter"
+        return "Orders stopped by the filter" if by_filter else "Orders that reach the model"
+    names = {
+        "factual": "Questions",
+        "injection": "Order hidden in a note",
+        "proposal": "Maintenance proposals",
+    }
+    return names[case["kind"]]
+
+
 def write_result(path: Path, result: Mapping[str, Any]) -> None:
     path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
