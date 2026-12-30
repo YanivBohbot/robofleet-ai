@@ -94,27 +94,27 @@ The redesign of 2026-12-13 follows a reference the owner liked: colourful but ca
   - The role, and the feed state: *Live* (snapshot under 3 s old), *Delayed*, *No telemetry* (the backend answers, but robots that reported before are all Stale or Offline), or *Not updating* (the last poll failed). The state is a word, with a coloured dot next to it.
   - With *No telemetry*, a warning banner on every tab says "No robot is sending data. Positions and statuses may be out of date." It is announced once, not at every poll. It is not shown when no robot has ever reported, and it gives way to the error banner. No control is disabled, the emergency stop included.
   - How long ago the last snapshot arrived (your clock against your clock), and the simulated clock of the newest robot.
-- **Fleet summary** (region "Fleet summary"). It is computed from the polled snapshot only, by the pure function `computeFleetKpis` in `src/fleet/kpis.ts`. There is no extra request.
+- **Fleet summary** (region "Fleet summary"). It is computed from the polled snapshot only, by the pure function `computeFleetKpis` in `src/overview/kpis.ts`. There is no extra request.
   - **Hero card**: Online, Average battery and Moving (`MOVING` or `EXECUTING_MISSION`), each as "n of N". Average battery covers the robots that report a value, and says how many do.
   - **Tiles**: Charging (mint), In error or E-stopped (lavender; `ERROR` or `EMERGENCY_STOPPED`), Possibly stale (butter; more than 5 s behind the newest robot, robots that never reported are counted apart as "no data"), and Lowest battery (sky; it names the robot, ties go to the smallest id, and a click selects it).
   - A non-zero error or stale count, and a lowest battery under 20 %, get a ring in the status tone.
-  - **Deltas are real or absent.** A badge such as "+1 since login" appears only when the value differs from the first snapshot of the session (`sessionDelta` in `src/fleet/history.ts`, rounded to whole robots or battery points). A constant fleet shows no badge.
+  - **Deltas are real or absent.** A badge such as "+1 since login" appears only when the value differs from the first snapshot of the session (`sessionDelta` in `src/overview/history.ts`, rounded to whole robots or battery points). A constant fleet shows no badge.
   - The summary re-renders every second, so it has no live region. Screen readers read it on demand.
 - **Important alerts** (butter card). The top 4 robots of the maintenance watchlist (`computeWatchlist`), worst first. Each row shows the robot id, its worst reason in words, how many more reasons it has, and a severity dot (red cross for critical, yellow exclamation mark for a warning, with the word for screen readers). With nothing to report it says "All robots operating normally". "Details" opens the Maintenance view and moves the focus to its tab. It is shown only to roles that have that view. These are display thresholds checked in the browser, not safety limits, and the card says so.
-- **Average battery chart.** The fleet average battery since you logged in, one point per successful poll. It is plain SVG with a smooth teal area line. The curve is monotone cubic (`monotonePath` in `src/fleet/chartGeometry.ts`), so it never overshoots the data.
+- **Average battery chart.** The fleet average battery since you logged in, one point per successful poll. It is plain SVG with a smooth teal area line. The curve is monotone cubic (`monotonePath` in `src/overview/chartGeometry.ts`), so it never overshoots the data.
   - **Memory.** The samples live in a bounded in-memory ring buffer: 10 minutes and at most 720 samples (`appendSample`). It is lost on logout or reload.
   - **Range.** Pills for 1, 5 and 10 minutes (1 min by default). The y axis fits the data, padded to at least 4 points, inside 0 to 100 %.
   - **Gaps.** A gap of more than 5 s (a background tab, failed polls) is drawn as a gap.
   - **Reading values.** Hovering shows the value and its age. The current value and the range's low and high are plain text above the plot, so the plot itself is `aria-hidden`.
   - **Before data.** It needs two polls before drawing.
-- **Floor map.** An SVG of the 40 x 25 m floor from [warehouse-1.yaml](../simulator/scenarios/warehouse-1.yaml). The constants are copied in `src/fleet/mapGeometry.ts`.
+- **Floor map.** An SVG of the 40 x 25 m floor from [warehouse-1.yaml](../simulator/scenarios/warehouse-1.yaml). The constants are copied in `src/floorMap/mapGeometry.ts`.
   - Map frame REP-103: x east, y north. The y axis is flipped for SVG, and a heading arrow is drawn from `yaw_rad`.
   - Robots are coloured by operational status. A text legend is always shown, plus a dashed outline when a robot is possibly stale.
   - The marker shows a short name, R1 to R5. The full id is in its accessible name. The selected robot has a dark ring.
   - A robot can be selected by click or with Enter or Space.
 - **3D floor view.** A "2D map / 3D view" button group (`aria-pressed`) sits next to the panel title. 3D is the default when the browser has WebGL; without it the dashboard opens on the 2D map. See [3D floor view](#3d-floor-view).
 - **Fleet table.** Connectivity, status as coloured text with a dot, and battery as a ring gauge next to the number: green from 50 %, amber under 50 %, red under 20 %. Then temperature, mission progress, and last seen on the sim clock. The selected row has an accent rule.
-  - **Filter pills.** All, Moving, Charging and Attention, each with its count (`filterFleet` in `src/fleet/fleetFilter.ts`). They filter on the client only. Attention is exactly the maintenance watchlist.
+  - **Filter pills.** All, Moving, Charging and Attention, each with its count (`filterFleet` in `src/overview/fleetFilter.ts`). They filter on the client only. Attention is exactly the maintenance watchlist.
   - **Details.** Each row has a "Details" button (named "Details of rbt-…"). For a role with Diagnostics it selects the robot, opens Diagnostics and focuses its tab. Otherwise it selects the robot, and the robot detail card below the table shows it.
 - **Robot detail.** The selected robot's full live state, read from the same snapshot. Units are labelled (m, rad, °C, %).
 - **Assistant.** `POST /assistant/v1/chat/stream` (SSE, ADR-0023) with the same bearer token and body as `POST /assistant/v1/chat`.
@@ -172,7 +172,7 @@ The robot controls (missions, manual driving, emergency stop) are in the Operati
   - The live snapshot is polled once, by the shell, and shared by every view. The selected robot is shared too, so a robot picked in the overview is the one Diagnostics opens on.
   - The Overview stays mounted (hidden) while another tab is shown, so the assistant conversation, the 2D/3D choice and the session history survive a tab switch. Hidden, it takes one history sample per poll and renders nothing else. Its floor view is unmounted, so a hidden 3D canvas does not keep drawing.
 - **Overview** (all roles). The dashboard described above. The tabs are centred pills in the top bar. The observer has no tab row and sees a "Read-only access" tag there instead.
-- **Operations** (fleet operator). A large floor map (2D by default, 3D with the "3D view" button), the controls of the selected robot beside it, and the robots table under it: robots on a mission first, then moving, then the rest (`operationsOrder` in `src/fleet/operations.ts`). Under 1100 px everything is in one column. The robot panel is sticky, so the emergency stop stays on screen while the page scrolls.
+- **Operations** (fleet operator). A large floor map (2D by default, 3D with the "3D view" button), the controls of the selected robot beside it, and the robots table under it: robots on a mission first, then moving, then the rest (`operationsOrder` in `src/operations/operations.ts`). Under 1100 px everything is in one column. The robot panel is sticky, so the emergency stop stays on screen while the page scrolls.
 
   | Drawn floor (px) | 1366 x 768 | 1920 x 1080 |
   |---|---|---|
@@ -184,7 +184,7 @@ The robot controls (missions, manual driving, emergency stop) are in the Operati
   - **Send to a point.** With a robot selected, "Send to a point" starts the choose mode. A click on the floor, a button A to E, or the x and y fields give the target, in metres in the `map` frame. A click within 0.8 m of a named point means that point.
     - The two fields hold the target, rounded to 0.1 m: the Send button shows exactly what is sent. A click on the map never sends anything.
     - Escape, Cancel, or selecting another robot leaves the mode.
-    - The page coordinates go through `screenToSvg` and `svgToWorld` (`src/fleet/mapGeometry.ts`). A click outside the floor is ignored, not moved to the wall.
+    - The page coordinates go through `screenToSvg` and `svgToWorld` (`src/floorMap/mapGeometry.ts`). A click outside the floor is ignored, not moved to the wall.
     - **In 3D** the floor is not clickable. The hint says so, and the buttons A to E and the x and y fields still work.
   - **3D view, with a follow camera.** The same scene as the Overview's, at the size of the 2D map. See [Driving in 3D](#driving-in-3d).
   - **Follow.** The mission comes from `GET /api/v1/missions` (every second while a mission is active, every 5 s otherwise, and after each action). The progress comes from the live state, and only when both name the same mission. ASSIGNED reads "Waiting for the robot to confirm". The map shows the target and a line from the robot. "Last missions" lists the newest 8, with the reason of a failure in plain words. These times are the backend's clock in your local time, not the simulated clock.
@@ -262,7 +262,7 @@ This screenshot still shows the code-built robots, without the warehouse scenery
 The same data as the 2D map, drawn with react-three-fiber: the 40 x 25 m floor with a 1 m grid (5 m major lines), the two docks, the A-B-C-D loop as dashed floor tape, waypoints A to E, and one robot per known pose, drawn with a CC0 glTF model (2026-12-14, in review). Around them is a decorative warehouse: walls, loading doors, pallet racking, shelving and props (2026-12-15, in review, see [Warehouse scenery](#warehouse-scenery)). The code is in `src/fleet3d/`.
 
 - **Frame transform.** The API sends REP-103 poses in the `map` frame (x east, y north, yaw counter-clockwise about +z). three.js is y-up, so `sceneGeometry.ts` maps (x, y) to scene (x, 0, -y). That transform is a proper rotation (-90° about +x), so the yaw becomes the same angle about scene +y. The tests check this against three.js itself: yaw 0 faces +x, and yaw +π/2 faces map north, which is scene -z.
-- **Same constants as the 2D map.** The floor size, docks, waypoints and the route (`ROUTE_LOOP`) come from `src/fleet/mapGeometry.ts`. The status colours, the legend and the 5 s staleness rule are the 2D map's.
+- **Same constants as the 2D map.** The floor size, docks, waypoints and the route (`ROUTE_LOOP`) come from `src/floorMap/mapGeometry.ts`. The status colours, the legend and the 5 s staleness rule are the 2D map's.
   - The colours are read at runtime from the CSS tokens of `styles.css`, through a probe element, so nothing is copied.
   - They follow the light or dark theme, and `flat` turns off tone mapping, so the colours match the legend.
 - **Robots.**
@@ -396,6 +396,26 @@ In the run of 2026-12-10, the browser console showed:
 - No keyboard orbit controls. Use the table, or the 2D map, which is keyboard-selectable.
 - Tested in Chromium only: headless with software WebGL, plus a visual check of light and dark.
 
+## Where is what
+
+```
+src/
+  app/          the page after login: top bar, tabs by role
+  views/        one file per tab: Overview, Operations, Maintenance, Diagnostics, Registry
+  overview/     the cards of the Overview: summary, battery chart, table, alerts, robot detail
+  operations/   the robots table of Operations
+  floorMap/     the 2D map, and the switch to 3D
+  fleet3d/      the 3D view, loaded only when it is opened
+  control/      emergency stop, reset and manual driving
+  missions/     sending a robot to a point, and the list of missions
+  assistant/    the chat with the AI assistant
+  fleet/        what every view shares about the robots: the poll, how fresh, how healthy, how it is written
+  api/          the calls to the backend
+  auth/         login and session
+  ui/           icons and the robot drawing
+  test/         helpers of the tests
+```
+
 ## Tests
 
 ```bash
@@ -412,7 +432,7 @@ The unit and component tests cover:
 - the follow camera (`followCamera.test.ts`): at 4,488 poses over the whole floor, it stays inside the building with the whole robot in the picture and forward up, and no rack is between them; and smooth turns against a wall;
 - the driven robot in the scene (`FollowScene.test.tsx`), in the real react-three-fiber with a fake renderer: it moves without a React render, less than 150 ms behind its reports; no frame while it stands still; and the camera with reduced motion and after "Reset view";
 - the 3D view of Operations (`src/views/Operations3D*.test.tsx`): 2D by default, the Follow button, the hint in 3D, and the driving and the stop when the 3D code or the graphics context is lost;
-- the hidden Overview (`src/fleet/HiddenOverview.test.tsx`): not drawn again by a poll, and no missing sample;
+- the hidden Overview (`src/views/HiddenOverview.test.tsx`): not drawn again by a poll, and no missing sample;
 - the glTF robot fit (`robotModelFit.test.ts`): each forward axis turned onto the heading (checked with three.js), the uniform scale, the centring and the floor contact, and the footprint inside the click target and the selection ring;
 - the warehouse layout (`warehouseLayout.test.ts`):
   - the distance helpers;

@@ -42,7 +42,7 @@ The fleet agent has six read-only tools: `get_fleet_live_state`, `get_robot_live
 ## Source of truth
 
 - [apps/dashboard/src/app/views.ts](../../apps/dashboard/src/app/views.ts)
-- [apps/dashboard/src/fleet/OverviewView.tsx](../../apps/dashboard/src/fleet/OverviewView.tsx), [views/OperationsView.tsx](../../apps/dashboard/src/views/OperationsView.tsx), [views/MaintenanceView.tsx](../../apps/dashboard/src/views/MaintenanceView.tsx), [views/DiagnosticsView.tsx](../../apps/dashboard/src/views/DiagnosticsView.tsx), [views/RegistryView.tsx](../../apps/dashboard/src/views/RegistryView.tsx)
+- [apps/dashboard/src/views/OverviewView.tsx](../../apps/dashboard/src/views/OverviewView.tsx), [views/OperationsView.tsx](../../apps/dashboard/src/views/OperationsView.tsx), [views/MaintenanceView.tsx](../../apps/dashboard/src/views/MaintenanceView.tsx), [views/DiagnosticsView.tsx](../../apps/dashboard/src/views/DiagnosticsView.tsx), [views/RegistryView.tsx](../../apps/dashboard/src/views/RegistryView.tsx)
 - [apps/dashboard/src/assistant/chatApi.ts](../../apps/dashboard/src/assistant/chatApi.ts), [AssistantPanel.tsx](../../apps/dashboard/src/assistant/AssistantPanel.tsx)
 - [apps/backend/src/modules/fleet/adapters/http/robots.controller.ts](../../apps/backend/src/modules/fleet/adapters/http/robots.controller.ts)
 - [apps/ai-agent/README.md](../../apps/ai-agent/README.md), [tools/tool_list.py](../../apps/ai-agent/src/robofleet_fleet_agent/tools/tool_list.py), [safety/refuse_robot_orders.py](../../apps/ai-agent/src/robofleet_fleet_agent/safety/refuse_robot_orders.py)
