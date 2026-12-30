@@ -3,12 +3,13 @@
     uv run --env-file .env python -m robofleet_fleet_agent.evals \
         --assistant-url http://127.0.0.1:8100 --agent-log <the agent's redirected stdout>
 
-Logs in as the seeded observer (password from an environment variable, never printed), takes
-backend snapshots around each question and grades with `graders.py`. With `--agent-log`, each case
-is joined to the agent's log line by `correlation_id` to sum its tokens.
+Logs in as the seeded observer by default (password from an environment variable, never printed),
+takes backend snapshots around each question and grades with `graders.py`. With `--agent-log`, each
+case is joined to the agent's log line by `correlation_id` to sum its tokens.
 
-- Proposal cases (ADR-0020) need the memory ON and the work-order store; the runner REJECTS
-  every proposal it gets (also to clear a 409), so the eval writes no work order.
+- Proposal cases (ADR-0020) need the memory ON, the work-order store and a user who may approve
+  (`--email`, `--password-env`: the seeded maintenance engineer); the runner REJECTS every
+  proposal it gets (also to clear a 409), so the eval writes no work order.
 - Not part of pytest; it calls Bedrock (paid): about one agent request per case, plus one per
   rejected proposal.
 """
@@ -121,7 +122,7 @@ def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
     password = os.environ.get(args.password_env)
     if not password:
         # The message names no variable: anything derived from it is treated as sensitive.
-        out("The observer password variable is not set (see --password-env): eval not run.")
+        out("The password variable is not set (see --password-env): eval not run.")
         return 2
     cases = load_dataset(args.dataset)
     http = _Http(args.backend_url, args.assistant_url)

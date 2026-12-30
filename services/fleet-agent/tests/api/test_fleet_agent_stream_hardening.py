@@ -2,8 +2,6 @@
 
 - A progress handler that raises never leaves Strands' generator suspended: the snapshot is
   saved before the run returns, so before the caller releases the user's lock.
-- The progress allow-list is the run's own tool list: a token without a `sub` gets no proposal
-  tool, so a `propose_maintenance` call is never shown as progress.
 - A run cancelled while its tools run leaves a memory Bedrock accepts on the next question.
 - At shutdown the running streamed runs are cancelled and awaited before the clients close.
 
@@ -20,13 +18,10 @@ from typing import Any
 
 import pytest
 from fleet_agent_fakes import (
-    GOOD_TOKEN,
     FakeBackend,
     FakeMaintenanceStore,
     FakeTelemetrySource,
-    FakeWorkOrderStore,
     ScriptedModel,
-    agent_client,
     fake_jwt,
     final_answer,
     make_app,
@@ -45,7 +40,6 @@ from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, cr
 
 ALICE = fake_jwt("alice")
 QUESTION = json.dumps({"message": "Which robot has the lowest battery?"}).encode()
-PROPOSAL = {"robot_id": "rbt-sim-amr-0005", "summary": "Inspect the motor.", "priority": "high"}
 
 
 class ProgressError(Exception):
@@ -119,35 +113,6 @@ def test_the_streams_progress_handler_never_raises() -> None:
     live.on_event({"message": {"role": "assistant", "content": [{"toolUse": None}]}})  # bad shape
     live.on_event({"message": "not a message"})
     assert live.queue.qsize() == 1  # only OPENED: the broken event was dropped and logged
-
-
-def _tool_events(body: str) -> list[dict[str, Any]]:
-    events = [chunk.split("\n") for chunk in body.split("\n\n") if chunk]
-    return [
-        json.loads(lines[1].removeprefix("data: ")) for lines in events if lines[0] == "event: tool"
-    ]
-
-
-@pytest.mark.parametrize(("token", "shown"), [(ALICE, True), (GOOD_TOKEN, False)])
-def test_the_progress_shows_the_proposal_tool_only_when_the_run_was_given_it(
-    token: str, shown: bool, tmp_path: Path
-) -> None:
-    model = ScriptedModel(
-        [tool_call("propose_maintenance", PROPOSAL)], [final_answer("No proposal.")]
-    )
-    with agent_client(
-        FakeBackend(tokens=(token,)),
-        model,
-        memory_dir=str(tmp_path),
-        work_orders=FakeWorkOrderStore(),
-    ) as client:
-        response = client.post(
-            CHAT_STREAM_PATH, content=QUESTION, headers={"Authorization": f"Bearer {token}"}
-        )
-    assert response.status_code == 200
-    names = [event["name"] for event in _tool_events(response.text)]
-    # No `sub` (GOOD_TOKEN): no memory, so no proposal tool; the guard cancels the call.
-    assert ("propose_maintenance" in names) is shown
 
 
 def _turn(message: Mapping[str, Any]) -> dict[str, Any]:

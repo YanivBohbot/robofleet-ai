@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 from botocore.exceptions import EndpointConnectionError
 from fleet_agent_fakes import (
     FakeBackend,
@@ -46,8 +47,9 @@ def propose(**overrides: Any) -> list[dict[str, Any]]:
 
 
 def backend(**roles: str) -> FakeBackend:
+    """Alice is a maintenance engineer, so she is offered the proposal tool, by default."""
     fake = FakeBackend(tokens=(ALICE, BOB))
-    fake.roles = {ALICE: roles.get("alice", "OBSERVER"), BOB: roles.get("bob", "OBSERVER")}
+    fake.roles = {ALICE: roles.get("alice", "MAINTENANCE_ENGINEER"), BOB: roles.get("bob", "ADMIN")}
     return fake
 
 
@@ -77,7 +79,7 @@ def test_a_proposal_stops_the_run_and_writes_nothing(tmp_path: Path) -> None:
     assert {key: pending[key] for key in PROPOSAL} == PROPOSAL
     assert pending["interrupt_id"].startswith("v1:tool_call:")
     assert body["refused"] is False
-    assert "must approve" in body["answer"]
+    assert "you decide" in body["answer"]
     assert body["tools_used"] == ["propose_maintenance"]
     assert store.orders == []
     assert "/api/v1/robots/rbt-sim-amr-0005" in fake.paths()  # the caller's access was checked
@@ -87,7 +89,7 @@ def test_a_proposal_stops_the_run_and_writes_nothing(tmp_path: Path) -> None:
 def test_an_approval_by_a_maintenance_engineer_inserts_one_work_order(tmp_path: Path) -> None:
     model = ScriptedModel(propose(), [final_answer("Work order created for robot 5.")])
     store = FakeWorkOrderStore()
-    fake = backend(alice="MAINTENANCE_ENGINEER")
+    fake = backend()
     with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
         interrupt_id = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"][
             "interrupt_id"
@@ -103,7 +105,6 @@ def test_an_approval_by_a_maintenance_engineer_inserts_one_work_order(tmp_path: 
     order = store.orders[0]
     assert (order.robot_id, order.summary, order.priority) == tuple(PROPOSAL.values())
     assert order.proposed_by_sub_hash == order.approved_by_sub_hash == user_hash("alice")
-    assert "/api/v1/auth/me" in fake.paths()  # the role came from the backend
     assert '"status":"approved"' in model.tool_results()[-1]
     assert response.json()["decision_outcome"] == {
         "decision": "approve",
@@ -112,10 +113,10 @@ def test_an_approval_by_a_maintenance_engineer_inserts_one_work_order(tmp_path: 
     }
 
 
-def test_a_rejection_writes_nothing_and_needs_no_role(tmp_path: Path) -> None:
+def test_a_rejection_writes_nothing(tmp_path: Path) -> None:
     model = ScriptedModel(propose(), [final_answer("Understood, no work order.")])
     store = FakeWorkOrderStore()
-    fake = backend()  # alice is an OBSERVER
+    fake = backend()
     with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
         interrupt_id = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"][
             "interrupt_id"
@@ -125,7 +126,6 @@ def test_a_rejection_writes_nothing_and_needs_no_role(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["answer"] == "Understood, no work order."
     assert store.orders == []
-    assert "/api/v1/auth/me" not in fake.paths()
     assert '"status":"rejected"' in model.tool_results()[-1]
     assert response.json()["decision_outcome"] == {
         "decision": "reject",
@@ -134,29 +134,10 @@ def test_a_rejection_writes_nothing_and_needs_no_role(tmp_path: Path) -> None:
     }
 
 
-def test_a_role_that_may_not_approve_gets_403_and_the_proposal_stays(tmp_path: Path) -> None:
-    model = ScriptedModel(propose(), [final_answer("Declined.")])
-    store = FakeWorkOrderStore()
-    admin_claim = fake_jwt("alice", role="ADMIN")  # the claim lies; the backend says OBSERVER
-    fake = FakeBackend(tokens=(admin_claim,))
-    with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
-        interrupt_id = ask(client, admin_claim, "Robot 5 runs hot?").json()["needs_approval"][
-            "interrupt_id"
-        ]
-        forbidden = decide(client, admin_claim, interrupt_id, "approve")
-        rejected = decide(client, admin_claim, interrupt_id, "reject")  # still pending
-
-    assert forbidden.status_code == 403
-    assert forbidden.headers["content-type"] == "application/problem+json"
-    assert rejected.status_code == 200
-    assert store.orders == []
-    assert len(model.calls) == 2  # the 403 never reached the model
-
-
 def test_another_user_cannot_resume_a_proposal(tmp_path: Path) -> None:
     model = ScriptedModel(propose())
     store = FakeWorkOrderStore()
-    fake = backend(bob="ADMIN")
+    fake = backend()
     with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
         interrupt_id = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"][
             "interrupt_id"
@@ -230,6 +211,7 @@ def test_an_approve_response_without_the_role_check_writes_nothing(tmp_path: Pat
                     telemetry=FakeTelemetrySource(),
                     work_orders=store,
                     user_hash=user_hash("alice"),
+                    role="MAINTENANCE_ENGINEER",
                 )
 
             first = await run_fleet_agent(
@@ -255,15 +237,15 @@ def test_an_approve_response_without_the_role_check_writes_nothing(tmp_path: Pat
     assert store.orders == []
 
 
-def test_without_the_auth_me_endpoint_an_approval_fails_closed(tmp_path: Path) -> None:
+def test_an_approval_fails_closed_when_the_backend_gives_no_role(tmp_path: Path) -> None:
     model = ScriptedModel(propose())
     store = FakeWorkOrderStore()
     fake = backend(alice="ADMIN")
-    fake.me_missing = True  # the backend of today: no GET /api/v1/auth/me
     with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
         interrupt_id = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"][
             "interrupt_id"
         ]
+        fake.me_answer = httpx.Response(404, json={"status": 404})
         response = decide(client, ALICE, interrupt_id, "approve")
 
     assert response.status_code == 503
@@ -278,6 +260,8 @@ def test_without_the_memory_the_tool_is_not_offered(tmp_path: Path) -> None:
         response = decide(client, ALICE, "v1:tool_call:x:y", "approve")
 
     assert "propose_maintenance" not in model.calls[0]["tool_names"]
+    # She is an administrator: the note must not blame her role.
+    assert "where proposals are set up" in model.calls[0]["system_prompt"]
     assert response.status_code == 404
 
 
@@ -327,7 +311,7 @@ def test_an_interrupt_left_answered_by_a_cancelled_run_can_still_be_decided(
     # with the response set. It must stay pending (409 on chat, not 500), and decidable.
     model = ScriptedModel(propose(), [final_answer("Created.")])
     store = FakeWorkOrderStore()
-    fake = backend(alice="MAINTENANCE_ENGINEER")
+    fake = backend()
     with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
         pending = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"]
         _edit_interrupt(tmp_path, response="approve")
@@ -346,7 +330,7 @@ def test_a_deadline_during_the_approved_insert_reports_the_decision_and_frees_th
 ) -> None:
     model = ScriptedModel(propose(), [final_answer("Robot 4 is fine.")])
     store = SlowWorkOrderStore()
-    fake = backend(alice="MAINTENANCE_ENGINEER")
+    fake = backend()
     with agent_client(
         fake, model, memory_dir=str(tmp_path), work_orders=store, overall_timeout_s=2.5
     ) as client:
@@ -418,7 +402,7 @@ def test_a_role_removed_after_the_proposal_is_refused_at_decision_time(
     # written.
     model = ScriptedModel(propose())
     store = FakeWorkOrderStore()
-    fake = backend(alice="MAINTENANCE_ENGINEER")
+    fake = backend()
     with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
         interrupt_id = ask(client, ALICE, "Robot 5 runs hot?").json()["needs_approval"][
             "interrupt_id"

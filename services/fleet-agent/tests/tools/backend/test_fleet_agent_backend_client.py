@@ -21,7 +21,7 @@ from robofleet_fleet_agent.tools.backend.backend_client import (
 def _call(handler: httpx.MockTransport) -> None:
     async def scenario() -> None:
         async with create_http_client("http://127.0.0.1:3000", handler) as http:
-            await BackendClient(http).validate_token(token="t", correlation_id="c")
+            await BackendClient(http).caller_role(token="t", correlation_id="c")
 
     asyncio.run(scenario())
 

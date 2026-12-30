@@ -120,7 +120,7 @@ What makes this hard today:
 
 ADR-0017 accepts two residual risks **because** the agent listens on 127.0.0.1 only:
 - a flood of invented tokens that empties the shared pre-auth bucket;
-- the bounded discard markers of the token cache.
+- the bounded discard markers of the token cache (removed on 2026-12-30).
 
 It says a network exposure would need a per-client limit in front. In this ADR the Gateway listens on 127.0.0.1 only, so the risks stay acceptable **on the laptop**. Before any values file that exposes the Gateway beyond the host, a per-client rate limit at the Gateway is required.
 

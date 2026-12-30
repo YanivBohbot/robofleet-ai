@@ -2,7 +2,7 @@
 
 `create_app()` builds the long-lived objects once, in the app lifespan (backend client, shared
 Bedrock model, SQL and Kafka sources, memory, MongoDB MCP server, work-order store, limiters,
-token cache, agent slots), then each request goes through `pipeline/chat_pipeline.py`.
+agent slots), then each request goes through `pipeline/chat_pipeline.py`.
 
 - Every POST route runs through `_serve`: correlation id, problem details, ONE log line per
   request (never the message, the answer or the token). What the line holds: ARCHITECTURE.md 4.2.
@@ -41,7 +41,6 @@ from .pipeline.chat_pipeline import OVERALL_TIMEOUT_S, ChatPipeline, PipelineSte
 from .pipeline.chat_stream import StreamRuns, drain_streams, stream_chat
 from .security.bearer_token import correlation_id as read_correlation_id
 from .security.rate_limits import RateLimiter
-from .security.token_cache import VerifiedTokenCache
 
 CHAT_PATH = "/assistant/v1/chat"
 CHAT_STREAM_PATH = "/assistant/v1/chat/stream"
@@ -106,7 +105,6 @@ def create_app(
                 user_limiter=RateLimiter(per_caller, clock=clock),
                 llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
                 runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
-                verified_tokens=VerifiedTokenCache(settings.token_cache_ttl_s, clock=clock),
                 memory=memory,
                 mcp_tools=mcp_tools,
                 mcp_server=server,
@@ -138,7 +136,6 @@ def create_app(
                         "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
                         "rate_limit_per_minute": per_caller,
                         "preauth_per_minute": settings.preauth_per_minute,
-                        "token_cache_ttl_s": settings.token_cache_ttl_s,
                         "global_llm_per_minute": settings.global_llm_per_minute,
                         "max_concurrent_runs": settings.max_concurrent_runs,
                     }

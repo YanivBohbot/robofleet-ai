@@ -213,7 +213,7 @@ def test_a_streamed_proposal_is_in_final_then_409_then_decidable(tmp_path: Path)
     model = ScriptedModel(
         [tool_call("propose_maintenance", PROPOSAL)], [final_answer("No work order.")]
     )
-    backend = FakeBackend(tokens=(alice,))
+    backend = FakeBackend(tokens=(alice,), role="MAINTENANCE_ENGINEER")
     store = FakeWorkOrderStore()
     with agent_client(backend, model, memory_dir=str(tmp_path), work_orders=store) as client:
         first = post(client, CHAT_STREAM_PATH, token=alice)

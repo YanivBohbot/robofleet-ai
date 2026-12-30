@@ -37,7 +37,7 @@ from ..context.conversation import HistoryRole, history_to_messages
 from ..context.request_context import INVOCATION_STATE_KEY, FleetRequest
 from ..resilience.limits import Deadline, request_limits
 from ..tools.registry import allowed_tool_names
-from ..tools.sql.propose_maintenance import APPROVE, REJECT
+from ..tools.sql.propose_maintenance import APPROVE, APPROVER_ROLES, REJECT
 from .answer import AgentAnswer, answer_from_result
 from .approval_state import ApprovalPendingError, UnknownApprovalError, pending_approvals
 from .build_agent import build_fleet_agent, build_remembering_agent
@@ -54,11 +54,11 @@ class AgentDeadlineExceededError(Exception):
 
 
 def can_propose(request: FleetRequest, session_manager: SnapshotSessionManager | None) -> bool:
-    """A proposal must survive the request: memory on, a user, and a store to write to."""
+    """The user can approve it, it survives the request (memory on), and it has a store."""
     return (
-        session_manager is not None
+        request.role in APPROVER_ROLES
+        and session_manager is not None
         and request.work_orders is not None
-        and request.user_hash is not None
     )
 
 
@@ -129,9 +129,10 @@ async def resume_fleet_agent(
     """Resume the user's pending proposal with a human decision (docs "Interrupts").
 
     The response is built HERE, from the API's validated decision: it is never model output."""
-    agent = await build_remembering_agent(
-        model, session_manager, mcp_tools, propose=can_propose(request, session_manager)
-    )
+    # The tool is given whatever the role: a user who can no longer approve must still be able to
+    # reject. It takes one proposal per run, the resumed one, so the model cannot add another. One
+    # rare exception, where nothing can be written: ADR-0020, "What remains".
+    agent = await build_remembering_agent(model, session_manager, mcp_tools, propose=True)
     pending = [interrupt for interrupt in pending_approvals(agent) if interrupt.id == interrupt_id]
     if not pending:
         raise UnknownApprovalError()

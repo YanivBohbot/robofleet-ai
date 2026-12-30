@@ -27,7 +27,6 @@ from ..contract.problems import Problem
 from ..contract.request_body import parse_body
 from ..contract.responses import decision_outcome, ok_response, run_response
 from ..contract.schemas import ApprovalRequest, ChatResponse
-from ..security.rate_limits import jwt_subject
 
 if TYPE_CHECKING:  # type-only: `steps` imports this module at runtime
     from .chat_pipeline import Call, ChatPipeline
@@ -43,10 +42,9 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
     approve = body.decision == "approve"
     outcome.decision = body.decision
 
-    await pipeline.access.authenticate(token, call.caller, correlation_id, outcome)
-    subject = jwt_subject(token)
+    subject, role = await pipeline.access.authenticate(token, correlation_id, outcome)
     memory = pipeline.memory
-    if memory is None or subject is None:
+    if memory is None:
         # Without the memory no proposal can be pending (the tool is not even offered).
         raise Problem(404, NOT_FOUND_DETAIL, outcome="approval_not_found")
     # Resuming calls the model once (it reports the outcome): counted like a chat run.
@@ -54,25 +52,25 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
 
     outcome.memory = True
     session_manager = memory.session_manager(subject)
-    fleet_request = pipeline.new_fleet_request(token, correlation_id)
-    fleet_request.may_approve = approve  # approve: `run` checks the role first, in the lock
+    fleet_request = pipeline.new_fleet_request(call, subject, role)
 
-    async def run(deadline_s: float) -> AgentAnswer:
+    async def run() -> AgentAnswer:
         """The approver check (approve only), then the resume (`ChatPipeline.run_with_limits`)."""
         if approve:  # inside the user's lock, right before the resume (`security/access_check.py`)
-            await pipeline.access.check_approver(token, subject, correlation_id, outcome)
+            await pipeline.access.check_approver(token, correlation_id, outcome)
+            fleet_request.may_approve = True  # the tool's own lock, opened by this check only
         return await resume_fleet_agent(
             model,
             interrupt_id=body.interrupt_id,
             approve=approve,
             request=fleet_request,
-            deadline_s=deadline_s,
+            deadline_s=call.agent_time_left_s(),
             session_manager=session_manager,
             mcp_tools=pipeline.mcp_tools,
         )
 
     try:
-        result = await pipeline.run_with_limits(run, fleet_request, memory.hold(subject), call)
+        result = await pipeline.run_with_limits(run, memory.hold(subject), call)
     except UnknownApprovalError as error:
         raise Problem(404, NOT_FOUND_DETAIL, outcome="approval_not_found") from error
     except Problem as problem:
