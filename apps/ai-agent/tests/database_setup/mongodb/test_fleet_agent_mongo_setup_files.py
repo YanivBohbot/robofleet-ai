@@ -15,9 +15,9 @@ from robofleet_fleet_agent.config.setup_settings import (
     PUBLISHED_DEV_MONGO_ROOT_PASSWORD,
     MongoAdminSettings,
 )
-from robofleet_fleet_agent.database_setup.mongodb.apply import main
 from robofleet_fleet_agent.database_setup.mongodb.collections import COLLECTIONS, CollectionSpec
 from robofleet_fleet_agent.database_setup.mongodb.demo_documents import DEMO_DOCUMENTS
+from robofleet_fleet_agent.database_setup.mongodb.setup_mongodb import main
 
 ADMIN_URL = "mongodb://robofleet:admin-pw-123@127.0.0.1:27017/?authSource=admin"
 

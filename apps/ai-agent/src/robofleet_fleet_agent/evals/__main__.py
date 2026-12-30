@@ -9,8 +9,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from .check import check
-from .runner import run
+from .check_result import check
+from .run_evaluation import run
 
 EVALS = Path("apps/ai-agent/evals")
 DEFAULT_DATASET = EVALS / "fleet_eval.jsonl"

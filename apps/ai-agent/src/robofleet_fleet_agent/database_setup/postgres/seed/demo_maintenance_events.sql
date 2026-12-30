@@ -1,4 +1,4 @@
--- FICTIONAL demo data for the fleet agent's maintenance-history tool (applied by postgres/apply.py).
+-- FICTIONAL demo data for the fleet agent's maintenance-history tool (applied by postgres/setup_postgres.py).
 --
 -- Role in the architecture: gives the SQL tool something to read in the demo. Every row is
 -- invented for the simulated robots rbt-sim-amr-0001..0005 and flagged demo_data = true; the

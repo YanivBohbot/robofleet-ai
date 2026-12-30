@@ -24,11 +24,11 @@ from fleet_agent_fakes import (
 )
 
 from robofleet_fleet_agent.agent.display_preferences import preference_instructions
-from robofleet_fleet_agent.agent.instructions import PROMPT_NAME, load_prompt
+from robofleet_fleet_agent.agent.load_instructions import PROMPT_NAME, load_prompt
 from robofleet_fleet_agent.memory.agent_state import Preferences
 from robofleet_fleet_agent.memory.conversation_memory import session_id
 from robofleet_fleet_agent.safety.tool_guard import NOT_ALLOWED
-from robofleet_fleet_agent.tools.failed_calls import INVALID_ARGUMENTS
+from robofleet_fleet_agent.tools.failed_tool_calls import INVALID_ARGUMENTS
 
 TOOL = "set_user_preference"
 ALICE, BOB = fake_jwt("alice"), fake_jwt("bob")

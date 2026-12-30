@@ -115,7 +115,7 @@ def test_a_long_conversation_stays_bounded_and_valid(tmp_path: Path) -> None:
                 assert texts(call["messages"][0])[0] == "Question 0?"
                 asked = [m for m in call["messages"] if f"Question {number}?" in texts(m)]
                 assert len(asked) == 1
-            # The question is a message of its own, so it still gets its note (turn_context.py).
+            # The question is a message of its own, so it still gets its note (question_context.py).
             assert "<turn_note>" in json.dumps(calls[0]["messages"][-1]) or number == 0
 
     sizes = [len(call["messages"]) for call in model.calls]

@@ -4,8 +4,8 @@ The MongoDB MCP server is a child process. `McpServer.recover()` (`mcp_server.py
 failure means; this handler keeps the error (a bad query), calls once more (the server was
 restarted), or answers a fixed text. Calling twice is safe: these tools only read.
 
-Strands concept: a second handler on `ExecuteToolStage`, next to `tools/failed_calls.py`. Each one
-handles its own tool names and lets the others through, so their order does not matter.
+Strands concept: a second handler on `ExecuteToolStage`, next to `tools/failed_tool_calls.py`. Each
+one handles its own tool names and lets the others through, so their order does not matter.
 
 A dead server gives an error result; a client stopped after a failed restart raises, which Strands
 turns into a result with an `exception`. Both arrive here as a `ToolResultEvent`.

@@ -1,4 +1,4 @@
--- Migration 0002 of the fleet agent's OWN schema `fleet_agent` (applied by postgres/apply.py).
+-- Migration 0002 of the fleet agent's OWN schema `fleet_agent` (applied by postgres/setup_postgres.py).
 --
 -- Role in the architecture: the maintenance work orders a HUMAN approved (ADR-0020). The agent
 -- only proposes one (a Strands interrupt); a row exists here only after an authorized user

@@ -12,8 +12,8 @@ from fleet_agent_fakes import FakeBackend, ScriptedModel, agent_client, fake_jwt
 from strands.context_manager import ContextManager
 from strands.session import SnapshotSessionManager
 
-from robofleet_fleet_agent.agent.instructions import system_prompt
-from robofleet_fleet_agent.agent.turn_context import CURRENT_FACTS_NOTE
+from robofleet_fleet_agent.agent.load_instructions import system_prompt
+from robofleet_fleet_agent.agent.question_context import CURRENT_FACTS_NOTE
 from robofleet_fleet_agent.memory.conversation_memory import (
     ConversationMemory,
     build_context_manager,

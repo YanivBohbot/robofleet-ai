@@ -406,7 +406,7 @@ def test_a_role_removed_after_the_proposal_is_refused_at_decision_time(
     tmp_path: Path,
 ) -> None:
     # The role is asked at decision time, inside the user's lock right before the resume
-    # (`check_approver`, called from `api/routes/decision.py`), never remembered from
+    # (`check_approver`, called from `api/routes/approve_or_reject.py`), never remembered from
     # the proposal: a demotion counts, and the 403 leaves the proposal pending with nothing
     # written.
     model = ScriptedModel(propose())

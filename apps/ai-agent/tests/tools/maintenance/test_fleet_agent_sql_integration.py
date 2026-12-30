@@ -23,7 +23,7 @@ import pytest
 from psycopg import sql
 from testcontainers.core.container import DockerContainer
 
-from robofleet_fleet_agent.database_setup.postgres.apply import apply_files, sql_files
+from robofleet_fleet_agent.database_setup.postgres.setup_postgres import apply_files, sql_files
 from robofleet_fleet_agent.tools.data_sources import (
     MaintenanceStoreUnavailableError,
     WorkOrder,

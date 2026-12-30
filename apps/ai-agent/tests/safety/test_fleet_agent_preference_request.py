@@ -5,7 +5,7 @@ import time
 import pytest
 
 from robofleet_fleet_agent.safety.preference_request import requested_preferences
-from robofleet_fleet_agent.safety.refusal import is_control_request
+from robofleet_fleet_agent.safety.refuse_robot_orders import is_control_request
 
 LENGTH = {"answer_length"}
 LANGUAGE = {"language"}

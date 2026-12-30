@@ -1,12 +1,13 @@
 """The FastAPI app: its routes and its error handlers.
 
     GET  /health
-    POST /assistant/v1/chat            a question            routes/question.py
-    POST /assistant/v1/chat/stream     the same, live        routes/streamed_question.py
-    POST /assistant/v1/chat/approve    a human's decision    routes/decision.py
+    POST /assistant/v1/chat            a question            routes/ask_question.py
+    POST /assistant/v1/chat/stream     the same, live        routes/ask_question_live.py
+    POST /assistant/v1/chat/approve    a human's decision    routes/approve_or_reject.py
 
-`create_app()` opens the long-lived objects at startup (`resources.py`). Every POST route goes
-through `respond_and_log` (`routes/shared_steps.py`): one HTTP answer and one log line per request.
+`create_app()` opens the long-lived objects at startup (`shared_resources.py`). Every POST route
+goes through `respond_and_log` (`routes/shared_steps.py`): one HTTP answer and one log line per
+request.
 """
 
 import time
@@ -25,13 +26,13 @@ from ..config.settings import FleetAgentSettings
 from ..monitoring.request_log import RequestLog
 from ..tools.data_sources import MaintenanceStore, TelemetrySource, WorkOrderStore
 from ..tools.incident_notes.mcp_server import McpServer
-from .contract.problems import problem_response
-from .resources import ModelFactory, open_resources
-from .routes.decision import apply_decision
-from .routes.question import answer_question
+from .contract.http_errors import problem_response
+from .routes.approve_or_reject import apply_decision
+from .routes.ask_question import answer_question
+from .routes.ask_question_live import drain_streams, stream_question
 from .routes.shared_steps import OVERALL_TIMEOUT_S, respond_and_log
-from .routes.streamed_question import drain_streams, stream_question
 from .security.bearer_token import correlation_id
+from .shared_resources import ModelFactory, open_resources
 
 CHAT_PATH = "/assistant/v1/chat"
 CHAT_STREAM_PATH = "/assistant/v1/chat/stream"
@@ -81,7 +82,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.state.stream_tasks = {}  # the running streams (`routes/streamed_question.py`)
+    app.state.stream_tasks = {}  # the running streams (`routes/ask_question_live.py`)
     _add_error_handlers(app)
 
     @app.get("/health")

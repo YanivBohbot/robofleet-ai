@@ -23,7 +23,7 @@ from mcp import StdioServerParameters
 from strands.tools.mcp import MCPClient
 
 from robofleet_fleet_agent.tools.data_sources import Recovery
-from robofleet_fleet_agent.tools.failed_calls import INVALID_ARGUMENTS
+from robofleet_fleet_agent.tools.failed_tool_calls import INVALID_ARGUMENTS
 from robofleet_fleet_agent.tools.incident_notes import mcp_server as server_module
 from robofleet_fleet_agent.tools.incident_notes.mcp_server import McpServer
 from robofleet_fleet_agent.tools.incident_notes.stdio_transport import StdioTransport

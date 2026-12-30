@@ -11,12 +11,12 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.agent.instructions import PROMPT_NAME, load_prompt
+from robofleet_fleet_agent.agent.load_instructions import PROMPT_NAME, load_prompt
 from robofleet_fleet_agent.agent.run_agent import AgentDeadlineExceededError
 from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
-from robofleet_fleet_agent.tools.backend.fleet_health import BATTERY_LOW_PERCENT
+from robofleet_fleet_agent.tools.backend.maintenance_watchlist import BATTERY_LOW_PERCENT
 from robofleet_fleet_agent.tools.data_sources import BackendAuthError, BackendUnavailableError
-from robofleet_fleet_agent.tools.registry import ALLOWED_TOOL_NAMES
+from robofleet_fleet_agent.tools.tool_list import ALLOWED_TOOL_NAMES
 
 
 def test_a_tool_round_then_the_structured_answer() -> None:

@@ -36,8 +36,8 @@ from strands.types.exceptions import (
 from robofleet_fleet_agent.agent.pending_proposals import ApprovalPendingError
 from robofleet_fleet_agent.agent.run_agent import AgentDeadlineExceededError
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
-from robofleet_fleet_agent.api.contract.error_mapping import AGENT_RUN_ERRORS
-from robofleet_fleet_agent.api.routes import question, streamed_question
+from robofleet_fleet_agent.api.contract.exception_to_http_error import AGENT_RUN_ERRORS
+from robofleet_fleet_agent.api.routes import ask_question, ask_question_live
 from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
 from robofleet_fleet_agent.tools.data_sources import BackendAuthError, BackendUnavailableError
 from robofleet_fleet_agent.tools.maintenance.propose_maintenance import APPROVAL_INTERRUPT
@@ -139,7 +139,7 @@ def test_the_deadline_gives_a_504_final_event() -> None:
 
 
 def test_a_ping_is_sent_while_the_agent_works(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(streamed_question, "PING_INTERVAL_S", 0.05)
+    monkeypatch.setattr(ask_question_live, "PING_INTERVAL_S", 0.05)
     model = ScriptedModel([final_answer("ok")], delay_s=0.4)
     with agent_client(FakeBackend(), model) as client:
         _, pings = parse(post(client, CHAT_STREAM_PATH).text)
@@ -231,7 +231,7 @@ def test_a_streamed_proposal_is_in_final_then_409_then_decidable(tmp_path: Path)
     assert decided.json()["decision_outcome"]["decision"] == "reject"
 
 
-# --- after the stream opened: every mapping of error_mapping.py as a final event -------------
+# --- after the stream opened: every mapping of exception_to_http_error.py as a final event --------
 
 ERROR_CASES: list[Exception] = [
     ApprovalPendingError(
@@ -270,7 +270,7 @@ def _failing_run(error: Exception) -> Callable[..., Any]:
 def test_each_error_after_the_stream_opened_is_the_json_routes_problem(
     error: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(question, "run_fleet_agent", _failing_run(error))
+    monkeypatch.setattr(ask_question, "run_fleet_agent", _failing_run(error))
     with agent_client(FakeBackend(), ScriptedModel()) as client:
         chat = post(client, CHAT_PATH)
         stream = post(client, CHAT_STREAM_PATH)
@@ -293,7 +293,7 @@ def test_the_overall_deadline_after_the_stream_opened_is_504(
             on_event({"init_event_loop": True})
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(question, "run_fleet_agent", slow_run)
+    monkeypatch.setattr(ask_question, "run_fleet_agent", slow_run)
     with agent_client(FakeBackend(), ScriptedModel(), overall_timeout_s=0.3) as client:
         chat = post(client, CHAT_PATH)
         events, _ = parse(post(client, CHAT_STREAM_PATH).text)

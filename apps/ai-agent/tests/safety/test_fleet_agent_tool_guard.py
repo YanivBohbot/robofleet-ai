@@ -20,7 +20,7 @@ from strands.hooks import BeforeToolCallEvent
 
 from robofleet_fleet_agent.api.app import CHAT_PATH
 from robofleet_fleet_agent.safety.tool_guard import BUDGET_SPENT, NOT_ALLOWED, ToolGuard
-from robofleet_fleet_agent.tools.failed_calls import INVALID_ARGUMENTS
+from robofleet_fleet_agent.tools.failed_tool_calls import INVALID_ARGUMENTS
 
 
 def test_a_tool_that_is_not_allowed_is_cancelled_and_never_listed() -> None:

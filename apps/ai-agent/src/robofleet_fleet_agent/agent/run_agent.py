@@ -1,7 +1,7 @@
 """Runs the agent: `run_fleet_agent` answers a question, `resume_fleet_agent` continues a proposal
 with a human's decision.
 
-The agent comes from `agent/build_agent.py`; its result is read by `agent/answer.py`.
+The agent comes from `agent/build_agent.py`; its result is read by `agent/agent_answer.py`.
 
 Strands concept: `agent.stream_async(...)` gives the events of the run, and the last one holds the
 result. The caller's token travels in `invocation_state`, never in a message. After an interrupt,
@@ -29,8 +29,8 @@ from strands.types.tools import AgentTool
 from ..config.json_logs import get_logger
 from ..tools.fleet_request import INVOCATION_STATE_KEY, FleetRequest
 from ..tools.maintenance.propose_maintenance import APPROVE, APPROVER_ROLES, REJECT
-from ..tools.registry import allowed_tool_names
-from .answer import AgentAnswer, answer_from_result
+from ..tools.tool_list import allowed_tool_names
+from .agent_answer import AgentAnswer, answer_from_result
 from .build_agent import build_remembering_agent
 from .limits import Deadline, request_limits
 from .pending_proposals import ApprovalPendingError, UnknownApprovalError, pending_approvals
