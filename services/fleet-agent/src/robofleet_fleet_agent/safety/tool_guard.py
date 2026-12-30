@@ -8,8 +8,8 @@ Strands concept: hooks. `register_hooks` links our function to an event; setting
 message as an error.
 
 - `FleetAnswer` also runs as a tool: always allowed, never counted.
-- Any call is refused when its arguments hold text without a UTF-8 form (a lone surrogate): it could
-  be neither saved in the memory nor sent to an MCP server.
+- Any call is refused when its arguments hold text without a UTF-8 form (a lone surrogate), or are
+  nested too deep: they could be neither saved in the memory nor sent to an MCP server.
 """
 
 import json
@@ -22,6 +22,7 @@ from ..tools.fleet_request import fleet_request_from
 
 NOT_ALLOWED = "This tool is not allowed. Use only the listed read-only fleet tools."
 BUDGET_SPENT = "Tool call budget spent for this question: answer with the data you already have."
+MAX_ARGUMENT_DEPTH = 20  # the deepest real call, a MongoDB filter, needs about five
 
 
 class ToolGuard(HookProvider):
@@ -34,7 +35,7 @@ class ToolGuard(HookProvider):
 
     def check_tool_call(self, event: BeforeToolCallEvent) -> None:
         name = event.tool_use["name"]
-        if not _has_utf8_form(event.tool_use["input"]):
+        if not _can_be_saved(event.tool_use["input"]):
             # `tool_use` is the very object in `agent.messages` (strands 1.70.0): emptied here, the
             # history can be saved, and the user's next question works.
             event.tool_use["input"] = {}
@@ -50,10 +51,25 @@ class ToolGuard(HookProvider):
             event.cancel_tool = BUDGET_SPENT
 
 
-def _has_utf8_form(arguments: Any) -> bool:
-    """False when a string, at any depth, keys included, cannot be encoded."""
+def _can_be_saved(arguments: Any) -> bool:
+    """False when they are nested too deep, or hold a string (keys included) without UTF-8 form."""
+    if _is_too_deep(arguments):
+        return False
     try:
         json.dumps(arguments, ensure_ascii=False).encode()
-    except UnicodeEncodeError:
+    except (UnicodeEncodeError, RecursionError):
         return False
     return True
+
+
+def _is_too_deep(arguments: Any) -> bool:
+    """Goes down one level at a time, without recursion: any depth is safe to measure."""
+    level = [arguments]
+    for _ in range(MAX_ARGUMENT_DEPTH):
+        level = [
+            inner
+            for outer in level
+            if isinstance(outer, dict | list)
+            for inner in (outer.values() if isinstance(outer, dict) else outer)
+        ]
+    return any(isinstance(value, dict | list) for value in level)
