@@ -34,37 +34,32 @@ Never invent an API. When the docs and the installed source disagree, the source
 
 ## Architecture conventions (owner decision, 2026-12-13)
 
-One folder per concern, small files, clear names. A service looks like this:
+One folder per concern, small files, clear names. A service looks like this (layout of 2026-12-30; which folder may use which is checked by `tests/test_fleet_agent_folders.py`):
 
 ```
 src/<package>/
   main.py                 entry point
-  config/                 settings from environment variables (pydantic-settings)
-  api/                    HTTP layer (FastAPI): routes, schemas, auth, rate limits
-  models/                 model factories (BedrockModel)
-  agents/                 build_agent.py (assembles the Agent), run_agent.py (runs it), answer.py
-  prompts/                system prompts as .md files, plus a loader
-  tools/                  one folder per data source
-    backend/              @tool functions calling our backend REST API with the caller's token
-    sql/                  @tool functions on the agent's OWN database schema, fixed queries only
-    kafka/                read-only Kafka tools
-    mcp/                  MCP clients (and our own MCP servers)
-  context/                context engineering: untrusted-data wrapping, history trimming
-  memory/                 session and long-term memory (Strands session managers)
-  hooks/                  HookProvider classes: audit log, tool guard, metrics
-  resilience/             retries with backoff, turn/token/time limits
-  guardrails/             deterministic checks before and after the model
-  postgres_setup/         offline setup command: the agent's own schema, roles and seed rows
-  mongo_setup/            offline setup command: MongoDB collections, demo documents and the MCP reader user
-evals/                    datasets and runners
+  api/                    HTTP layer (FastAPI): routes/ (one file per route), security/, contract/
+  agent/                  build_agent.py (assembles the Agent), run_agent.py (runs it), answer.py, model.py,
+                          limits.py, instructions.md (the system prompt)
+  tools/                  one folder per SUBJECT, not per technology: backend/, telemetry/, maintenance/,
+                          incident_notes/, preferences/
+  safety/                 deterministic checks in code: refusals, tool guard
+  memory/                 what is remembered of each user (Strands session manager, agent.state)
+  monitoring/             log lines: requests, tool calls, model calls
+  config/                 settings from environment variables, and the formats every folder shares
+  database_setup/         offline setup commands: postgres/, mongodb/
+  evals/                  runner and graders of the live evaluation
+evals/                    the dataset, and the result of the last live evaluation
+docs/                     one short note per subject
 tests/                    mirrors src/, unit tests with fakes, integration tests with Testcontainers
 ```
 
-- **Every file starts with a short header** (module docstring, about 8-15 lines, 20 at most): what the file does, a `Strands concept:` line saying what the Strands component does in the SDK (with the version checked), and 3-5 key points. Longer design notes go in `ARCHITECTURE.md`.
-- **Every file in `agents/` is at most 300 lines** (owner rule, 2026-12-24); keep the other files under it too.
+- **Every file starts with a short header** (module docstring, about 8-15 lines, 20 at most): what the file does, a `Strands concept:` line saying what the Strands component does in the SDK and 3-5 key points. Longer design notes go in `docs/`, one short note per subject; what depends on the Strands version goes in the list "After an upgrade, check" of `docs/strands-concepts.md`.
+- **Every file in `agent/` is at most 300 lines** (owner rule, 2026-12-24); keep the other files under it too.
 - Simple code: plain functions and small classes, no clever metaprogramming, explicit names, type hints everywhere (mypy strict, ruff).
 - Create a folder only when the current step needs it. No empty placeholders.
-- Keep `README.md` (how to run, env vars) and `ARCHITECTURE.md` (the path of a request, and which file shows which Strands concept) up to date.
+- Keep `README.md` (how to run, env vars) and `ARCHITECTURE.md` (one page: the folders, the path of a request, the limits, how to add a tool) up to date. Which file shows which Strands concept is in `docs/strands-concepts.md`.
 
 ## Non-negotiable constraints (from CLAUDE.md)
 

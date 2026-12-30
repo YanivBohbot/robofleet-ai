@@ -16,7 +16,7 @@ Read first: `CLAUDE.md`, the ADRs the change touches (`docs/architecture/adr/`),
    - No circular imports. No logic duplicated across files that already exists elsewhere in the repo (search before you claim it is new).
 2. **Size** (guidelines, not hard limits; justify each finding)
    - A source file over about 300 lines, or a function over about 50 lines, needs a reason to stay that way. Suggest where to split.
-   - **Hard rule (owner, 2026-12-24):** every file in `services/fleet-agent/src/robofleet_fleet_agent/agents/` is at most 300 lines, header included. A file over it is a **must-fix**.
+   - **Hard rule (owner, 2026-12-24):** every file in `services/fleet-agent/src/robofleet_fleet_agent/agent/` is at most 300 lines, header included. A file over it is a **must-fix**.
    - Deep nesting (more than 3 levels) and long parameter lists.
 3. **Readability for a learner** (the owner learns from this code)
    - Every file starts with a header comment: its role in the architecture and the library concept it shows.
