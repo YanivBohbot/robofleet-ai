@@ -16,7 +16,6 @@ the Pydantic model as a tool and validates its input as the final answer, readab
 - `AgentAnswer.approval` (ADR-0020) is the Strands `Interrupt` a run stopped on, as is.
 """
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field, field_validator
@@ -70,18 +69,11 @@ class AgentAnswer:
     approval: Interrupt | None = None  # the interrupt, when the run stopped on a proposal
 
 
-def _unique(names: Sequence[str]) -> list[str]:
-    return list(dict.fromkeys(names))
-
-
-def answer_from_result(
-    result: AgentResult, tools_called: Sequence[str], language_of: str
-) -> AgentAnswer:
+def answer_from_result(result: AgentResult, tools_used: list[str], language_of: str) -> AgentAnswer:
     """A finished run's `AgentAnswer`: the proposal, the FleetAnswer, or a fixed text.
 
-    `tools_called`: the names the audit hook recorded (`FleetRequest.tools_used`)."""
+    `tools_used`: the names the audit hook recorded (`FleetRequest.tools_used`)."""
     usage = result.metrics.accumulated_usage
-    tools_used = _unique(tools_called)
     # The cache counts are present only when Bedrock read or wrote the prompt cache.
     tokens = (
         usage.get("inputTokens", 0),
@@ -99,7 +91,7 @@ def answer_from_result(
                 return AgentAnswer(
                     approval_needed_answer(language_of),
                     False,
-                    _unique([*tools_used, PROPOSAL_TOOL.tool_name]),
+                    [*tools_used, PROPOSAL_TOOL.tool_name],
                     True,
                     result.stop_reason,
                     *tokens,

@@ -12,6 +12,7 @@ page shows (strandsagents.com).
 - The streaming route adds `on_event` (sees every event, forwards none) and its `cancel_signal`.
 - Errors: model errors propagate (503), a backend failure in a tool is re-raised (401 / 503), a
   deadline becomes `AgentDeadlineExceededError` (504). Interrupt details: ARCHITECTURE.md 4.6.
+- An answer cut at the output-token limit is not an error: it ends the run like the other limits.
 - A decision that fails before it is applied is undone in the memory (`take_snapshot`, then
   `load_snapshot`): the proposal stays pending.
 """
@@ -27,6 +28,7 @@ from strands.agent import AgentResult
 from strands.models import Model
 from strands.session import SnapshotSessionManager
 from strands.types.agent import AgentInput
+from strands.types.exceptions import MaxTokensReachedException
 from strands.types.interrupt import InterruptResponseContent
 from strands.types.tools import AgentTool
 
@@ -222,9 +224,17 @@ async def _invoke(
             cancel_signal=deadline.signal,
         )
         event: Mapping[str, Any] = {}
-        async with contextlib.aclosing(cast(AsyncGenerator[Any, None], stream)) as events:
-            async for event in events:
-                if on_event is not None:
-                    on_event(event)
-        result: AgentResult = event["result"]
+        try:
+            async with contextlib.aclosing(cast(AsyncGenerator[Any, None], stream)) as events:
+                async for event in events:
+                    if on_event is not None:
+                        on_event(event)
+            result: AgentResult = event["result"]
+        except MaxTokensReachedException:
+            # Strands raises for this limit only; the others come back as a stop reason. Same end
+            # for all: a result without a `FleetAnswer`. The history is already saved and valid
+            # (ARCHITECTURE.md, section 1, step 7).
+            result = AgentResult(
+                "max_tokens", agent.messages[-1], agent.event_loop_metrics, state={}
+            )
     return result, deadline.expired

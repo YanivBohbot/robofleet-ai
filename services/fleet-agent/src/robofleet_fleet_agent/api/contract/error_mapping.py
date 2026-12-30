@@ -16,7 +16,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     EventLoopException,
-    MaxTokensReachedException,
     ModelThrottledException,
     SnapshotException,
     StorageError,
@@ -35,7 +34,6 @@ MODEL_ERRORS = (
     EventLoopException,
     StructuredOutputException,
     ContextWindowOverflowException,
-    MaxTokensReachedException,
     BotoCoreError,
     ClientError,
 )

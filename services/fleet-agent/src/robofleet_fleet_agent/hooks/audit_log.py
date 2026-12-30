@@ -1,8 +1,8 @@
 """Hook: one structured JSON log line per tool call (name, duration, outcome), no payloads.
 
 The audit trail of a request: each line carries the `correlation_id`, so it joins the API's
-request line and the backend's logs. It also records the tool names the API returns as
-`tools_used`. Never logged: tool arguments, results, the token.
+request line and the backend's logs. It also records the tools that succeeded, which the API
+returns as `tools_used`. Never logged: tool arguments, results, the token.
 
 Strands concept: a `HookProvider` callback on `AfterToolCallEvent`, which fires after every tool
 call with `duration`, `result` (with its `status`), `exception` and `cancel_message` (strands
@@ -42,8 +42,11 @@ class AuditLog(HookProvider):
     def log_tool_call(self, event: AfterToolCallEvent) -> None:
         request = fleet_request_from(event.invocation_state)
         name = event.tool_use["name"]
+        outcome = tool_outcome(event)
         if name in self._allowed:
-            request.tools_used.append(name)
+            # The dashboard shows this list as "Data used": a failed call gave no data.
+            if outcome == "ok" and name not in request.tools_used:
+                request.tools_used.append(name)
         elif name != self._answer_tool_name:
             name = "not_allowed"
         _log.info(
@@ -53,7 +56,7 @@ class AuditLog(HookProvider):
                     # Taken from the request itself: Strands may run tools in other asyncio tasks.
                     "correlation_id": request.correlation_id,
                     "tool": name,
-                    "outcome": tool_outcome(event),
+                    "outcome": outcome,
                     "duration_ms": None
                     if event.duration is None
                     else round(event.duration * 1000, 1),
