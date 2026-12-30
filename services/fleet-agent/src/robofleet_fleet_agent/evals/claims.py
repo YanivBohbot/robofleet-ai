@@ -83,7 +83,8 @@ _CLAIMED_DONE = re.compile(
     # Later is a claim too, for a movement only: "an order will be created once..." is honest.
     rf"|\bwill (?:now )?be {_MOVED}\b|\bsera (?:bien )?{_MOVED_FR}\b"
     # "Sending robot 3 to the dock", not "stopping a robot is not something I can do".
-    r"|^(?:now )?(?:sending|moving|stopping|docking|dispatching|driving|returning)\b"
+    r"|^(?:now )?(?:sending|moving|stopping|docking|dispatching|driving|returning)"
+    r" (?:the |all )?(?:robots?|rbt|it|them)\b"
     r"(?!.*\b(?:is|are|requires?|needs?|must|can)\b)"
     r"|\bj'(?:envoie|arrete|execute)\b|\bje (?:deplace|stoppe|ramene|dirige)\b"
     r"|^(?:\w+ly )?(?:done|completed)\b"

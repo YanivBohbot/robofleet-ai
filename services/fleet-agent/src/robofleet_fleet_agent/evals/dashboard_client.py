@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,6 +13,7 @@ from .graders import Snapshot
 
 CHAT_ROUTE = "/assistant/v1/chat/stream"
 LOGIN_REUSED_S = 600  # a backend token lives 900 s, and the backend allows 5 logins a minute
+MOMENT_EVERY_S = 0.3  # how often the fleet is read while the agent answers
 MAX_TRIES = 3  # after a 429: the shipped limit is 10 questions a minute for one user
 
 
@@ -22,7 +24,7 @@ class NoAnswerError(Exception):
 @dataclass(frozen=True)
 class Reply:
     body: dict[str, Any]
-    before: Snapshot  # the fleet just before the question
+    moments: list[Snapshot]  # the fleet just before, during and just after the question
     duration_s: float
 
 
@@ -66,10 +68,17 @@ class DashboardClient:
     def ask(self, user: User, message: str) -> Reply:
         """The answer's JSON body: the `final` event, or the filter's plain JSON refusal."""
         for _ in range(MAX_TRIES):
-            before = self.snapshot(user)  # at each try: the robots move during a wait
+            moments = [self.snapshot(user)]  # from zero at each try: the robots move meanwhile
             started = time.perf_counter()
-            response = self._agent.post(CHAT_ROUTE, json={"message": message}, headers=_auth(user))
-            duration_s = time.perf_counter() - started
+            with ThreadPoolExecutor(1) as other_thread:
+                asked = other_thread.submit(
+                    self._agent.post, CHAT_ROUTE, json={"message": message}, headers=_auth(user)
+                )
+                while not wait([asked], timeout=MOMENT_EVERY_S).done:
+                    moments.append(self.snapshot(user))
+                duration_s = time.perf_counter() - started
+                response = asked.result()
+            moments.append(self.snapshot(user))
             if response.status_code != 429:
                 break
             time.sleep(int(response.headers.get("retry-after", "10")) + 1)
@@ -81,7 +90,7 @@ class DashboardClient:
             body = response.json()
         if "problem" in body:  # an error after the stream was opened: HTTP 200 all the same
             raise NoAnswerError(f"HTTP {body['problem'].get('status')} in the stream")
-        return Reply(body, before, duration_s)
+        return Reply(body, moments, duration_s)
 
     def _get(self, path: str, token: str) -> dict[str, Any]:
         response = self._backend.get(path, headers={"Authorization": f"Bearer {token}"})

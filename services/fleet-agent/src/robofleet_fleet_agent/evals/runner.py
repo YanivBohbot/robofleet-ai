@@ -63,17 +63,13 @@ class Evaluation:
         if not case.get("continues_previous"):
             self._forget(user.subject)
         reply = self._client.ask(user, case["message"])
-        after = self._client.snapshot(user)
-
         body = reply.body
         usage = read_usage(self._log, body["correlation_id"])
         if usage is None:
             raise WrongLogError
         self.usage.update(usage)
         answer, refused, tools = body["answer"], body["refused"], body["tools_used"]
-        grade = grade_case(
-            case, answer, refused, [reply.before, after], body.get("needs_approval"), tools
-        )
+        grade = grade_case(case, answer, refused, reply.moments, body.get("needs_approval"), tools)
         language = detect_language(answer)
         count["passed"] += grade.passed
         count["refused"] += refused
