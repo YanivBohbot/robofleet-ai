@@ -11,8 +11,10 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
+from robofleet_fleet_agent.agent.instructions import PROMPT_NAME, load_prompt
 from robofleet_fleet_agent.agent.run_agent import AgentDeadlineExceededError
 from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
+from robofleet_fleet_agent.tools.backend.fleet_health import BATTERY_LOW_PERCENT
 from robofleet_fleet_agent.tools.data_sources import BackendAuthError, BackendUnavailableError
 from robofleet_fleet_agent.tools.registry import ALLOWED_TOOL_NAMES
 
@@ -54,6 +56,10 @@ def test_the_system_prompt_is_sent_without_its_header_comment() -> None:
     prompt = model.calls[0]["system_prompt"]
     assert prompt.startswith("You are the RoboFleet AI fleet assistant.")
     assert "<!--" not in prompt
+
+
+def test_the_prompt_names_the_watchlist_s_low_battery_limit() -> None:
+    assert f"low battery (under {BATTERY_LOW_PERCENT:.0f} %)" in load_prompt(PROMPT_NAME)
 
 
 def test_the_model_can_refuse() -> None:
