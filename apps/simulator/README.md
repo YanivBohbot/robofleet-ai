@@ -78,7 +78,7 @@ The entry point is `robofleet-sim`, the scenarios are in `/app/scenarios`, and i
 - The stop is instant: the model has no inertia and no braking distance.
 - Telemetry and heartbeats report `EXECUTING_MISSION` or `EMERGENCY_STOPPED`. `payload.mission` holds the id and the progress while a mission is active, and is null otherwise.
 
-`safety.py` owns the stop, the speed limits, the acceptance of missions and drivers, and the watchdog of manual driving. It does no I/O and reads no clock, so it works without Kafka, the backend or the network.
+`safety_controller.py` owns the stop, the speed limits, the acceptance of missions and drivers, and the watchdog of manual driving. It does no I/O and reads no clock, so it works without Kafka, the backend or the network.
 
 ## Manual driving
 
@@ -132,17 +132,17 @@ Only with `--sink kafka` ([ADR-0026](../../docs/architecture/adr/0026-robot-comm
 | `clock.py` | `SimClock`: fixed integer-millisecond steps, with optional real-time pacing |
 | `scenario.py` | Strict YAML scenario model: unknown keys and rates that are not a whole number of steps are errors |
 | `robot.py` | Unicycle kinematics, waypoint following with a proportional heading controller, missions, manual driving, return-to-dock and charging, first-order thermal model |
-| `safety.py` | Local simulated safety controller: emergency stop latch, speed limits, acceptance of missions and drivers, watchdog (ADR-0008, ADR-0027) |
-| `driving.py` | One manual driving session: last accepted order and state |
+| `safety_controller.py` | Local simulated safety controller: emergency stop latch, speed limits, acceptance of missions and drivers, watchdog (ADR-0008, ADR-0027) |
+| `manual_driving.py` | One manual driving session: last accepted order and state |
 | `events.py` | Envelopes for `robot.telemetry.received` and `robot.heartbeat.received` (schema 1.1), with one per-robot sequence counter and the injected `boot_epoch` (ADR-0018); canonical JSON |
 | `ids.py` | Seeded UUIDv7, exact Unix milliseconds, and RFC 3339 timestamps with millisecond precision |
-| `sinks.py` | The `TelemetrySink` port, plus `InMemorySink` (with a digest) and `JsonLinesSink` |
+| `event_outputs.py` | The `TelemetrySink` port, plus `InMemorySink` (with a digest) and `JsonLinesSink` |
 | `kafka_sink.py` | `KafkaSink`: classic `confluent_kafka.Producer`, `acks=all`, idempotence, a `poll(0)` task, flush in a thread at close |
 | `registration.py` | Login and idempotent robot registration over `httpx`, with bounded retries |
 | `config.py` | Kafka-mode settings from environment variables |
 | `command_channel.py` | The WebSocket to the backend: commands, answers, ends of missions, driving orders, reconnection (ADR-0026) |
 | `driving_reports.py` | `driving_state` messages and the log line of each halt (ADR-0027) |
-| `kafka_mode.py` | Wiring: register, then check the topic, then run on the `KafkaSink` with the command channel open |
+| `run_with_kafka.py` | Wiring: register, then check the topic, then run on the `KafkaSink` with the command channel open |
 | `logs.py` | JSON log lines on stderr carrying `correlation_id` |
 | `engine.py` | The step loop: robots in scenario order, failure windows `[start, end)`, network drops |
 
