@@ -1,4 +1,4 @@
-import { useNow } from './useLiveSnapshot';
+import { useNow } from '../fleet/useLiveSnapshot';
 
 /** A snapshot older than this (browser clock) is shown as delayed. Polling is every 1 s. */
 const DELAYED_AFTER_MS = 3000;

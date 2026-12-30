@@ -3,15 +3,25 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import type { RobotLiveState } from '../api/types';
 import { AssistantPanel } from '../assistant/AssistantPanel';
 import { hasWebGL } from '../fleet3d/webgl';
-import { AlertsCard } from './AlertsCard';
-import { BatteryChart } from './BatteryChart';
-import { FLEET_FILTERS, filterCounts, filterFleet, type FleetFilter } from './fleetFilter';
-import { FleetSummary } from './FleetSummary';
-import { FleetTable } from './FleetTable';
-import { FloorView, FloorViewToggle, type FloorViewMode } from './FloorView';
-import { EMPTY_HISTORY, appendSample, sampleFromKpis, type SessionHistory } from './history';
-import { computeFleetKpis, type FleetKpis } from './kpis';
-import { RobotDetail } from './RobotDetail';
+import { AlertsCard } from '../overview/AlertsCard';
+import { BatteryChart } from '../overview/BatteryChart';
+import {
+  FLEET_FILTERS,
+  filterCounts,
+  filterFleet,
+  type FleetFilter,
+} from '../overview/fleetFilter';
+import { FleetSummary } from '../overview/FleetSummary';
+import { FleetTable } from '../overview/FleetTable';
+import { FloorView, FloorViewToggle, type FloorViewMode } from '../floorMap/FloorView';
+import {
+  EMPTY_HISTORY,
+  appendSample,
+  sampleFromKpis,
+  type SessionHistory,
+} from '../overview/history';
+import { computeFleetKpis, type FleetKpis } from '../overview/kpis';
+import { RobotDetail } from '../overview/RobotDetail';
 
 export interface FleetViewProps {
   items: readonly RobotLiveState[];

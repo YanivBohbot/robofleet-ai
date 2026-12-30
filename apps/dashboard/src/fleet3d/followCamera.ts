@@ -1,4 +1,4 @@
-import { WAREHOUSE } from '../fleet/mapGeometry';
+import { WAREHOUSE } from '../floorMap/mapGeometry';
 import {
   mapToScene,
   shortestAngleDelta,

@@ -20,7 +20,7 @@
  * apps/simulator/scenarios/warehouse-1.yaml (a test checks the copy against the file).
  */
 
-import { DOCK_SIZE_M, WAREHOUSE } from '../fleet/mapGeometry';
+import { DOCK_SIZE_M, WAREHOUSE } from '../floorMap/mapGeometry';
 
 export type Point = readonly [number, number];
 type WaypointName = keyof typeof WAREHOUSE.waypoints;

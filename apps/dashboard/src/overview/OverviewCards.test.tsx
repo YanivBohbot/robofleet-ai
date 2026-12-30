@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LiveSnapshot } from '../api/types';
 import { LOGIN_OK, jsonResponse, snapshotFixture } from '../test/fixtures';
 import { backend, renderLoggedIn } from '../test/renderApp';
-import { initials } from './Dashboard';
+import { initials } from '../app/Dashboard';
 
 // jsdom has no WebGL: the overview opens on the 2D map, and the 3D chunk is never loaded.
 vi.mock('../fleet3d/webgl', () => ({ hasWebGL: vi.fn(() => false) }));

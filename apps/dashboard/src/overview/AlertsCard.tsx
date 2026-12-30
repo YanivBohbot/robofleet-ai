@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 
 import type { RobotLiveState } from '../api/types';
 import { Icon, type IconName } from '../ui/icons';
-import { SEVERITY_LABELS, computeWatchlist, type ReasonKind } from './health';
+import { SEVERITY_LABELS, computeWatchlist, type ReasonKind } from '../fleet/health';
 
 /** How many robots the card lists; the Maintenance view has the full watchlist. */
 export const ALERTS_SHOWN = 4;

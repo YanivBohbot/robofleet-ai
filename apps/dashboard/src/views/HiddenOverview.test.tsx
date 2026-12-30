@@ -10,13 +10,13 @@ const renders = vi.hoisted(() => [] as string[]);
 
 vi.mock('../fleet3d/webgl', () => ({ hasWebGL: () => false }));
 vi.mock('../assistant/AssistantPanel', () => ({ AssistantPanel: () => null }));
-vi.mock('./FleetTable', () => ({
+vi.mock('../overview/FleetTable', () => ({
   FleetTable: () => {
     renders.push('table');
     return <p>Fleet table</p>;
   },
 }));
-vi.mock('./BatteryChart', () => ({
+vi.mock('../overview/BatteryChart', () => ({
   BatteryChart: ({ samples }: { samples: readonly unknown[] }) => {
     renders.push('chart');
     return <p>{samples.length} samples</p>;

@@ -1,7 +1,7 @@
 import type { Mission, MissionTarget } from '../api/missions';
 import type { RobotLiveState } from '../api/types';
 import { useDrivingReport, type DrivingReportStore } from '../control/drivingReport';
-import { shortRobotId } from './format';
+import { shortRobotId } from '../fleet/format';
 import { DEFAULT_VIEWPORT as VIEWPORT, clampToFloor, worldToSvg } from './mapGeometry';
 
 /** Decorative for screen readers: the mission panel and the mission list say the same in words. */

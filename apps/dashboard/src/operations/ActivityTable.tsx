@@ -9,10 +9,10 @@ import {
   shortMissionId,
   statusLabel,
   statusTone,
-} from './format';
-import { formatLag, isPossiblyStale, lagSeconds } from './freshness';
+} from '../fleet/format';
+import { formatLag, isPossiblyStale, lagSeconds } from '../fleet/freshness';
 import { isInMotion, operationsOrder } from './operations';
-import { ProgressBar } from './ProgressBar';
+import { ProgressBar } from '../missions/ProgressBar';
 
 /** Where the robot goes. The id alone when the mission is not among the last ones. */
 function missionText(missionId: string | null, missions: readonly Mission[]): string {

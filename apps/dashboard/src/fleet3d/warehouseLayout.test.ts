@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { DOCK_SIZE_M, WAREHOUSE } from '../fleet/mapGeometry';
+import { DOCK_SIZE_M, WAREHOUSE } from '../floorMap/mapGeometry';
 import {
   BAY_WIDTH_M,
   DOCK_ZONE,

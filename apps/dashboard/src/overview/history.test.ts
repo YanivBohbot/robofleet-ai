@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { snapshotFixture } from '../test/fixtures';
-import { newestSeenAtMs } from './freshness';
+import { newestSeenAtMs } from '../fleet/freshness';
 import {
   EMPTY_HISTORY,
   appendSample,

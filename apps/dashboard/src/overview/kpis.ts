@@ -1,5 +1,5 @@
 import type { RobotLiveState } from '../api/types';
-import { isPossiblyStale, lagSeconds } from './freshness';
+import { isPossiblyStale, lagSeconds } from '../fleet/freshness';
 
 /**
  * Fleet summary for the KPI strip, computed from the polled snapshot only (no extra request).

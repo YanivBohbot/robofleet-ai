@@ -2,14 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { ApiError, NetworkError } from '../api/http';
 import { ContractError } from '../api/types';
-import { panelId, tabId, ViewTabs } from '../app/ViewTabs';
-import {
-  canCommandRobots,
-  homeView,
-  isReadOnlyRole,
-  visibleViews,
-  type ViewId,
-} from '../app/views';
+import { panelId, tabId, ViewTabs } from './ViewTabs';
+import { canCommandRobots, homeView, isReadOnlyRole, visibleViews, type ViewId } from './views';
 import { useAuth } from '../auth/AuthContext';
 import { SafetyAlerts } from '../control/SafetyReports';
 import { useSafetyCommands } from '../control/useSafetyCommands';
@@ -17,11 +11,11 @@ import { DiagnosticsView } from '../views/DiagnosticsView';
 import { MaintenanceView } from '../views/MaintenanceView';
 import { OperationsView } from '../views/OperationsView';
 import { RegistryView } from '../views/RegistryView';
-import { formatSimTime } from './format';
-import { newestSeenAtMs, noRobotIsSending } from './freshness';
-import { OverviewView, type FleetViewProps } from './OverviewView';
+import { formatSimTime } from '../fleet/format';
+import { newestSeenAtMs, noRobotIsSending } from '../fleet/freshness';
+import { OverviewView, type FleetViewProps } from '../views/OverviewView';
 import { SnapshotAge, SnapshotFeed } from './SnapshotFreshness';
-import { useLiveSnapshot } from './useLiveSnapshot';
+import { useLiveSnapshot } from '../fleet/useLiveSnapshot';
 
 function roleLabel(role: string): string {
   return role

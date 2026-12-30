@@ -1,4 +1,4 @@
-import type { FleetViewProps } from '../fleet/OverviewView';
+import type { FleetViewProps } from './OverviewView';
 import { formatPercent, formatTemperature, statusLabel, statusTone } from '../fleet/format';
 import {
   BATTERY_CRITICAL_PERCENT,

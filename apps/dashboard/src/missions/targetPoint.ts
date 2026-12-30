@@ -1,5 +1,5 @@
 import type { MissionTarget } from '../api/missions';
-import { DEFAULT_VIEWPORT, WAREHOUSE, isInsideFloor } from '../fleet/mapGeometry';
+import { DEFAULT_VIEWPORT, WAREHOUSE, isInsideFloor } from '../floorMap/mapGeometry';
 
 export type PointName = keyof typeof WAREHOUSE.waypoints;
 
