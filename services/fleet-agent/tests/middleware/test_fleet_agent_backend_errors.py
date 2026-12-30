@@ -76,8 +76,8 @@ def ask(client: Any, token: str = GOOD_TOKEN) -> httpx.Response:
 
 
 def data_requests(backend: FakeBackend) -> list[httpx.Request]:
-    """What the tools asked: every request but the API layer's token check."""
-    return [request for request in backend.requests if request.url.query != b"limit=1"]
+    """What the tools asked: every request but the API layer's `GET /api/v1/auth/me`."""
+    return [request for request in backend.requests if request.url.path != "/api/v1/auth/me"]
 
 
 def log_lines(stream: io.StringIO, message: str) -> list[dict[str, Any]]:
@@ -237,7 +237,7 @@ def test_a_refused_token_on_the_second_attempt_is_401() -> None:
 
 def test_a_proposal_is_attempted_once_and_an_outage_is_503(tmp_path: Path) -> None:
     alice = fake_jwt("alice")
-    backend = FakeBackend(tokens=(alice,))
+    backend = FakeBackend(tokens=(alice,), role="MAINTENANCE_ENGINEER")
     backend.fail_next = 1
     arguments = {**ROBOT, "summary": "Inspect the motor.", "priority": "high"}
     model = ScriptedModel([tool_call("propose_maintenance", arguments)], [final_answer("no")])
@@ -257,7 +257,7 @@ def test_a_proposal_is_attempted_once_and_an_outage_is_503(tmp_path: Path) -> No
 
 def test_a_forbidden_robot_in_a_proposal_is_data(tmp_path: Path) -> None:
     alice = fake_jwt("alice")
-    backend = FakeBackend(tokens=(alice,))
+    backend = FakeBackend(tokens=(alice,), role="MAINTENANCE_ENGINEER")
     backend.forbidden_robots = {ROBOT["robot_id"]}
     arguments = {**ROBOT, "summary": "Inspect the motor.", "priority": "high"}
     model = ScriptedModel(
@@ -508,7 +508,7 @@ def test_no_second_attempt_when_the_cancellation_comes_during_the_pause(
 
 def test_an_outage_never_hides_a_token_refused_by_a_parallel_tool() -> None:
     # Two tools of one turn: the first gets a 401 while the second waits for its retry. The
-    # request must stay a 401 (the API then also forgets the cached token).
+    # request must stay a 401.
     refused = BackendAuthError("GET /x: 401")
 
     def other_tool_was_refused(agent: _StubAgent, request: FleetRequest) -> None:

@@ -292,17 +292,6 @@ def test_the_env_example_still_uses_the_published_dev_password() -> None:
     assert expected_line in example.read_text(encoding="utf-8").splitlines()
 
 
-def test_the_token_cache_ttl_defaults_to_60_s_and_is_bounded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert FleetAgentSettings().token_cache_ttl_s == 60
-    monkeypatch.setenv("FLEET_AGENT_TOKEN_CACHE_TTL_S", "0")
-    assert FleetAgentSettings().token_cache_ttl_s == 0
-    monkeypatch.setenv("FLEET_AGENT_TOKEN_CACHE_TTL_S", "301")
-    with pytest.raises(ValidationError):
-        FleetAgentSettings()
-
-
 def test_the_memory_is_on_by_default_in_a_local_directory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

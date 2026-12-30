@@ -13,8 +13,8 @@ Role in the test suite: every unit test builds the real app or the real agent wi
   every request. `fail_next = N` makes the next N data requests fail, then it recovers.
 - `FakeMaintenanceStore` and `FakeTelemetrySource` replace PostgreSQL and Kafka;
   `FakeWorkOrderStore` replaces the INSERT-only work-order table (ADR-0020) and records the rows.
-- `FakeBackend` also serves the PROPOSED `GET /api/v1/auth/me` (`{sub, role}`, the role from
-  `roles`, OBSERVER by default) that the approval route asks before an approval (ADR-0020).
+- `FakeBackend` also serves `GET /api/v1/auth/me` (`{sub, role}`, OBSERVER unless told otherwise),
+  asked before every question and again before an approval (ADR-0020). `me_answer` replaces it.
 - `FakeMcpClient` stands in for Strands' `MCPClient` (strands 1.70.0,
   `strands/tools/mcp/mcp_client.py`: `start`, `list_tools_sync`, `stop`, `call_tool_async`): it
   lists MCP tools and answers calls with MCP-shaped results (`content`, `structuredContent`,
@@ -49,7 +49,6 @@ from strands.types.tools import AgentTool
 from robofleet_fleet_agent.agents.answer import AgentAnswer
 from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
 from robofleet_fleet_agent.api.app import create_app
-from robofleet_fleet_agent.api.security.rate_limits import jwt_subject
 from robofleet_fleet_agent.config.json_logs import configure_logging, correlation_id_var
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
 from robofleet_fleet_agent.context.request_context import FleetRequest
@@ -249,11 +248,20 @@ def _b64url(data: bytes) -> str:
 
 
 def fake_jwt(sub: str, *, iat: int = 1_765_000_000, role: str = "OBSERVER") -> str:
-    """A JWT-shaped token (unsigned, test only). The service only decodes `sub` (rate limits,
-    memory); its `role` claim is never trusted (the approval asks the backend)."""
+    """A JWT-shaped token (unsigned, test only). Only `FakeBackend` reads its `sub`; the service
+    decodes nothing, and the `role` claim counts for nobody (`FakeBackend.roles` does)."""
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
     payload = _b64url(json.dumps({"sub": sub, "role": role, "iat": iat}).encode())
     return f"{header}.{payload}.{_b64url(b'test-only-sig')}"
+
+
+def _token_sub(token: str) -> str:
+    """Whose token it is, for `GET /api/v1/auth/me`: the `sub` of a `fake_jwt`, else the token."""
+    if token.count(".") != 2:
+        return token
+    payload = token.split(".")[1]
+    sub: str = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["sub"]
+    return sub
 
 
 def live_item(robot_id: str, **overrides: Any) -> dict[str, Any]:
@@ -310,6 +318,7 @@ class FakeBackend:
         tokens: Sequence[str] = (GOOD_TOKEN, OTHER_TOKEN),
         live_items: list[dict[str, Any]] | None = None,
         robots: list[dict[str, Any]] | None = None,
+        role: str = "OBSERVER",
     ) -> None:
         self.tokens = set(tokens)
         self.live_items = default_live_items() if live_items is None else live_items
@@ -323,13 +332,15 @@ class FakeBackend:
         # are valid but whose role the backend refuses everywhere (403, not 401).
         self.forbidden_robots: set[str] = set()
         self.forbidden_tokens: set[str] = set()
-        self.roles: dict[str, str] = {}  # token -> role reported by GET /api/v1/auth/me
-        self.me_missing = False  # True: /auth/me answers 404, as the backend does today
+        # What GET /api/v1/auth/me reports: `role`, unless `roles` has another one for the token.
+        self.role = role
+        self.roles: dict[str, str] = {}
+        self.me_answer: httpx.Response | None = None  # what /auth/me answers instead, if set
         self.down = False
         self.down_after_token_check = False
         self.refuse_after_token_check = False
-        # A blip: the next N data requests fail to connect, then the backend answers again (the
-        # token check and the role check of the API layer are not counted).
+        # A blip: the next N data requests fail to connect, then the backend answers again
+        # (`GET /api/v1/auth/me` is not counted).
         self.fail_next = 0
         self.transport = httpx.MockTransport(self)
 
@@ -340,12 +351,16 @@ class FakeBackend:
         """The access checks of one robot (`GET /api/v1/robots/{id}`)."""
         return [r for r in self.requests if r.url.path == f"/api/v1/robots/{robot_id}"]
 
+    def token_checks(self) -> int:
+        """How many times the API asked who the caller is."""
+        return self.paths().count("/api/v1/auth/me")
+
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        token_check = request.url.path == "/api/v1/robots" and request.url.query == b"limit=1"
+        token_check = request.url.path == "/api/v1/auth/me"
         if self.down or (self.down_after_token_check and not token_check):
             raise httpx.ConnectError("connection refused", request=request)
-        if self.fail_next > 0 and not token_check and request.url.path != "/api/v1/auth/me":
+        if self.fail_next > 0 and not token_check:
             self.fail_next -= 1
             raise httpx.ConnectError("connection refused", request=request)
         if request.method != "GET":
@@ -359,11 +374,11 @@ class FakeBackend:
             return httpx.Response(401, json={"status": 401, "title": "Unauthorized"})
         path = request.url.path
         if path == "/api/v1/auth/me":
-            if self.me_missing:
-                return httpx.Response(404, json={"status": 404, "title": "Not Found"})
+            if self.me_answer is not None:
+                return self.me_answer
             token = (authorization or "").removeprefix("Bearer ")
-            role = self.roles.get(token, "OBSERVER")
-            return httpx.Response(200, json={"sub": jwt_subject(token) or token, "role": role})
+            role = self.roles.get(token, self.role)
+            return httpx.Response(200, json={"sub": _token_sub(token), "role": role})
         robot_path = re.fullmatch(r"/api/v1/robots/(rbt-[a-z0-9-]{1,40})(/live)?", path)
         if robot_path and robot_path.group(1) in self.forbidden_robots:
             return httpx.Response(403, json={"status": 403, "title": "Forbidden"})
@@ -487,7 +502,6 @@ def make_settings(
     global_llm: int = 60,
     max_concurrent: int = 4,
     preauth: int = 120,
-    token_cache_ttl_s: int = 60,
     memory_dir: str | None = None,
 ) -> FleetAgentSettings:
     # Every value explicit, so the developer's environment (or .env) cannot leak into the tests.
@@ -498,7 +512,6 @@ def make_settings(
         aws_region="us-east-1",
         rate_limit_per_minute=rate_limit,
         preauth_per_minute=preauth,
-        token_cache_ttl_s=token_cache_ttl_s,
         global_llm_per_minute=global_llm,
         max_concurrent_runs=max_concurrent,
         database_url=None,
@@ -519,7 +532,6 @@ def make_app(
     global_llm: int = 60,
     max_concurrent: int = 4,
     preauth: int = 120,
-    token_cache_ttl_s: int = 60,
     overall_timeout_s: float = 30.0,
     clock: Callable[[], float] = time.monotonic,
     memory_dir: str | None = None,
@@ -532,7 +544,6 @@ def make_app(
             global_llm=global_llm,
             max_concurrent=max_concurrent,
             preauth=preauth,
-            token_cache_ttl_s=token_cache_ttl_s,
             memory_dir=memory_dir,
         ),
         model_factory=lambda: model,

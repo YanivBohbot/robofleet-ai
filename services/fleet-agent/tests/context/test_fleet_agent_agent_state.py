@@ -92,7 +92,7 @@ def run(
     memory: Path, *turns: list[dict[str, Any]], backend: FakeBackend | None = None, **options: Any
 ) -> int:
     """One question of Alice's; the model plays `turns`. Returns the HTTP status."""
-    fake = backend or FakeBackend(tokens=(ALICE,))
+    fake = backend or FakeBackend(tokens=(ALICE,), role="MAINTENANCE_ENGINEER")
     options.setdefault("work_orders", FakeWorkOrderStore())
     with agent_client(fake, ScriptedModel(*turns), memory_dir=str(memory), **options) as client:
         return ask(client)
@@ -102,7 +102,7 @@ class RobotStatusBackend(FakeBackend):
     """Every per-robot request gets this status; the token check still succeeds."""
 
     def __init__(self, status: int) -> None:
-        super().__init__(tokens=(ALICE,))
+        super().__init__(tokens=(ALICE,), role="MAINTENANCE_ENGINEER")
         self.status = status
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -135,7 +135,7 @@ def test_a_robot_the_backend_did_not_confirm_is_not_stored(
 
 @EVERY_ROBOT_TOOL
 def test_nothing_is_stored_when_the_backend_is_unreachable(tmp_path: Path, tool: str) -> None:
-    backend = FakeBackend(tokens=(ALICE,))
+    backend = FakeBackend(tokens=(ALICE,), role="MAINTENANCE_ENGINEER")
     backend.down_after_token_check = True
     assert run(tmp_path, [about(tool, ROBOT_2)], DONE, backend=backend) == 503
     assert stored_state(tmp_path) == {}
