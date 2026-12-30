@@ -1,8 +1,10 @@
 # 06. Fleet agent: the path of one question
 
 > **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). The diagram follows the code order in `api/pipeline/chat_pipeline.py`, not a simplified order.
+>
+> **Changed on 2026-12-30:** step 4 (the token cache) no longer exists, and step 6 asks `GET /api/v1/auth/me` (the user and their role). The Mermaid version is up to date; the picture and the interactive version still show the old steps.
 
-A chat question goes through 19 numbered steps. The cheap checks come first: token shape, the per-token limit, the body, and then the backend token check, done before any money is spent on the model. A deterministic guardrail refuses robot-control requests before the model sees them. Only then does a new Strands `Agent` run the Bedrock loop: model call, `ToolGuard` hook, read-only tool, `tool_data` wrapping, repeated until the model calls `FleetAnswer`. Red boxes are checks: the tag shows the HTTP status a check answers when it stops the request. Step 15 is the exception, because it cancels only one tool call and the run goes on.
+A chat question goes through 18 steps, numbered 1 to 19 without 4. The cheap checks come first: token shape, the per-token limit, the body, and then the backend token check, done before any money is spent on the model. A deterministic guardrail refuses robot-control requests before the model sees them. Only then does a new Strands `Agent` run the Bedrock loop: model call, `ToolGuard` hook, read-only tool, `tool_data` wrapping, repeated until the model calls `FleetAnswer`. Red boxes are checks: the tag shows the HTTP status a check answers when it stops the request. Step 15 is the exception, because it cancels only one tool call and the run goes on.
 
 ![Fleet agent request flow](06-agent-request-flow.svg)
 
@@ -16,10 +18,9 @@ flowchart TD
     s1["1. Token shape"]
     s2["2. Per-token rate limit"]
     s3["3. Body check, 30 s deadline starts"]
-    s4{"4. Token accepted by the backend under 60 s ago?"}
     s5["5. Pre-auth limit, one shared bucket"]
-    s6["6. Backend validates the token: GET /api/v1/robots?limit=1"]
-    s7["7. Per-user rate limit, JWT sub"]
+    s6["6. Backend says who asks: GET /api/v1/auth/me"]
+    s7["7. Per-user rate limit"]
     s8{"8. Control request? deterministic pre-check"}
     s9["9. AWS credentials found at startup?"]
     s10["10. Global model budget"]
@@ -50,13 +51,11 @@ flowchart TD
     s1 -- "bad shape" --> x401a
     s2 -- "ok" --> s3
     s2 -- "over limit" --> x429a
-    s3 -- "ok" --> s4
+    s3 -- "ok" --> s5
     s3 -- "too large or invalid" --> x413
-    s4 -- "miss" --> s5
-    s4 -- "hit: skip 5 and 6" --> s7
     s5 -- "ok" --> s6
     s5 -- "over limit" --> x429b
-    s6 -- "accepted, cached" --> s7
+    s6 -- "accepted" --> s7
     s6 -- "refused or backend down" --> x6
     s7 -- "ok" --> s8
     s7 -- "over limit" --> x429c
@@ -100,16 +99,16 @@ flowchart TD
   - a robot the caller may not see (403) or that does not exist (404): the SQL or Kafka tool reads nothing (16);
   - a network error, a timeout or a 5xx of the backend is tried once more for a read-only tool, and stops the run only if it fails again (16; not drawn, `middleware/backend_errors.py`);
   - a database or Kafka outage: the tool answers "unavailable right now" as data (16).
-- **Order note:** this order comes from the code. The per-token limit (2) runs before the body is read and before the deadline. The pre-auth limit (5) runs only on a token-cache miss. History cleaning (11) runs after the credential and budget checks. Escaping `<` `>` and wrapping earlier assistant turns in `unverified_history` happen when step 13 builds the agent's messages (`context/conversation.py`).
+- **Order note:** this order comes from the code. The per-token limit (2) runs before the body is read and before the deadline. History cleaning (11) runs after the credential and budget checks. Escaping `<` `>` and wrapping earlier assistant turns in `unverified_history` happen when step 13 builds the agent's messages (`context/conversation.py`).
 
 ## Source of truth
 
 Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
 
-- [`api/pipeline/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat_pipeline.py): the step order, `chat`; [`api/pipeline/chat.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat.py): `answer`, `_conversation`; [`api/security/access_check.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/access_check.py): `AccessCheck.authenticate`, `_check_token`; [`api/contract/error_mapping.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
+- [`api/pipeline/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat_pipeline.py): the step order, `chat`; [`api/pipeline/chat.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat.py): `answer`, `_conversation`; [`api/security/access_check.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/access_check.py): `AccessCheck.authenticate`; [`api/contract/error_mapping.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
 - [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py): the route, generic 500, AWS credentials at startup
-- [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/security/token_cache.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/token_cache.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py)
-- [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py): default limits (10, 120, 60 per minute; 4 runs; TTL 60 s)
+- [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py)
+- [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py): default limits (10, 120, 60 per minute; 4 runs)
 - [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py): `is_control_request`, `drop_control_turns`
 - [`context/conversation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/conversation.py), [`context/request_context.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/request_context.py), [`context/tool_data.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/tool_data.py)
 - [`agents/run_agent.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/run_agent.py), [`agents/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/answer.py)

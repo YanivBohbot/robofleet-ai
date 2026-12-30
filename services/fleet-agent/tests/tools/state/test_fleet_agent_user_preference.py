@@ -88,10 +88,10 @@ def preferences(memory: Path, user: str = "alice") -> Any:
 
 
 def added(model: ScriptedModel) -> list[str]:
-    """What each model call received after the system prompt file."""
-    prompts = [call["system_prompt"] for call in model.calls]
-    assert all(prompt.startswith(PROMPT) for prompt in prompts)
-    return [prompt.removeprefix(PROMPT).strip() for prompt in prompts]
+    """The saved preferences each model call received, at the end of the system prompt."""
+    prompts = [call["system_prompt"].partition("\n\n<display_preferences>") for call in model.calls]
+    assert all(prompt.startswith(PROMPT) for prompt, _, _ in prompts)
+    return [(tag + preferences).strip() for _, tag, preferences in prompts]
 
 
 # --- the sentences ----------------------------------------------------------------------------

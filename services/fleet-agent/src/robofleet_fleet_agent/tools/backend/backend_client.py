@@ -140,19 +140,13 @@ class BackendClient:
             raise BackendUnavailableError(f"GET {path}: unexpected body")
         return body
 
-    async def validate_token(self, *, token: str, correlation_id: str) -> None:
-        """Raise BackendAuthError if the backend refuses the token (any role may list robots)."""
-        await self._get(
-            "/api/v1/robots", token=token, correlation_id=correlation_id, params={"limit": 1}
-        )
-
     async def caller_role(self, *, token: str, correlation_id: str) -> tuple[str, str]:
         """`(sub, role)` of the caller, as the backend reports them: `GET /api/v1/auth/me`.
 
-        The approve route's authorization (ADR-0020): the role comes from the backend, which is
-        the only authority (ADR-0011), not from the JWT claims this service cannot verify. Asked
-        on every approval, never cached. Fails closed: 401 raises `BackendAuthError`, anything
-        but a 200 with two non-empty strings raises `BackendUnavailableError`.
+        Both come from the backend, the only authority (ADR-0011), not from the JWT claims this
+        service cannot verify. Asked before every question and again before an approval, never
+        cached. Fails closed: 401 raises `BackendAuthError`, 403 `BackendForbiddenError`, anything
+        but a 200 with two non-empty strings `BackendUnavailableError`.
 
         The backend reads the role from its user store on every call (openapi `getCurrentUser`)."""
         body = _required(

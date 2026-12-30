@@ -69,11 +69,8 @@ class FleetAgentSettings(BaseSettings):
     rate_limit_per_minute: int = Field(default=10, ge=1, le=1_000)  # per token, then per user
     # Backend token checks per minute, all callers together. Runs BEFORE the backend has said the
     # token is valid, so a flood of made-up tokens cannot hammer the backend through this service.
-    # Tokens the backend accepted in the last `token_cache_ttl_s` seconds skip it (and the check).
+    # One check per question: above the model budget below, so normal use never reaches it.
     preauth_per_minute: int = Field(default=120, ge=1, le=10_000)
-    # How long a token the backend accepted stays trusted without asking again (0 = always ask).
-    # Short on purpose: a revoked token keeps reaching the model for at most this long.
-    token_cache_ttl_s: int = Field(default=60, ge=0, le=300)
     global_llm_per_minute: int = Field(default=60, ge=1, le=10_000)  # whole process
     max_concurrent_runs: int = Field(default=4, ge=1, le=64)
 

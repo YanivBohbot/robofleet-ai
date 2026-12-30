@@ -49,6 +49,7 @@ class FleetRequest:
     work_orders: WorkOrderStore | None = None  # None: the copilot is off (no proposal tool)
     mcp_server: McpServer | None = None  # `middleware/mcp_restart.py` restarts it; None: no MCP
     user_hash: str | None = None  # `memory/session_ids.py` user_hash of the caller's `sub`
+    role: str | None = None  # the caller's current role, as the backend gave it
     # The display preferences the user's message asks to change, set by the chat route only
     # (`guardrails/preference_request.py`): `set_user_preference` may write these fields.
     preference_fields: frozenset[str] = frozenset()

@@ -7,6 +7,11 @@
 
 > **Update 2026-12-14 (step A2, [ADR-0019](0019-mcp-tool-sources-and-session-memory.md)):** the agent gains server-side memory (on by default, `FLEET_AGENT_MEMORY_ENABLED`) and four read-only MongoDB MCP tools. With the memory on, the client's history is ignored, which **closes the forged-history residual** below; with it off, that residual still applies.
 
+> **Update 2026-12-30: the token cache is removed.** Every question now asks the backend who is asking (`GET /api/v1/auth/me`, the user id and the current role) instead of `GET /api/v1/robots?limit=1`. Why: the role decides whether a maintenance proposal is offered ([ADR-0020](0020-maintenance-proposals-human-approval.md)), the cache did not hold it, and it trusted a revoked token for up to 60 s. One small call to a local backend per question is cheap. So the cache part of "Token checks" and the four token-cache risks below no longer apply. What changes:
+> - a deleted user is refused on their next question (401); a demoted user can still ask, but is no longer offered the proposal tool;
+> - **new residual risk:** a known user is no longer exempt from the shared pre-auth limit. A process flooding invented tokens can lock **everybody** out (429) while it lasts and for up to a minute after. Accepted on the host because the service binds 127.0.0.1 only. That does not hold in the local cluster, where the agent listens on the pod network: see [ADR-0021](0021-local-kubernetes-deployment.md), "Relation to ADR-0017". A network exposure needs a per-client limit in front;
+> - `FLEET_AGENT_PREAUTH_PER_MINUTE` keeps its default of 120: one check per question is twice the model budget (60 a minute), so normal use reaches the model budget first.
+
 > **Update 2026-12-14 (owner decision): the LangChain assistant is removed.** `services/ai-assistant` (ADR-0016) was deleted, and the fleet agent is now the dashboard's assistant on 127.0.0.1:8100 (`pnpm demo` starts it). Two reasons:
 > - the owner wants to learn agent development with Strands, so one agent stack is enough;
 > - the old service pulled in `orjson` 3.13.0 (through `langsmith` and `langgraph-sdk`), which has four advisories (PYSEC-2026-4403 to PYSEC-2026-4406) with no fixed release. They failed CI's `pip-audit --strict` on every pull request.

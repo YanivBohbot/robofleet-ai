@@ -162,7 +162,7 @@ def test_the_snapshot_is_saved_once_for_an_answer_and_for_a_proposal(
         [tool_call("propose_maintenance", PROPOSAL)],
     )
     app = make_app(
-        FakeBackend(tokens=(ALICE,)),
+        FakeBackend(tokens=(ALICE,), role="MAINTENANCE_ENGINEER"),
         model,
         memory_dir=str(tmp_path),
         work_orders=FakeWorkOrderStore(),

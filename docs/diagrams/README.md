@@ -34,7 +34,7 @@ Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archif
 | 7 | [Components](07-agent-components.md) | How is the agent built, folder by folder, and which Strands concepts does each part use? |
 | 8 | [Security layers](08-agent-security.md) | Which protections does the agent have, what does each block, and what risks remain? |
 | 9 | [Architecture overview](09-fleet-agent-architecture.svg) (SVG only, commit `8c85d9b`) | What surrounds the agent: checks, guardrail, hooks, tools, memory, the data sources and the one write path? |
-| 10 | [Question and approval flow](10-fleet-agent-approval-flow.svg) (SVG only, commit `8c85d9b`) | How does a question get answered, and how does a maintenance proposal get approved by a human before anything is written? |
+| 10 | [Question and approval flow](10-fleet-agent-approval-flow.svg) (SVG only, commit `8c85d9b`) | How does a question get answered, and how does a maintenance proposal get approved by a human before anything is written? **Changed on 2026-12-30:** the token check is now `GET /api/v1/auth/me` (the user and their role), and only a maintenance engineer or an administrator is offered a proposal; the picture still shows `GET /robots?limit=1` |
 
 ## The rules every diagram shows
 

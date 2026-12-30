@@ -4,7 +4,7 @@ The chat-specific steps of `pipeline/chat_pipeline.py` (3a, 3e, then f to i), ca
 `ChatPipeline.chat`. Step 3e is the deterministic control pre-check (`guardrails/refusal.py`).
 
 - Memory off: the client history is used, its control turns dropped. Memory on (ADR-0019): the
-  client history is ignored, the memory is keyed by the `sub` of the token the backend accepted,
+  client history is ignored, the memory is keyed by the user id the backend gave,
   and one user's runs take turns (a per-user lock).
 - A maintenance proposal (ADR-0020) comes back as `needs_approval`; one still pending: 409.
 - The streaming route runs these same steps; it only adds `on_event`, `cancel_signal` and
@@ -30,7 +30,6 @@ from ...memory.conversation_memory import ConversationMemory
 from ..contract.request_body import parse_body
 from ..contract.responses import ok_response, run_response
 from ..contract.schemas import ChatRequest, ChatResponse
-from ..security.rate_limits import jwt_subject
 
 if TYPE_CHECKING:  # type-only: `steps` imports this module at runtime
     from .chat_pipeline import Call, ChatPipeline
@@ -48,12 +47,12 @@ async def answer(
     """Steps 3a to 3i of a chat question (1 and 2 already passed in `ChatPipeline._guarded`).
 
     `on_event`, `cancel_signal`, `on_tools`: set by the streaming route only (module header)."""
-    token, correlation_id, outcome = call.token, call.correlation_id, call.outcome
+    correlation_id, outcome = call.correlation_id, call.outcome
     outcome.stage = "body"
     chat_request = await parse_body(request, ChatRequest)
     message = chat_request.message
 
-    await pipeline.access.authenticate(token, call.caller, correlation_id, outcome)
+    subject, role = await pipeline.access.authenticate(call.token, correlation_id, outcome)
 
     outcome.stage = "guardrail"
     if is_control_request(message):
@@ -62,28 +61,28 @@ async def answer(
     # Cost ceiling of the process; a pre-check refusal costs nothing and is not counted.
     model = pipeline.model_within_budget(outcome, log_missing=True)
 
-    history, session_manager, user_lock = _conversation(pipeline.memory, chat_request, token)
+    history, session_manager, user_lock = _conversation(pipeline.memory, chat_request, subject)
     outcome.memory = session_manager is not None
-    fleet_request = pipeline.new_fleet_request(token, correlation_id)
+    fleet_request = pipeline.new_fleet_request(call, subject, role)
     fleet_request.preference_fields = requested_preferences(message)
     if on_tools is not None:
         on_tools(run_tool_names(fleet_request, session_manager, pipeline.mcp_tools))
 
-    async def run(deadline_s: float) -> AgentAnswer:
+    async def run() -> AgentAnswer:
         """One agent run on this question, within the deadline (`run_with_limits`)."""
         return await run_fleet_agent(
             model,
             message=message,
             history=history,
             request=fleet_request,
-            deadline_s=deadline_s,
+            deadline_s=call.agent_time_left_s(),
             session_manager=session_manager,
             mcp_tools=pipeline.mcp_tools,
             on_event=on_event,
             cancel_signal=cancel_signal,
         )
 
-    result = await pipeline.run_with_limits(run, fleet_request, user_lock, call)
+    result = await pipeline.run_with_limits(run, user_lock, call)
     outcome.record_run(result)
     body = run_response(result, correlation_id)
     streamed = cancel_signal is not None
@@ -121,7 +120,7 @@ def _result_kind(result: AgentAnswer, *, streamed: bool = False) -> str:
 
 
 def _conversation(
-    memory: ConversationMemory | None, chat_request: ChatRequest, token: str
+    memory: ConversationMemory | None, chat_request: ChatRequest, subject: str
 ) -> tuple[
     list[tuple[HistoryRole, str]],
     SnapshotSessionManager | None,
@@ -134,8 +133,4 @@ def _conversation(
         history = drop_control_turns([(item.role, item.content) for item in chat_request.history])
         return history, None, nullcontext()
     # Memory on: the client history is ignored (it could be forged), whatever happens next.
-    subject = jwt_subject(token)
-    if subject is None:
-        # No `sub` to key a memory on (the backend's tokens always have one): no history.
-        return [], None, nullcontext()
     return [], memory.session_manager(subject), memory.hold(subject)

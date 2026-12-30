@@ -1,4 +1,4 @@
-"""The session id of a user's memory: made on the server from the JWT `sub`, not by the client.
+"""The session id of a user's memory: made on the server from the user's id, not by the client.
 
 The isolation boundary between users' memories (ADR-0019). The chat
 pipeline calls `session_id()` only after the backend accepted the caller's token, so the `sub` is
@@ -18,10 +18,10 @@ import hashlib
 
 
 def session_id(subject: str) -> str:
-    """The Strands session id of one user, from the JWT `sub` of an accepted token."""
+    """The Strands session id of one user, from the user id the backend gave."""
     return "u2-" + hashlib.sha256(b"memory:" + subject.encode("utf-8")).hexdigest()[:32]
 
 
 def user_hash(subject: str) -> str:
-    """The id of a user in the work-order table, from the JWT `sub` of an accepted token."""
+    """The id of a user in the work-order table, from the user id the backend gave."""
     return hashlib.sha256(b"work-order:" + subject.encode("utf-8")).hexdigest()[:32]

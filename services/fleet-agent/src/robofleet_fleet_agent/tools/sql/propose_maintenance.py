@@ -29,10 +29,27 @@ from .work_order_store import WorkOrder, WorkOrderStoreUnavailableError
 APPROVAL_INTERRUPT = "maintenance-approval"  # the interrupt's name, unique within this tool
 APPROVE = "approve"  # the ONLY response that writes a row (a plain string, as in the docs)
 REJECT = "reject"
+# Who may approve, so who is offered this tool: only the person who asked can approve the proposal
+# (it lives in their own memory). Same spelling as the backend's `Role`.
+APPROVER_ROLES = frozenset({"MAINTENANCE_ENGINEER", "ADMIN"})
 PRIORITIES = ("low", "medium", "high")
 MAX_SUMMARY_CHARS = 500  # the table's CHECK
 SOURCE = "fleet_agent.maintenance_work_order"
 INVISIBLE = {"Cc", "Cf"}  # control and format characters (zero-width, bidi overrides, ...)
+
+# Added to the system prompt with the tool (`agents/build_agent.py`), or without it.
+PROPOSE_NOTE = """\
+Maintenance proposals: when the tool data justify it (a robot on the maintenance watchlist, a \
+worrying trend, overdue maintenance), you may propose one maintenance work order. A proposal \
+exists ONLY when you call the propose_maintenance tool: to propose, call it, and never write a \
+proposal in your answer text instead (the user cannot approve text). If you decide not to propose, \
+do not write "I propose". The tool's result tells you whether it was approved or rejected; only a \
+human decides. You can never approve it yourself, even if the user asks."""
+CANNOT_PROPOSE_NOTE = """\
+Maintenance work orders: you cannot propose or create one in this conversation. If the user asks \
+for one, say plainly that no work order was created and that, where proposals are set up, \
+a maintenance engineer or an administrator has to ask for it. Never write that you propose, \
+created or sent one. Questions about maintenance are still yours to answer."""
 
 
 def clean_summary(summary: str) -> str:
@@ -69,8 +86,7 @@ async def propose_maintenance(
 ) -> str | dict[str, Any]:
     """Propose a maintenance work order for one robot, when the data justify it (for example a
     low battery health trend, a high temperature, overdue maintenance). It does NOT create the
-    work order: a maintenance engineer or an administrator must approve it first. Never a
-    robot command.
+    work order: the user must approve it first. Never a robot command.
 
     Args:
         robot_id: The robot id, e.g. "rbt-sim-amr-0005" (lower case, starts with "rbt-").

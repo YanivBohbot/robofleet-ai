@@ -48,6 +48,8 @@ from ..prompts.loader import load_prompt
 from ..resilience.retry import model_retry_strategy
 from ..tools.mcp.mongodb import PROMPT_NOTE as MCP_PROMPT_NOTE
 from ..tools.registry import ALL_TOOLS, ALLOWED_TOOL_NAMES, allowed_tool_names, writing_tools
+from ..tools.sql.propose_maintenance import CANNOT_PROPOSE_NOTE, PROPOSE_NOTE
+from ..tools.state.user_preference import PREFERENCE_NOTE
 from .answer import ANSWER_TOOL_NAME, FleetAnswer
 from .approval_state import interrupt_state_ok, pending_approvals
 
@@ -60,10 +62,14 @@ NOT_JSON = "Value is not JSON serializable"
 TOOL_RESULT_RECEIVED = "Tool result received."
 
 
-def system_prompt(mcp_tools: Sequence[AgentTool]) -> str:
-    """The prompt file, plus the MongoDB note when its MCP tools are there."""
-    prompt = load_prompt(PROMPT_NAME)
-    return f"{prompt}\n\n{MCP_PROMPT_NOTE}" if mcp_tools else prompt
+def system_prompt(mcp_tools: Sequence[AgentTool], *, propose: bool, preferences: bool) -> str:
+    """The prompt file, plus the note of each optional tool this run is given."""
+    parts = [load_prompt(PROMPT_NAME), PROPOSE_NOTE if propose else CANNOT_PROPOSE_NOTE]
+    if preferences:
+        parts.append(PREFERENCE_NOTE)
+    if mcp_tools:
+        parts.append(MCP_PROMPT_NOTE)
+    return "\n\n".join(parts)
 
 
 def build_fleet_agent(
@@ -82,7 +88,7 @@ def build_fleet_agent(
         model=model,
         messages=history,
         tools=[*ALL_TOOLS, *writing, *mcp_tools],
-        system_prompt=system_prompt(mcp_tools),
+        system_prompt=system_prompt(mcp_tools, propose=propose, preferences=preferences),
         structured_output_model=FleetAnswer,
         callback_handler=None,
         context_manager=build_context_manager(
@@ -165,7 +171,7 @@ async def build_remembering_agent(
         _log.warning("memory snapshot has an unusable state: conversation reset")
         await session_manager.delete_session()
         agent = await asyncio.to_thread(build)
-    agent.system_prompt = system_prompt(mcp_tools)
+    agent.system_prompt = system_prompt(mcp_tools, propose=propose, preferences=preferences)
     while (
         agent.messages
         and agent.messages[-1]["role"] == "user"

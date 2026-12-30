@@ -180,7 +180,7 @@ def test_a_cut_answer_after_a_refused_access_check_consumes_the_proposal(tmp_pat
         [final_answer("Robot 4 is ok.")],
     )
     store = FakeWorkOrderStore()
-    backend = FakeBackend(tokens=(ALICE,))
+    backend = FakeBackend(tokens=(ALICE,), role="MAINTENANCE_ENGINEER")
     with agent_client(backend, model, memory_dir=str(tmp_path), work_orders=store) as client:
         pending = ask(client, "Robot 5 runs hot?").json()["needs_approval"]
         backend.forbidden_robots = {ROBOT}
