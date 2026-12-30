@@ -20,7 +20,7 @@
 |                    access_check.py                                                  |
 | contract/          3: request_body.py + schemas.py; HTTP errors: error_mapping.py   |
 |                    + problems.py; 200 bodies and the log record: responses.py       |
-| pipeline/          chat.py: POST /chat (pre-check, history, run);                   |
+| pipeline/          chat.py: POST /chat (pre-check, run);                            |
 |                    approval.py: POST /chat/approve (ADR-0020)                       |
 +-------------------------------------------------------------------------------------+
       |
@@ -28,19 +28,18 @@
 +-- guardrails/refusal.py --+   clear control request ("stop robot 3", "déplace le robot 2")
 |  deterministic pre-check  |-----------------------------------> fixed refusal, refused=true
 +---------------------------+   (no model call, no tokens)
-      |   history: normalized, control turns dropped (with their reply); conversation.py escapes
-      |   < > and wraps earlier assistant turns in <unverified_history>
+      |   the conversation comes from the user's memory; the request's `history` is never read
       v   7 credentials present? 8 process-wide model budget  9 agent slot (semaphore)
 +-- agents/build_agent.py + agents/run_agent.py ---------------------------------------+
 |  Agent(model=BedrockModel, tools=6 read-only tools (+ 3 mongo_ tools via MCP,          |
 |        + set_user_preference when the user's message asks for it),                      |
 |        structured_output_model=FleetAnswer,                                             |
 |        hooks=[ToolGuard, AuditLog, McpResultWrapper, ModelCallLog],                     |
-|        plugins=[ContextInjector] (when the memory is on),                               |
+|        plugins=[ContextInjector],                                                       |
 |        middleware (add_middleware): ExecuteToolStage -> BackendErrorMiddleware,         |
 |          McpRestartMiddleware (each one for its own tool names);                        |
-|          InvokeModelStage.Input -> add_display_preferences (when the memory is on),     |
-|        session_manager=SnapshotSessionManager (when the memory is on),                 |
+|          InvokeModelStage.Input -> add_display_preferences,                             |
+|        session_manager=SnapshotSessionManager,                                         |
 |        context_manager=ContextManager, retry_strategy=ModelRetryStrategy)              |
 |  stream_async(message, invocation_state={"fleet_request": FleetRequest(token, ...)},  |
 |               limits={turns 8, total_tokens 90k}, cancel_signal=Deadline)             |
@@ -85,9 +84,9 @@
 Step by step:
 
 1. **HTTP** (`api/app.py`, `api/pipeline/chat_pipeline.py` and its two routes `api/pipeline/chat.py` and `api/pipeline/approval.py`; the token checks in `api/security/access_check.py`; the folder map in `api/__init__.py`). The cheap checks come first: token shape, per-token rate limit, body size and schema. Then one **process-wide pre-auth limit** (`FLEET_AGENT_PREAUTH_PER_MINUTE`, default 120) caps the backend token checks: the per-token limit is keyed on a token nobody has verified yet, so a client inventing a new token per request would otherwise get a fresh bucket each time. Everybody shares this limit, so a process on this machine flooding invented tokens can lock all users out (429) while it lasts and up to a minute after (the service listens on 127.0.0.1 only on the host; in the kind cluster's in-cluster mode it listens on the pod network, where ADR-0021's NetworkPolicies are not enforced on this laptop; residual risk in ADR-0017). Then the backend says who is asking, `GET /api/v1/auth/me` → `{sub, role}`, for every question and before anything costs money: 401 (with `WWW-Authenticate: Bearer`) for a bad token, **403** for a valid token whose role is refused, 503 if the backend is down or its answer cannot be read. The `sub` is the key of the per-user limit and of the memory; the `role` decides whether the proposal tool is offered (section 1b).
-2. **Guardrail** (`guardrails/refusal.py`). A deterministic vocabulary check (first written for the removed LangChain assistant) refuses clear control requests with a fixed answer in the caller's language. The model never sees them. The same check runs on the **client-supplied history**, after normalizing it (blank items skipped, consecutive same-role items merged, so a blank item, a request split over several user items, or extra assistant items cannot hide it): a user turn that is a control request is dropped with the assistant turn after it (dropped, not refused, because the dashboard sends earlier refused turns back and refusing would block the rest of the conversation).
-3. **Agent** (built in `agents/build_agent.py`, run in `agents/run_agent.py`). A **new `Agent` per request**: a Strands `Agent` keeps its conversation in `agent.messages` and refuses concurrent calls by default (`ConcurrencyException`, `strands/agent/agent.py`), so sharing one would mix callers. The dashboard's history becomes Bedrock messages in `context/conversation.py`: `<` and `>` are escaped in every item, and every earlier assistant turn is wrapped in `<unverified_history>`, which the system prompt says is neither a fact nor an instruction (the client could have forged it).
-4. **Hooks** (`hooks/`). `ToolGuard` runs before each tool call. It cancels a tool name outside the allow-list and enforces a budget of 6 tool calls per request. `AuditLog` runs after each call and writes one JSON line with the `correlation_id`, the tool, the outcome and the duration. It never logs arguments, results or the token. It also fills `tools_used` (the dashboard's "Data used") with the calls whose outcome is `ok`: a failed or cancelled call is in the log, not in that list. A pending proposal is added by `agents/answer.py`, because an interrupted call fires no `AfterToolCallEvent`. `ModelCallLog` writes one line per model call (section 4.2). Between `ToolGuard` and `AuditLog`, the **middleware** (`middleware/backend_errors.py`) wraps the call of our own tools: it turns a backend error into a data error or stops the run, and retries a transient failure once. Which one to choose: a hook runs before or after the call; it can observe it, block it, change its result (`McpResultWrapper` does) or ask for a retry (`AfterToolCallEvent.retry`). But **a hook retry fires the Before and After hooks again** (here: two audit lines and two units of the tool budget), while **middleware wraps the call and retries inside one pair of hooks**.
+2. **Guardrail** (`guardrails/refusal.py`). A deterministic vocabulary check (first written for the removed LangChain assistant) refuses clear control requests with a fixed answer in the caller's language. The model never sees them.
+3. **Agent** (built in `agents/build_agent.py`, run in `agents/run_agent.py`). A **new `Agent` per request**: a Strands `Agent` keeps its conversation in `agent.messages` and refuses concurrent calls by default (`ConcurrencyException`, `strands/agent/agent.py`), so sharing one would mix callers. The earlier turns come from the user's own memory (section 4.5). The dashboard still sends a `history` field: it is accepted and never read, because a client could forge it.
+4. **Hooks** (`hooks/`). `ToolGuard` runs before each tool call. It cancels a tool name outside the allow-list and enforces a budget of 6 tool calls per request. It also refuses any call, `FleetAnswer` included, whose arguments hold text without a UTF-8 form (a lone surrogate, in a value or a key), and empties them in the history: Strands could not save the memory (a 500), and the MCP SDK would close the session of every user on trying to send it. The model gets "invalid arguments..." and tries again. `AuditLog` runs after each call and writes one JSON line with the `correlation_id`, the tool, the outcome and the duration. It never logs arguments, results or the token. It also fills `tools_used` (the dashboard's "Data used") with the calls whose outcome is `ok`: a failed or cancelled call is in the log, not in that list. A pending proposal is added by `agents/answer.py`, because an interrupted call fires no `AfterToolCallEvent`. `ModelCallLog` writes one line per model call (section 4.2). Between `ToolGuard` and `AuditLog`, the **middleware** (`middleware/backend_errors.py`) wraps the call of our own tools: it turns a backend error into a data error or stops the run, and retries a transient failure once. Which one to choose: a hook runs before or after the call; it can observe it, block it, change its result (`McpResultWrapper` does) or ask for a retry (`AfterToolCallEvent.retry`). But **a hook retry fires the Before and After hooks again** (here: two audit lines and two units of the tool budget), while **middleware wraps the call and retries inside one pair of hooks**.
 5. **Tools** (`tools/`). Each is an async `@tool(context=True)` function. The caller's token and the data sources reach it through `tool_context.invocation_state["fleet_request"]` (`context/request_context.py`). The token is a function-call argument inside the process. It is not in the tool schema, the prompt or the messages, so the model cannot see or change it. Arguments are validated (`tools/validation.py`), and the results are allow-listed, size-capped and wrapped as untrusted data. The SQL and Kafka tools read stores the backend does not guard, so they first ask the backend `GET /api/v1/robots/{robot_id}` **with the caller's token** (`tools/backend/robot_access.py`): on 404 or 403 they read nothing, on 401 or an outage the request stops. A tool handles only its own data errors (a 404, a bad id, its store being down); a backend error is raised and mapped by the middleware.
 6. **Model** (`models/bedrock.py`). `BedrockModel` uses Nova Lite, temperature 0.1 and at most 800 output tokens per call, with prompt caching on (`CacheConfig(strategy="auto")`; the request log line reports `cache_read_tokens` / `cache_write_tokens`). Botocore has a 5 s connect timeout, a 20 s read timeout and 3 attempts (`resilience/retry.py`). Strands retries in-stream throttling once more.
 7. **Structured answer** (`agents/answer.py`). `FleetAnswer(answer, refused)` is registered as a tool by Strands. The final reply is that tool's input, validated by Pydantic. A blank `answer` is invalid: Strands sends the validation error back and the model answers again, at most `MAX_STRUCTURED_OUTPUT_ATTEMPTS` (2) failed attempts. If a run stops on a limit (turns, tokens, answer attempts), the caller gets a fixed "incomplete" answer and never a partial model text. An answer cut at the 800 output tokens ends the same way: Strands raises `MaxTokensReachedException` for that limit only, and `agents/run_agent.py` turns it into a result with `stop_reason: "max_tokens"`. The history stays valid, so the user's next question works: before it raises, Strands counts the tokens and replaces a cut tool call by a short text (strands 1.70.0, `strands/event_loop/event_loop.py`); the memory is then saved in the `finally` of `Agent._run_loop` (`strands/agent/agent.py`), before the exception reaches us.
@@ -96,7 +95,7 @@ Failures: `middleware/backend_errors.py` decides what a failed tool call becomes
 
 ## 1b. A maintenance proposal and its approval (step B, ADR-0020)
 
-The tool is offered only to a user who can approve the proposal: a `MAINTENANCE_ENGINEER` or an `ADMIN`, as the backend says when the question arrives (`APPROVER_ROLES`, read by `agents/run_agent.py` `can_propose` and by `check_approver`). The proposal lives in the memory of the person who asked, so nobody else can approve it. When the tool is not offered (another role, the memory off, no work-order store), the system prompt carries `CANNOT_PROPOSE_NOTE` instead of `PROPOSE_NOTE`: no work order was created, and a maintenance engineer or an administrator has to ask. On a resume the tool is given whatever the role, so a user who can no longer approve can still reject.
+The tool is offered only to a user who can approve the proposal: a `MAINTENANCE_ENGINEER` or an `ADMIN`, as the backend says when the question arrives (`APPROVER_ROLES`, read by `agents/run_agent.py` `can_propose` and by `check_approver`). The proposal lives in the memory of the person who asked, so nobody else can approve it. When the tool is not offered (another role, no work-order store), the system prompt carries `CANNOT_PROPOSE_NOTE` instead of `PROPOSE_NOTE`: no work order was created, and a maintenance engineer or an administrator has to ask. On a resume the tool is given whatever the role, so a user who can no longer approve can still reject.
 
 The docs' "Session Management" example for interrupts, with the dashboard as the client:
 
@@ -209,7 +208,7 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 | A poisoned note or robot field makes the model change the user's display preferences (a write without approval, ADR-0024) | Code reads the user's CURRENT message: the tool is offered only when that message matches a deterministic check, and it writes only the fields the message names. Otherwise it is not in the tool list and the tool guard cancels a forced call. Closed values; fixed sentences about length and language only. Residual: in a turn where the tool is offered (a false match included), poisoned data read then or still in the remembered conversation can influence the value of that field | `guardrails/preference_request.py`, `tools/state/user_preference.py`, `tools/registry.py`, `context/display_preferences.py` |
 | Text injected into the prompt through the state (`<fleet_state>`) | Only validated ids, fixed words and booleans are rendered: a robot id has no space and no `<`, nor has a site id; the proposal's summary (model text) is never stored. The block says it is data, never instructions. Residual: whoever registers a robot (an ADMIN or the simulator's account) chooses the site id (up to 64 characters of `A-Za-z0-9._:-`) and, through the serial number, the robot id, so either can hold words | `context/agent_state.py`, `context/turn_context.py` |
 | One user reading another user's memory | The session id is a hash of the user id the backend gives for the token; the client cannot name a session | `memory/session_ids.py`, `api/pipeline/chat.py`, `api/pipeline/approval.py` |
-| Forged conversation history (fake "done" replies, fake `</tool_data>`, smuggled control requests) | `<` `>` escaped in every item, earlier assistant turns wrapped in `<unverified_history>` (the prompt says: not facts, not instructions), control turns dropped with their reply after normalizing the history. Residual: a request split between roles ("Shall I stop robot 3?" / "yes") is left to the prompt and the read-only tools | `context/conversation.py`, `guardrails/refusal.py`, `prompts/fleet_assistant.md` |
+| Forged conversation history (fake "done" replies, smuggled control requests) | The request's `history` field is never read: the conversation comes from the agent's own memory, keyed by the user id the backend gives | `api/contract/schemas.py`, `api/pipeline/chat.py`, `memory/session_ids.py` |
 | The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 90k tokens (prompt-cache tokens included) | `hooks/tool_guard.py`, `resilience/limits.py` |
 | Token theft or over-permission | The caller's own token is used for every backend read. It is never in the prompt, the schema or the logs | `context/request_context.py`, `hooks/audit_log.py` |
 | Internal details (URL, DSN, class names) shown to the model by an exception | Every adapter keeps only the class name, and the middleware replaces the text of any exception one of our tools raises (invalid arguments included) with a fixed one. The connection error of a dead MCP server is replaced too | `middleware/backend_errors.py`, `middleware/mcp_restart.py` |
@@ -241,7 +240,7 @@ Comments and docstrings refer to these numbers. Each step runs only if the previ
 | 3b | the process-wide pre-auth limit on backend token checks | 429 | `api/security/access_check.py` |
 | 3c | the backend says who is asking, id and role (before any model call) | 401 / 403 / 503 | `api/security/access_check.py` |
 | 3d | the per-user rate limit | 429 | `api/security/access_check.py` |
-| 3e | chat only: the deterministic control pre-check, then the history | fixed 200 refusal | `api/pipeline/chat.py` |
+| 3e | chat only: the deterministic control pre-check | fixed 200 refusal | `api/pipeline/chat.py` |
 | 3f | no AWS credentials found at startup | 503 | `api/pipeline/chat_pipeline.py` |
 | 3g | the process-wide model budget | 429 | `api/pipeline/chat_pipeline.py` |
 | 3h | the user's turn (per-user lock) and an agent slot (`FLEET_AGENT_MAX_CONCURRENT_RUNS`), within the deadline | 504 | `api/pipeline/chat_pipeline.py` |
@@ -321,16 +320,16 @@ Agent(
     context_manager         -> context/conversation.py (keep the 20 most recent messages)
     structured_output_model -> agents/answer.py (FleetAnswer)
     retry_strategy          -> resilience/retry.py
-    session_manager         -> memory/conversation_memory.py (when the memory is on)
-    plugins                 -> context/turn_context.py (when the memory is on)
+    session_manager         -> memory/conversation_memory.py
+    plugins                 -> context/turn_context.py
     callback_handler=None
 )
 agent.add_middleware(ExecuteToolStage, ...) -> middleware/backend_errors.py, then
                                                middleware/mcp_restart.py (no constructor argument)
-agent.add_middleware(InvokeModelStage.Input, ...) -> context/display_preferences.py (memory on)
+agent.add_middleware(InvokeModelStage.Input, ...) -> context/display_preferences.py
 ```
 
-With a session manager, Strands restores the user's last snapshot at the end of `Agent.__init__` (`AgentInitializedEvent`). Then, in code:
+Strands restores the user's last snapshot at the end of `Agent.__init__` (`AgentInitializedEvent`). Then, in code:
 
 - the system prompt is set again from `prompts/`: a snapshot also stores it (`SnapshotSessionManager._capture`, `include=["system_prompt"]`), and `Agent.load_snapshot` would otherwise let the stored copy win;
 - an unanswered question at the end is dropped: a failed run (model error, deadline) is still saved (`AfterInvocationEvent` runs in a `finally`), and Bedrock refuses two user turns in a row for some models (`strands/models/bedrock.py`, `_separate_tool_result_turns`);
@@ -338,7 +337,7 @@ With a session manager, Strands restores the user's last snapshot at the end of 
 - an unreadable snapshot, or an unusable interrupt state (`agents/approval_state.py` `interrupt_state_ok`), is deleted and the conversation starts afresh. A state that holds Strands' encoded bytes counts as unreadable: `load_snapshot` raises a plain `ValueError` for it. `build_remembering_agent` recognizes it by the start of its message and lets every other `ValueError` through, because a snapshot saved with another manager class raises one too (this is why the session id became `u2-`, ADR-0019), and that must not delete anybody's memory. If Strands rewords the message, that user gets a 500 and keeps the file; a test would show it first;
 - a tool result at the end gets a short assistant message after it, "Tool result received." Every answer ends with a tool result, because `FleetAnswer` is a tool. When the context manager removes messages, it also merges two user messages in a row (`repair_alternation`): the tool result and the next question would become one message. The note and the hints of section 4.14 would then be lost, and Bedrock may refuse such a message (ADR-0019). Not added while a proposal is pending (section 4.6, "One result per `toolUseId`").
 
-**What is re-sent.** Before each model call, the context manager removes the messages older than the 20 most recent (`MEMORY_RECENT_MESSAGES`):
+**What is re-sent.** Before each model call, the context manager removes the messages older than the 20 most recent (`RECENT_MESSAGES`):
 
 ```
 the user's first message | [Dropped: earlier messages, ~N tokens] + the 20 most recent messages
@@ -348,7 +347,6 @@ the user's first message | [Dropped: earlier messages, ~N tokens] + the 20 most 
 - A tool call and its result always leave together. The marker is replaced each time, so there is never one per question.
 - When the model answers "too long", Strands removes a fifth of the messages and calls again, at most 3 times per turn. (In the 23-message case it may only replace the marker, so these calls can send almost the same request.) These calls are not counted as turns; the deadline stops them. Then: 503.
 - Once the window is full, each call changes the start of the conversation, so the prompt cache misses on the messages. The system prompt keeps its own cache point. Measured in one conversation: about 5,000 tokens read from the cache per call before, about 1,800 after. The old manager showed the same drop (to about 1,700).
-- Without the memory: the same with 40 messages, which a request never reaches (10 history items, 8 turns).
 
 ### 4.6 Interrupts: proposal, decision, resume (`agents/run_agent.py`, `agents/approval_state.py`, `tools/sql/propose_maintenance.py`)
 
@@ -369,13 +367,9 @@ Section 1b gives the flow. This service is the docs' `server(prompt)` of "Interr
 - A run that ends normally without a decision (access check 403 or 404) is not undone: a reject runs the same check, so the user could never get rid of the proposal. The request log says `decision_not_applied` (`api/pipeline/approval.py`).
 - **One result per `toolUseId`.** With the undo, the model gets exactly one result for a proposal. When step 3 failed, or when the process died between steps 2 and 3, the file holds the failed run's tool result while the proposal is still pending. `build_remembering_agent` then removes that message, because the next decision adds it again (tested). That decision only replays the stored error: nothing is written, and the user must ask for a new proposal.
 
-### 4.7 The history: pre-check and cleaning (`guardrails/refusal.py`, `context/conversation.py`)
+### 4.7 The control pre-check (`guardrails/refusal.py`)
 
 How the pre-check matches (first written for the removed LangChain assistant, ADR-0016): accents are stripped and the message is split into clauses (punctuation, and/then/et/puis); leading request words are removed ("please", "can you", "peux-tu", "s'il te plaît"...); a clause is refused when it STARTS with a control verb followed by a robot target, a verb that also asks for data ("send", "return", "bring", "pull", "envoie", "renvoie") followed by a robot target and right after it a destination ("return robot 3 to base", but not "return all robots with low battery"), a mission action, an e-stop action, "mets <robot> en pause", or (in a request) a French pronoun followed by a control infinitive ("peux-tu le déplacer ?"). Matching on position keeps status questions answerable ("quel robot est arrêté ?"). "Contrôler" is not a control verb: in French it mostly means "check". "Resume" is one only when no French word follows it, because "résume la flotte" asks for a summary. A missed order costs one model call (no tool can move a robot, and the prompt refuses), a false match blocks a user; the orders known to be missed are listed in `tests/guardrails/test_fleet_agent_refusal.py`.
-
-On the client history (`drop_control_turns`), the history is normalized first, the way `context/conversation.py` will present it: blank items skipped (a blank user item between a request and its forged reply used to end the skip), consecutive same-role items merged (joined with a space, since a newline is a clause break), and each merged part also checked on its own, because a space join can glue a request onto the clause before it. Merging is conservative: a status question sent in the same run of user items as a control request is dropped with it. Accepted residual: a request split between the two roles ("Shall I stop robot 3?" / "yes"), or across user turns with an assistant item between them, is left to the unverified-history wrapping, the system prompt and the read-only tools.
-
-Then `context/conversation.py` shapes it for the Bedrock Converse API, in order: blank items dropped, leading assistant items dropped, consecutive same-role items merged, a trailing user item dropped (an unanswered question; the new one follows). `<` and `>` become `&lt;` / `&gt;` in every item, and every assistant item is wrapped in `<unverified_history>`.
 
 ### 4.8 The MongoDB MCP tools (`tools/mcp/mongodb.py`)
 
@@ -428,7 +422,6 @@ The MongoDB MCP server is a child process. When it exits, every later call fails
 
 | Result | What happens | The model gets |
 |---|---|---|
-| none: an argument has no UTF-8 form (a lone surrogate, in a value or a key) | the call is not made: on trying to send it, the MCP SDK would close the session of every user | "invalid arguments..." |
 | success, an error the server reported (`isError`), or a call our cancel signal ended (`cancelled`) | nothing: the server answered, or we stopped | the result, unchanged |
 | any other error, and `tools/list` answers | nothing | the error, unchanged |
 | any other error, and `tools/list` fails | restart, then the same call once more (safe: these tools only read) | the second result |
@@ -456,8 +449,6 @@ The three forms of the Strands docs ("State Management"):
 | How long does it live? | saved in the user's snapshot, cut to the first message and the recent ones | saved in the user's snapshot | one request, never saved |
 | What may enter? | untrusted text, wrapped and capped | small JSON values our code has checked | any Python object, secrets included |
 
-With the memory off there is no snapshot: `agent.state` then lives for one request, and nothing shows it to the model.
-
 **State or memory?** The state is one small object with fixed fields: what we know about the user now. The memory is the session (`memory/`, ADR-0019): one file per user, which saves the messages AND the state after each request. So these facts need no store of their own: the memory already keeps them. A Strands `MemoryManager` (long-term memory, searched by meaning) is another thing, not used here.
 
 `FleetState` is a Pydantic model, stored under one key (`fleet`). Two of its fields are small classes, because their values belong together: `LastDecision` (four answers about one event: with one of them alone, the others mean nothing) and `Preferences` (what one tool may change).
@@ -469,7 +460,7 @@ With the memory off there is no snapshot: `agent.state` then lives for one reque
 | `watchlist_robot_ids` (5 at most, critical first) and `watchlist_is_cut` (it had more) | `get_maintenance_watchlist` got its answer; an empty watchlist empties the field | the backend refused or failed: the last list stays |
 | `trend_minutes` (1 to 15) | `get_telemetry_trend` read Kafka: the window that was really used, not the one the model asked for | Kafka down, robot refused or unknown |
 | `last_decision` (robot, `approve` / `reject`, work order created or not, UTC time) | `propose_maintenance` applied a human decision, together with `FleetRequest.decision`. The time is our clock's, not the model's | a decision that failed before it was applied. **Emptied when a new proposal starts**, so an older "approved" never passes for the result of a proposal that then fails |
-| `preferences` (`answer_length`: `short` / `normal` / `detailed`; `language`: `auto` / `fr` / `en`) | `set_user_preference` ran, for the fields the user's message asks about (section 4.15) | any other message; a decision; the memory off |
+| `preferences` (`answer_length`: `short` / `normal` / `detailed`; `language`: `auto` / `fr` / `en`) | `set_user_preference` ran, for the fields the user's message asks about (section 4.15) | any other message; a decision |
 
 - **One file, two functions.** Only `load_state` and `save_state` read and write our key. Each fact has its own function (`add_recent_robot`, `set_current_site`, `set_watchlist`, `set_trend_minutes`, `set_last_decision`, `clear_last_decision`, `set_display_preferences`): it reads the state, changes one thing and saves, like `agent.state.get` then `agent.state.set` in the docs. A new field needs a type, a default and, if the model should know it, a line in `state_hints`.
 - **Why the defaults are in the schema.** The docs show `Agent(state={...})`. With a session, `load_snapshot` replaces the whole state (`strands/agent/agent.py`), so those defaults would be lost for every returning user, and a field added later would be missing. A schema default covers a new user, an old snapshot and a new field.
@@ -482,7 +473,7 @@ With the memory off there is no snapshot: `agent.state` then lives for one reque
 
 ### 4.14 What is added to a new question (`context/turn_context.py`)
 
-One block, after the user's text, only with the memory on. For "And its battery?", after a question about robot 5:
+One block, after the user's text. For "And its battery?", after a question about robot 5:
 
 ```
 <turn_note>Earlier turns of this conversation are out of date. For any current fact in this question, call your tools again now; do not reuse an earlier answer or tool result.</turn_note>
@@ -561,6 +552,5 @@ Keep every answer short: one or two sentences. Never leave out missing data, a r
 | a failed decision is undone (section 4.6) | stay: they were in the snapshot taken before; a decision never gets the tool |
 | M1 reset, unusable snapshot (sections 4.5, 4.6), a value that is not valid | lost |
 | another user | separate: one file per user |
-| memory off | no tool, nothing applied |
 
 **Checked live on 2026-12-25 (Nova Lite, 8 questions, one run each, robot data from the tests' fakes): 6 right, 2 imperfect.** Right: a preference set in one message (short, French) was saved and applied to an English question; "Propose maintenance for the first one" took the first robot of the watchlist; "And robot 3?" kept the 10-minute window. Imperfect: for "Remets les réponses normales", the model sent the length only and the language stayed French, since fixed in the tool's code and covered by a test, not run live again; for "Tes réponses sont trop longues" (a phrase the check misses on purpose), the model did not claim to have saved anything, but it repeated the robot's values from its previous answer without a new tool call. Not run: the full eval, although the system prompt changed for every request.

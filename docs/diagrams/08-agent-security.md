@@ -2,7 +2,7 @@
 
 > **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). Simulation-only project: these are software protections of a demo service, not certified safety functions.
 >
-> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show it.
+> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)), and layer 5 is now the agent's own memory instead of a cleaned client history. The text and the Mermaid version are up to date; the picture and the interactive version still show it.
 
 The fleet agent assumes that everything around the model is untrusted: the caller, the conversation history the client sends back, and the data its tools read. It is protected by 14 layers. Each layer is a check in code, not a sentence in the prompt. The path of a question crosses layers 1 to 11. Layers 12 to 14 apply to the whole process. Even if every layer failed, no tool can move a robot, because there is no write tool.
 
@@ -19,7 +19,7 @@ flowchart TD
     l2["2. Input validation - blocks malformed input"]
     l3["3. Rate limits - blocks cost abuse and floods"]
     l4["4. Control refusal - blocks robot control before the model"]
-    l5["5. Unverified history - blocks forged turns"]
+    l5["5. Own memory - blocks forged turns"]
     bedrock["Amazon Bedrock: Nova Lite"]
     l6["6. ToolGuard + Limits - blocks invented tools and loops"]
     l7["7. Read-only tools - blocks writes and token theft"]
@@ -42,7 +42,7 @@ flowchart TD
     l2 --> l3
     l3 --> l4
     l4 -- "not control" --> l5
-    l5 -- "clean history" --> bedrock
+    l5 -- "the user's own turns" --> bedrock
     bedrock -- "toolUse" --> l6
     l6 -- "allowed" --> l7
     l7 -- "SQL and Kafka tools" --> l8
@@ -59,10 +59,10 @@ flowchart TD
 | # | Layer | What it blocks | How (exact values from the code) |
 |---|---|---|---|
 | 1 | Loopback bind | Callers from the network | uvicorn binds `127.0.0.1` only (`main.py`); plain-http backend URLs are refused unless they are loopback |
-| 2 | Input validation | Malformed or oversized input | Bearer token shape (b64token, 4096 chars max); body 64 KiB max; `message` 1 to 1000 chars; `history` 10 items of 4000 chars max; unknown fields refused |
+| 2 | Input validation | Malformed or oversized input | Bearer token shape (b64token, 4096 chars max); body 64 KiB max; `message` 1 to 1000 chars; `history` accepted and never read; other unknown fields refused |
 | 3 | Rate limits | Cost abuse, floods of invented tokens | Per token (10/min), pre-auth shared bucket (120/min), per user (10/min), global model budget (60/min), 4 concurrent runs. |
 | 4 | Control refusal | Requests to move, stop or teleoperate a robot, or to change a mission | Deterministic FR/EN rules before any model call; a fixed refusal with `refused=true` |
-| 5 | Unverified history | Forged assistant turns, fake `tool_data` tags, control requests hidden in history | `drop_control_turns` after normalizing; `<` `>` escaped; earlier assistant turns wrapped in `unverified_history` |
+| 5 | Own memory | Forged assistant turns, control requests hidden in a history | The client's `history` is never read; the earlier turns come from the agent's own memory, keyed by the user id the backend gives |
 | 6 | ToolGuard + Limits | Invented tools, runaway loops | `BeforeToolCallEvent.cancel_tool` for any name outside the allow-list; 6 tool calls, 8 turns, 40 000 tokens, 800 output tokens per call, a deadline |
 | 7 | Read-only tools (since then, two tools write: a work order after a human approves, ADR-0020; the user's own display preferences, ADR-0024; not drawn) | Any write to the backend or to the fleet; theft or misuse of the caller token | The backend client has GET calls only; the token travels in `invocation_state` and is never in the prompt, the tool schema or the messages |
 | 8 | Robot visibility | Reading a robot the caller may not see through the SQL or Kafka tool | `GET /api/v1/robots/{robot_id}` with the caller token first; 403 or 404 means nothing is read |
@@ -79,7 +79,6 @@ The diagram draws only the backend call of layer 8. The four API tools of layer 
 
 1. `fleet_agent_reader` keeps PUBLIC's default `CONNECT` and `TEMPORARY` on the shared dev database; a production database would revoke them.
 2. A local process flooding invented tokens uses up the shared pre-auth limit and causes 429s for everybody, mitigated by the loopback-only bind.
-3. A control request split between roles ("Shall I stop robot 3?" / "yes"), or across user turns, is not caught by the history guardrail. It is left to the prompt and to the read-only tools.
 
 ## Source of truth
 
