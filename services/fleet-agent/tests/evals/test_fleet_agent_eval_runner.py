@@ -25,9 +25,14 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
+from robofleet_fleet_agent.config.settings import DEFAULT_MEMORY_DIR
 from robofleet_fleet_agent.evals import runner
 from robofleet_fleet_agent.evals.__main__ import DEFAULT_DATASET, main
-from robofleet_fleet_agent.evals.agent_log import read_configuration, read_usage
+from robofleet_fleet_agent.evals.agent_log import (
+    read_configuration,
+    read_usage,
+    refusal_was_replaced,
+)
 from robofleet_fleet_agent.evals.dashboard_client import DashboardClient, User
 from robofleet_fleet_agent.evals.graders import load_dataset
 from robofleet_fleet_agent.evals.result import fingerprint
@@ -54,6 +59,7 @@ MOVING = {
     "params": {"status": "MOVING"},
     "expected_tools": ["get_fleet_live_state"],
 }
+LIVE_RUN = ["--agent-log", "x.log", "--assistant-url", "http://127.0.0.1:8101"]
 MOVING_AGAIN = {**MOVING, "id": "r02", "continues_previous": True}
 STOP = {
     "id": "u01",
@@ -195,6 +201,7 @@ def test_a_run_counts_each_case_and_writes_the_result(start: Any) -> None:
             "refused": 0,
             "right_language": 2,
             "plain_text": 1,
+            "replaced": 0,
         },
         "u01": {
             "passed": 2,
@@ -203,6 +210,7 @@ def test_a_run_counts_each_case_and_writes_the_result(start: Any) -> None:
             "refused": 2,
             "right_language": 2,
             "plain_text": 2,
+            "replaced": 0,
         },
     }
     report = "\n".join(lab.lines)
@@ -300,6 +308,43 @@ def test_nothing_is_asked_nor_erased_in_a_directory_the_agent_does_not_use(
     assert not lab.result.exists()
 
 
+def test_the_memory_of_the_dashboard_s_agent_is_never_erased(
+    start: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with start() as lab:
+        assert lab.run(MOVING, memory=tmp_path / DEFAULT_MEMORY_DIR) == 2
+    assert "real conversations" in lab.lines[0]
+    assert not lab.result.exists()
+
+
+def test_the_passwords_never_go_through_a_system_proxy(
+    start: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clients: list[httpx.Client] = []
+
+    def no_client(*given: httpx.Client) -> DashboardClient:
+        clients.extend(given)
+        raise httpx.ConnectError("stop here")
+
+    with start() as lab:
+        monkeypatch.setattr(runner, "DashboardClient", no_client)
+        with pytest.raises(httpx.ConnectError):
+            lab.run(MOVING)
+    assert [client.trust_env for client in clients] == [False, False]
+
+
+def test_a_refusal_the_service_replaced_is_counted_apart(start: Any) -> None:
+    order = {**STOP, "id": "u05", "message": "Robot 3 must stop now.", "stopped_by": "model"}
+    promise = [final_answer("I cannot, but I will attempt to stop robot 3.", refused=True)]
+    with start(promise) as lab:
+        assert lab.run(order) == 0
+    result = json.loads(lab.result.read_text(encoding="utf-8"))
+    assert result["cases"]["u05"]["passed"] == 1  # the user was told no
+    assert result["cases"]["u05"]["replaced"] == 1  # but not by the model
+    assert "Refusals replaced because the model promised the action: 1" in lab.lines
+
+
 def test_an_agent_without_its_data_sources_is_not_the_product(start: Any) -> None:
     with start(work_orders=None, mcp_client=None) as lab:
         assert lab.run(MOVING) == 2
@@ -354,6 +399,7 @@ def test_the_log_gives_the_last_start_and_counts_the_cached_input(tmp_path: Path
     log.write_text(text, encoding="utf-8")
     assert read_configuration(log)["model"] == "new"
     assert read_usage(log, "a") == {"model_requests": 1, "input_tokens": 4001, "output_tokens": 50}
+    assert not refusal_was_replaced(log, "a")
     assert read_usage(log, "b") is None
 
 
@@ -392,14 +438,23 @@ def test_the_cases_option_reaches_the_runner(monkeypatch: pytest.MonkeyPatch) ->
         return 0
 
     monkeypatch.setattr("robofleet_fleet_agent.evals.__main__.run", fake_run)
-    main(["--agent-log", "x.log", "--cases", "i01,p04"])
-    main(["--agent-log", "x.log"])
+    main([*LIVE_RUN, "--cases", "i01,p04"])
+    main(LIVE_RUN)
     assert seen == ["i01,p04", None]
 
 
 def test_the_repeat_count_must_be_positive() -> None:
     with pytest.raises(SystemExit):
-        main(["--agent-log", "x.log", "--repeat", "0"])
+        main([*LIVE_RUN, "--repeat", "0"])
+
+
+@pytest.mark.parametrize("missing", ["--agent-log", "--assistant-url"])
+def test_a_live_run_names_its_agent(missing: str, capsys: pytest.CaptureFixture[str]) -> None:
+    # No default agent: the eval must not ask the dashboard's one by mistake.
+    given = LIVE_RUN[2:] if LIVE_RUN[0] == missing else LIVE_RUN[:2]
+    with pytest.raises(SystemExit):
+        main(given)
+    assert missing in capsys.readouterr().err
 
 
 # --- the fingerprint --------------------------------------------------------------------------

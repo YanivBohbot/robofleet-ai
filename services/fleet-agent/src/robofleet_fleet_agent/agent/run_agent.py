@@ -207,4 +207,4 @@ async def _run(
         raise request.failure
     if result.stop_reason == "cancelled" and deadline.expired:
         raise AgentDeadlineExceededError()
-    return answer_from_result(result, request.tools_used, language_of)
+    return answer_from_result(result, request, language_of)

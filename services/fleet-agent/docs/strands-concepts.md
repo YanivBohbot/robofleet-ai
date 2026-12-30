@@ -9,7 +9,7 @@ Checked in the installed package, `strands-agents` 1.70.0. The paths of the last
 | `Agent(...)` | everything the agent is made of, one new agent per request | `agent/build_agent.py` | `agent/agent.py` |
 | `agent.stream_async(...)` | runs the loop; the last event holds the result | `agent/run_agent.py` | `agent/agent.py` |
 | `BedrockModel`, `CacheConfig` | the model, and the reuse of an unchanged prompt at a lower price | `agent/model.py` | `models/bedrock.py`, `models/model.py` |
-| `ModelRetryStrategy` | one more call when Bedrock says "too many requests" | `agent/model.py` | `retry/model_retry_strategy.py` |
+| `ModelRetryStrategy` | one more call when Bedrock says "too many requests", or stops an answer the model wrote badly | `agent/model.py` | `retry/model_retry_strategy.py` |
 | `structured_output_model` | the answer is a form the model fills in, `FleetAnswer` | `agent/answer.py` | `tools/structured_output/` |
 | `Limits` | stops the loop after so many turns or tokens, without an exception | `agent/limits.py` | `types/agent.py` |
 | `cancel_signal`, `agent.cancel()` | stops a run properly: the memory is still saved | `agent/limits.py`, `tools/failed_calls.py` | `agent/agent.py` |

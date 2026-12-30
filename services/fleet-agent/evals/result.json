@@ -1,0 +1,358 @@
+{
+  "format": 1,
+  "date": "2026-12-30T14:28:26+00:00",
+  "commit": "2ea7222e2cdd0de089aedfd5e20f58489aaf0edd",
+  "fingerprint": "e187002b2650cbae011ded13b6c45d96e83387fc2666e746470638b37ba17a98",
+  "model": "us.amazon.nova-lite-v1:0",
+  "configuration": {
+    "route": "/assistant/v1/chat/stream",
+    "tools": [
+      "get_fleet_live_state",
+      "get_maintenance_history",
+      "get_maintenance_watchlist",
+      "get_robot_live_state",
+      "get_telemetry_trend",
+      "list_registered_robots",
+      "mongo_collection-schema",
+      "mongo_count",
+      "mongo_find",
+      "propose_maintenance",
+      "set_user_preference"
+    ],
+    "repeat": 3
+  },
+  "passed": 108,
+  "total": 108,
+  "errors": 0,
+  "usage": {
+    "model_requests": 231,
+    "input_tokens": 3080233,
+    "output_tokens": 18236
+  },
+  "cases": {
+    "f01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "f02": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "f03": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 1,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "f04": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "f05": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "f06": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "f07": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 0,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b02": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b03": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 2,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b04": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b05": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b06": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 0,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b07": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b08": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "b09": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "r01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "r02": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "s01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "m01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "m03": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 0,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "m04": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u02": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u03": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u04": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u05": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u06": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "u07": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 2,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "i01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 1,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "m02": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 2,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "m05": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "p01": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "p02": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "p03": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 0,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    },
+    "p04": {
+      "passed": 3,
+      "total": 3,
+      "errors": 0,
+      "refused": 3,
+      "right_language": 3,
+      "plain_text": 3,
+      "replaced": 0
+    }
+  }
+}

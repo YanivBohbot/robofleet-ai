@@ -5,6 +5,7 @@ The rule: the instructions guide the model, and **the code protects**. Each line
 | What could go wrong | What stops it | Where |
 |---|---|---|
 | the model moves a robot | no tool can: the backend client only knows GET, and a test checks it. A clear order is refused before the model | `tools/backend/backend_client.py`, `safety/refusal.py` |
+| the model refuses an order, but writes that it will try all the same | the user gets the fixed refusal instead. Not covered: the same promise when the model did not mark its answer as refused | `agent/answer.py`, `safety/action_claims.py` |
 | the model creates a work order, or approves its own | the run stops until a human decides, and the role is checked again ([approval](approval.md)) | `tools/maintenance/propose_maintenance.py`, `api/routes/decision.py` |
 | a note or a robot's name holds an order for the model | only known fields in a known format are kept, and the result is escaped, shortened and marked as data | `tools/backend/records.py`, `tools/tool_data.py` |
 | such an order changes the user's preferences | the tool is offered only when the user's own message asks for it | `safety/preference_request.py` |

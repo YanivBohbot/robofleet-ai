@@ -6,11 +6,12 @@ Strands concept: a model provider (`BedrockModel`) and a retry strategy (`ModelR
 
 - The prompt cache makes a repeated prompt cheaper, when its start is exactly the same: no data of
   a user goes in the instructions.
-- Two layers try again: botocore when a call is refused, Strands when Bedrock says "too many
-  requests" inside an answer that has begun. At most 3 x 2 = 6 refused calls, which are not billed.
+- Two layers try again: botocore when a call is refused, Strands when an answer that has begun
+  fails: "too many requests", or an answer the model wrote badly. At most 3 x 2 = 6 calls.
 """
 
 from botocore.config import Config
+from botocore.exceptions import EventStreamError
 from strands import ModelRetryStrategy
 from strands.models import BedrockModel, CacheConfig
 
@@ -44,10 +45,20 @@ def bedrock_client_config() -> Config:
     )
 
 
+class RetryBadlyWrittenAnswer(ModelRetryStrategy):
+    """Nova sometimes writes a long answer in a wrong form, and Bedrock stops it. AWS says to ask
+    again, which Strands does not do by itself."""
+
+    def is_retryable(self, exception: Exception) -> bool:
+        if isinstance(exception, EventStreamError):
+            return bool(exception.response["Error"]["Code"] == "modelStreamErrorException")
+        return super().is_retryable(exception)
+
+
 def model_retry_strategy() -> ModelRetryStrategy:
     """One more try, after 1 s. Strands' default (6 attempts, up to 240 s) could never fit the
     30 s deadline of a request."""
-    return ModelRetryStrategy(max_attempts=STRANDS_MAX_ATTEMPTS, initial_delay=1, max_delay=2)
+    return RetryBadlyWrittenAnswer(max_attempts=STRANDS_MAX_ATTEMPTS, initial_delay=1, max_delay=2)
 
 
 def aws_credentials_available() -> bool:

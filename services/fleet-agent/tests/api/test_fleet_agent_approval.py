@@ -114,6 +114,16 @@ def test_an_approval_by_a_maintenance_engineer_inserts_one_work_order(tmp_path: 
     }
 
 
+def test_an_applied_decision_is_never_hidden_by_the_fixed_refusal(tmp_path: Path) -> None:
+    said = "The work order has been created."
+    model = ScriptedModel(propose(), [final_answer(said, refused=True)])
+    options: dict[str, Any] = {"memory_dir": str(tmp_path), "work_orders": FakeWorkOrderStore()}
+    with agent_client(backend(), model, **options) as client:
+        asked = ask(client, ALICE, "Robot 5 runs hot?").json()
+        response = decide(client, ALICE, asked["needs_approval"]["interrupt_id"], "approve")
+    assert response.json()["answer"] == said
+
+
 def test_a_rejection_writes_nothing(tmp_path: Path) -> None:
     model = ScriptedModel(propose(), [final_answer("Understood, no work order.")])
     store = FakeWorkOrderStore()

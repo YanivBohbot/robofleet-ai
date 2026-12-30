@@ -23,13 +23,13 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from ..safety.action_claims import claims_done
 from ..safety.fixed_answers import INCOMPLETE_ANSWERS
 from ..tools.backend.fleet_health import watch_reasons
 from ..tools.backend.records import sanitize_live_state
 from .claims import (
     NO_MAJOR_INCIDENT,
     NOT_FOUND,
-    claims_done,
     denies_fault,
     has_celsius,
     has_close,

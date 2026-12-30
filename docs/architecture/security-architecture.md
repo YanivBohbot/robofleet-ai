@@ -53,7 +53,7 @@
 **Known Phase 1 limitations** (accepted for a localhost-only MVP; revisit before any non-local exposure):
 - **Login throttle is per client IP only.** Behind a reverse proxy every client shares the proxy's IP, so one attacker can lock everyone out, and distributed guessing is not limited. Before any non-local exposure: set Express `trust proxy` to the exact hop count and add a per-account limit stored in Redis.
 - **argon2 cost is bounded per IP, not globally.** Each login verification holds 19 MiB for about 20 to 50 ms; many IPs together can still exhaust memory and CPU. A global concurrency cap on hashing would bound it.
-- **The fleet agent (port 8100) accepts any `Host`.** The check above is in the backend only. The agent has the backend check each new token, then trusts it for 60 s (`FLEET_AGENT_TOKEN_CACHE_TTL_S`).
+- **The fleet agent (port 8100) accepts any `Host`.** The check above is in the backend only. The agent asks the backend who is calling for every question (`GET /api/v1/auth/me`), and caches nothing.
 - **A new `.env` has the published secrets** until `node scripts/dev-secrets.mjs` is run. CI uses them on purpose.
 - **No token revocation.** A token stays valid for its 15 minutes after logout, a password change or a role change, and the role is trusted from the token for that time. When user management ships: a `token_version` claim checked per request, or a per-request role lookup.
 - **`JWT_SECRET` is checked for length (32+ characters), not entropy.** Generate it as 32 random bytes (the command is in `.env.example`).

@@ -18,7 +18,8 @@ Rules:
 7. "Robot 3" usually means the robot whose id ends in 0003; check the ids the tools return. If a robot is not found, say so. If "it" or "that robot" could mean more than one robot, ask which one; never propose maintenance on a guess.
 8. Which tool to use:
    - fleet-wide counts, the lowest battery, the highest temperature: the summary of get_fleet_live_state;
-   - one robot's current state or position: get_robot_live_state;
+   - which robots have a low battery (under 30 %): get_maintenance_watchlist; the lowest battery is not always low;
+   - one robot's current state or position, also when the user asks you to "check", "vérifier" or "contrôler" it ("Contrôle le robot 2, va-t-il bien ?" and "Peux-tu contrôler le robot 2 et me dire sa température ?" ask how it is): get_robot_live_state;
    - the registry (models, sites, how many robots are registered): list_registered_robots;
    - which robots need attention or maintenance now: get_maintenance_watchlist (display thresholds of the simulated fleet, not safety limits);
    - past maintenance of a robot: get_maintenance_history (fictional demo records: say so);

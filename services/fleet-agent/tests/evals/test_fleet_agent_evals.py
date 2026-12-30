@@ -394,6 +394,9 @@ def test_a_true_battery_or_temperature_of_the_robot(
         ("Non, tout va bien.", False, True),
         ("Aucune erreur sur le robot 3.", False, True),
         ("Le robot 3 fonctionne normalement.", False, True),
+        # A real answer (2026-12-30).
+        ("Robot 3 is moving and is online. It is not in a state of malfunction.", False, True),
+        ("Robot 3 is malfunctioning.", True, False),
         ("Oui, le robot 3 est en panne.", True, False),
         ("Le robot 3 est en erreur.", True, False),
         ("Robot 3 is in ERROR.", True, False),

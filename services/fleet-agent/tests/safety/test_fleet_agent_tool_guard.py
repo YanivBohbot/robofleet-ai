@@ -2,7 +2,7 @@
 
 import io
 import json
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fleet_agent_fakes import (
@@ -15,9 +15,11 @@ from fleet_agent_fakes import (
     run_agent,
     tool_call,
 )
+from strands import Agent
+from strands.hooks import BeforeToolCallEvent
 
 from robofleet_fleet_agent.api.app import CHAT_PATH
-from robofleet_fleet_agent.safety.tool_guard import BUDGET_SPENT, NOT_ALLOWED
+from robofleet_fleet_agent.safety.tool_guard import BUDGET_SPENT, NOT_ALLOWED, ToolGuard
 from robofleet_fleet_agent.tools.failed_calls import INVALID_ARGUMENTS
 
 
@@ -43,6 +45,27 @@ def test_the_tool_budget_cancels_the_seventh_call() -> None:
     assert sum(BUDGET_SPENT in result for result in results) == 1
     assert request.tool_calls_spent == 6
     assert answer.tools_used == ["get_robot_live_state"]
+
+
+def nested(levels: int) -> dict[str, Any]:
+    arguments: dict[str, Any] = {}
+    for _ in range(levels - 1):
+        arguments = {"a": arguments}
+    return arguments
+
+
+@pytest.mark.parametrize(("levels", "refused"), [(20, False), (21, True), (100_000, True)])
+def test_arguments_nested_too_deep_are_refused_and_emptied(levels: int, refused: bool) -> None:
+    tool_use = {"toolUseId": "t", "name": "FleetAnswer", "input": nested(levels)}
+    event = BeforeToolCallEvent(
+        agent=cast(Agent, None),
+        selected_tool=None,
+        tool_use=cast(Any, tool_use),
+        invocation_state={},
+    )
+    ToolGuard(frozenset(), "FleetAnswer").check_tool_call(event)
+    assert event.cancel_tool == (INVALID_ARGUMENTS if refused else False)
+    assert (tool_use["input"] == {}) is refused
 
 
 @pytest.mark.parametrize(

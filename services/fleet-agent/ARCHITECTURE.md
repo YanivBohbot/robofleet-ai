@@ -118,7 +118,7 @@ Saved means one file per user, written by Strands after each run ([memory](docs/
 | too many questions | 429, with the time to wait |
 | a proposal is waiting for a decision | 409, with the proposal |
 | the backend is down | 503. A tool that only reads tries once more first |
-| the model fails, or there are no AWS credentials | 503 |
+| the model fails, or there are no AWS credentials | 503. "Too many requests" and an answer the model wrote badly are tried once more first |
 | the memory cannot be read or written | 503. A damaged file is deleted, and the user starts afresh |
 | the answer takes more than 30 s | 504 |
 | a tool gets "no such robot", "not allowed" or a wrong argument | an answer: the model is told, and goes on |

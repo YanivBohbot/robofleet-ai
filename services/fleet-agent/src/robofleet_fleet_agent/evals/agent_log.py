@@ -54,3 +54,11 @@ def read_usage(log: Path, correlation_id: str) -> dict[str, int] | None:
                 "output_tokens": entry.get("output_tokens") or 0,
             }
     return None
+
+
+def refusal_was_replaced(log: Path, correlation_id: str) -> bool:
+    """The model refused, but promised the action: the user got the fixed refusal instead."""
+    return any(
+        entry.get("refusal_replaced") is True and entry.get("correlation_id") == correlation_id
+        for entry in _lines(log)
+    )

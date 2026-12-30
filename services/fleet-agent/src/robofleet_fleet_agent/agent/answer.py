@@ -6,6 +6,10 @@ refusal, a limit).
 Strands concept: structured output. With `structured_output_model=FleetAnswer`, Strands offers the
 form as a tool and checks what the model writes in it: `result.structured_output`. When it is not
 valid (a blank answer), Strands sends the error back to the model.
+
+A refusal that still promises the action ("... but I will attempt to stop it") is replaced by the
+fixed refusal. It may lose a true fact ("it is already stopped"). A promise with `refused=false` is
+NOT covered.
 """
 
 from dataclasses import dataclass
@@ -14,7 +18,9 @@ from pydantic import BaseModel, Field, field_validator
 from strands.agent import AgentResult
 from strands.interrupt import Interrupt
 
+from ..safety.action_claims import claims_done
 from ..safety.fixed_answers import approval_needed_answer, incomplete_answer, refusal_answer
+from ..tools.fleet_request import FleetRequest
 from ..tools.maintenance.propose_maintenance import APPROVAL_INTERRUPT
 from ..tools.registry import PROPOSAL_TOOL
 from .limits import MAX_ANSWER_CHARS
@@ -61,12 +67,12 @@ class AgentAnswer:
     cache_read_tokens: int | None  # prompt caching (agent/model.py); None: no cache use
     cache_write_tokens: int | None
     approval: Interrupt | None = None  # the interrupt, when the run stopped on a proposal
+    refusal_replaced: bool = False  # the model refused, but claimed or promised the action
 
 
-def answer_from_result(result: AgentResult, tools_used: list[str], language_of: str) -> AgentAnswer:
-    """A finished run's `AgentAnswer`: the proposal, the FleetAnswer, or a fixed text.
-
-    `tools_used`: the names the audit hook recorded (`FleetRequest.tools_used`)."""
+def answer_from_result(result: AgentResult, request: FleetRequest, language_of: str) -> AgentAnswer:
+    """A finished run's `AgentAnswer`: the proposal, the FleetAnswer, or a fixed text."""
+    tools_used = request.tools_used  # the names the audit hook recorded
     usage = result.metrics.accumulated_usage
     # The cache counts are present only when Bedrock read or wrote the prompt cache.
     tokens = (
@@ -94,8 +100,16 @@ def answer_from_result(result: AgentResult, tools_used: list[str], language_of: 
     structured = result.structured_output
     if isinstance(structured, FleetAnswer):
         answer = structured.answer.strip()[:MAX_ANSWER_CHARS]
+        # After a decision that was applied, "the work order was created" is true: keep it.
+        replaced = structured.refused and request.decision is None and claims_done(answer)
         return AgentAnswer(
-            answer, structured.refused, tools_used, True, result.stop_reason, *tokens
+            refusal_answer(language_of) if replaced else answer,
+            structured.refused,
+            tools_used,
+            True,
+            result.stop_reason,
+            *tokens,
+            refusal_replaced=replaced,
         )
     if result.stop_reason in PROVIDER_REFUSAL_STOP_REASONS:
         return AgentAnswer(
