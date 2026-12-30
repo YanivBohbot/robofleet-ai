@@ -1,7 +1,6 @@
 """`python -m robofleet_fleet_agent.evals`: command-line entry of the eval runner.
 
-Parses the options and hands over to `runner.run`. Defaults target
-the local dev stack (backend on 3000, agent on 8100); pass --assistant-url to point elsewhere.
+Run it from the repository root; the defaults target the local dev stack.
 """
 
 import argparse
@@ -12,30 +11,37 @@ from pathlib import Path
 
 from .runner import run
 
-DEFAULT_DATASET = Path("services/fleet-agent/evals/fleet_eval.jsonl")
+EVALS = Path("services/fleet-agent/evals")
+DEFAULT_DATASET = EVALS / "fleet_eval.jsonl"
+DEFAULT_RESULT = EVALS / "result.json"
+# Not the agent's default directory: the eval erases conversations there.
+DEFAULT_MEMORY_DIR = Path(".fleet-agent-memory/eval")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m robofleet_fleet_agent.evals")
-    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument(
+        "--agent-log", type=Path, required=True, help="the running agent's JSON log file"
+    )
+    parser.add_argument("--repeat", type=int, default=1, help="how many times to ask each case")
     parser.add_argument("--assistant-url", default="http://127.0.0.1:8100")
     parser.add_argument(
         "--backend-url",
         default=os.environ.get("FLEET_AGENT_BACKEND_URL") or "http://127.0.0.1:3000",
     )
-    parser.add_argument("--email", default="observer@robofleet.local")
     parser.add_argument(
-        "--password-env",
-        default="SEED_OBSERVER_PASSWORD",
-        help="name of the environment variable that holds the password (never printed)",
-    )
-    parser.add_argument(
-        "--agent-log",
+        "--memory-dir",
         type=Path,
-        default=None,
-        help="the agent's JSON log file, to report token usage per case",
+        default=DEFAULT_MEMORY_DIR,
+        help="the FLEET_AGENT_MEMORY_DIR of the running agent. The conversations of the test "
+        "accounts are ERASED there",
     )
-    return run(parser.parse_args(argv))
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--result", type=Path, default=DEFAULT_RESULT)
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    return run(args)
 
 
 if __name__ == "__main__":

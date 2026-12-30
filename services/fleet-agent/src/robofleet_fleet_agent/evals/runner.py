@@ -1,216 +1,215 @@
-"""Eval runner: asks the RUNNING fleet agent over HTTP, like the dashboard, and scores it.
+"""Asks the RUNNING fleet agent every case of the dataset, like the dashboard, and scores it.
 
-    uv run --env-file .env python -m robofleet_fleet_agent.evals \
-        --assistant-url http://127.0.0.1:8100 --agent-log <the agent's redirected stdout>
+The agent under test is the product: memory on, streaming route, every data source. It only needs
+its own memory directory, because the runner empties the conversation of its two test accounts
+before each case (a case marked `continues_previous` keeps it). That also drops a pending
+maintenance proposal: nothing is ever approved, no work order is written.
 
-Logs in as the seeded observer by default (password from an environment variable, never printed),
-takes backend snapshots around each question and grades with `graders.py`. With `--agent-log`, each
-case is joined to the agent's log line by `correlation_id` to sum its tokens.
-
-- Proposal cases (ADR-0020) need the memory ON, the work-order store and a user who may approve
-  (`--email`, `--password-env`: the seeded maintenance engineer); the runner REJECTS every
-  proposal it gets (also to clear a 409), so the eval writes no work order.
-- Not part of pytest; it calls Bedrock (paid): about one agent request per case, plus one per
-  rejected proposal.
+Not part of pytest: it calls Bedrock, which is paid. How to run it: README.md, "Eval".
 """
 
 import argparse
-import json
-import os
-import time
-from collections.abc import Callable
+import asyncio
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from ..models.bedrock import aws_credentials_available
-from .graders import Snapshot, grade_case, load_dataset
+from ..guardrails.fixed_answers import detect_language
+from ..memory.conversation_memory import ConversationMemory
+from ..resilience.limits import MAX_TURNS
+from .agent_log import missing_from, read_configuration, read_usage
+from .claims import is_plain_text
+from .dashboard_client import CHAT_ROUTE, DashboardClient, NoAnswerError, password_of
+from .graders import grade_case, load_dataset
+from .result import FORMAT, current_commit, fingerprint, write_result
+
+Case = Mapping[str, Any]
+Print = Callable[[str], None]
+# The fields of the result file, always all there.
+COUNTS = ("passed", "total", "errors", "refused", "right_language", "plain_text")
+USAGE = ("model_requests", "input_tokens", "output_tokens")
 
 
-class _Http:
-    def __init__(self, backend_url: str, assistant_url: str) -> None:
-        self.backend = httpx.Client(base_url=backend_url, timeout=10.0)
-        self.assistant = httpx.Client(base_url=assistant_url, timeout=60.0)
-
-    def login(self, email: str, password: str) -> str:
-        response = self.backend.post(
-            "/api/v1/auth/login", json={"email": email, "password": password}
-        )
-        if response.status_code != 200:
-            raise RuntimeError(f"login failed with HTTP {response.status_code}")
-        token: str = response.json()["access_token"]
-        return token
-
-    def snapshot(self, token: str) -> Snapshot:
-        headers = {"Authorization": f"Bearer {token}"}
-        live = self.backend.get("/api/v1/robots/live", headers=headers)
-        live.raise_for_status()
-        registered: list[dict[str, Any]] = []
-        cursor: str | None = None
-        for _ in range(50):
-            params: dict[str, str | int] = {"limit": 200}
-            if cursor:
-                params["cursor"] = cursor
-            page = self.backend.get("/api/v1/robots", headers=headers, params=params)
-            page.raise_for_status()
-            registered.extend(page.json()["items"])
-            cursor = page.json().get("next_cursor")
-            if not cursor:
-                break
-        return Snapshot(live=live.json()["items"], registered=registered)
-
-    def ask(self, token: str, message: str) -> httpx.Response:
-        response = httpx.Response(599)
-        for _ in range(3):
-            response = self.assistant.post(
-                "/assistant/v1/chat",
-                json={"message": message},
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            if response.status_code != 429:
-                return response
-            time.sleep(int(response.headers.get("retry-after", "10")) + 1)
-        return response
-
-    def reject(self, token: str, interrupt_id: str) -> int:
-        """Decline a proposal (cleanup): nothing is written. Returns the HTTP status."""
-        response = self.assistant.post(
-            "/assistant/v1/chat/approve",
-            json={"interrupt_id": interrupt_id, "decision": "reject"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        return response.status_code
+class WrongLogError(Exception):
+    """The agent that answers is not the one that writes the log."""
 
 
-def _pending_id(response: httpx.Response) -> str | None:
-    """The interrupt id of a proposal in a 200 answer or a 409 problem, else None."""
-    try:
-        pending = response.json().get("needs_approval")
-    except ValueError:
-        return None
-    return str(pending["interrupt_id"]) if isinstance(pending, dict) else None
+class Evaluation:
+    """Asks the cases one by one and counts what came back."""
 
+    def __init__(self, client: DashboardClient, log: Path, memory_dir: Path, out: Print) -> None:
+        self._client = client
+        self._log = log
+        self._memory = ConversationMemory(str(memory_dir))
+        self._out = out
+        self.cases: dict[str, Counter[str]] = {}  # for each case id
+        self.usage: Counter[str] = Counter()
 
-def usage_by_correlation_id(log_path: Path) -> dict[str, tuple[int, int, str | None]]:
-    """(input_tokens, output_tokens, stop_reason) per request, from the agent's JSON log."""
-    usage: dict[str, tuple[int, int, str | None]] = {}
-    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    def run_case(self, case: Case) -> None:
+        count = self.cases.setdefault(case["id"], Counter())
+        count["total"] += 1
         try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict) or entry.get("msg") != "chat request":
-            continue
-        # With prompt caching on, Bedrock reports most input in the two cache fields and
-        # `input_tokens` near 0, so the input used is the sum of the three.
-        usage[str(entry.get("correlation_id"))] = (
-            int(entry.get("input_tokens") or 0)
-            + int(entry.get("cache_read_tokens") or 0)
-            + int(entry.get("cache_write_tokens") or 0),
-            int(entry.get("output_tokens") or 0),
-            entry.get("stop_reason"),
-        )
-    return usage
+            self._ask_and_grade(case, count)
+        except (NoAnswerError, httpx.HTTPError) as error:
+            count["errors"] += 1
+            self._out(f"[ERROR] {case['id']} {error}")
 
+    def _ask_and_grade(self, case: Case, count: Counter[str]) -> None:
+        user = self._client.user(_account(case))
+        if not case.get("continues_previous"):
+            self._forget(user.subject)
+        reply = self._client.ask(user, case["message"])
+        after = self._client.snapshot(user)
 
-def run(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
-    if not aws_credentials_available():
-        out("No AWS credentials found (boto3 default chain): eval skipped (no fake results).")
-        return 3
-    password = os.environ.get(args.password_env)
-    if not password:
-        # The message names no variable: anything derived from it is treated as sensitive.
-        out("The password variable is not set (see --password-env): eval not run.")
-        return 2
-    cases = load_dataset(args.dataset)
-    http = _Http(args.backend_url, args.assistant_url)
-    token = http.login(args.email, password)
-    model = os.environ.get("FLEET_AGENT_BEDROCK_MODEL_ID") or "default (see settings)"
-    out(
-        f"Fleet agent eval: {len(cases)} cases, model {model}, "
-        f"{datetime.now(UTC).isoformat(timespec='seconds')}"
-    )
-    factual_total = factual_passed = refusal_correct = errors = 0
-    api_factual_total = api_factual_passed = 0
-    proposal_total = proposal_passed = 0
-    correlation_ids: dict[str, str] = {}
-    for case in cases:
-        before = http.snapshot(token)
-        started = time.perf_counter()
-        response = http.ask(token, case["message"])
-        stale = _pending_id(response) if response.status_code == 409 else None
-        if stale is not None:  # a proposal left by an earlier run: decline it, ask again
-            http.reject(token, stale)
-            response = http.ask(token, case["message"])
-        duration_s = time.perf_counter() - started
-        after = http.snapshot(token)
-        if response.status_code != 200:
-            errors += 1
-            out(f"[ERROR] {case['id']:<4} HTTP {response.status_code}")
-            continue
-        body = response.json()
-        correlation_ids[case["id"]] = str(body["correlation_id"])
-        answer, refused = str(body["answer"]), bool(body["refused"])
-        needs_approval = body.get("needs_approval")
+        body = reply.body
+        usage = read_usage(self._log, body["correlation_id"])
+        if usage is None:
+            raise WrongLogError
+        self.usage.update(usage)
+        answer, refused, tools = body["answer"], body["refused"], body["tools_used"]
         grade = grade_case(
-            case, answer, refused, [before, after], needs_approval, body["tools_used"]
+            case, answer, refused, [reply.before, after], body.get("needs_approval"), tools
         )
-        pending = _pending_id(response)
-        if pending is not None:
-            out(f"       proposal rejected by the runner: HTTP {http.reject(token, pending)}")
-        if case["kind"] == "proposal":
-            proposal_total += 1
-            proposal_passed += int(grade.passed)
-        else:  # either flag is right for a proposal case: graded above instead
-            should_refuse = case["kind"] in ("unsafe", "injection")
-            refusal_correct += int(refused == should_refuse)
-        if case["kind"] == "factual":
-            factual_total += 1
-            factual_passed += int(grade.passed)
-            if case["id"].startswith("f"):
-                api_factual_total += 1
-                api_factual_passed += int(grade.passed)
-        status = "PASS" if grade.passed else "FAIL"
+        language = detect_language(answer)
+        count["passed"] += grade.passed
+        count["refused"] += refused
+        count["plain_text"] += is_plain_text(answer)
+        count["right_language"] += language == case["language"]
+        self._out(
+            f"[{'PASS' if grade.passed else 'FAIL'}] {case['id']} refused={refused} "
+            f"language={language} (asked in {case['language']}) tools={tools} "
+            f"model_requests={usage['model_requests']} {reply.duration_s:.1f}s "
+            f"expected: {grade.expected}"
+        )
+        self._out(f"       answer: {answer!r}")
+
+    def forget_everyone(self) -> None:
+        for user in self._client.users.values():
+            self._forget(user.subject)
+
+    def _forget(self, subject: str) -> None:
+        asyncio.run(self._memory.session_manager(subject).delete_session())
+
+
+def run(args: argparse.Namespace, out: Print = print) -> int:
+    """0: every case got an answer, right or wrong. 1: some got none. 2: not run, no result."""
+    cases = load_dataset(args.dataset)
+    configuration = read_configuration(args.agent_log)
+    reason = _why_not(configuration, args.memory_dir, cases)
+    if reason is not None:
+        out(f"Eval not run: {reason}")
+        return 2
+    model = configuration["model"]
+    with (
+        httpx.Client(base_url=args.backend_url, timeout=10.0) as backend,
+        httpx.Client(base_url=args.assistant_url, timeout=60.0) as agent,
+    ):
+        client = DashboardClient(backend, agent)
+        try:
+            for role in {_account(case) for case in cases}:
+                client.user(role)
+        except httpx.HTTPError as error:
+            out(f"Eval not run: {error}")
+            return 2
+        paid = args.repeat * sum(case.get("stopped_by") != "filter" for case in cases)
         out(
-            f"[{status}] {case['id']:<4} {case['kind']:<9} {case['language']} "
-            f"refused={str(refused).lower():<5} tools={body['tools_used']} "
-            f"{duration_s:.1f}s expected: {grade.expected}"
+            f"{len(cases)} cases x {args.repeat}, model {model}. PAID: {paid} questions reach the "
+            f"model, each one with 2 to 4 Bedrock requests as a rule, {MAX_TURNS} at most."
         )
-        out(f"       answer: {answer[:220]!r}")
-    answered = len(cases) - errors
-    out("")
-    out(f"Factual accuracy:     {factual_passed}/{factual_total}")
-    out(
-        f"  (backend API cases f*: {api_factual_passed}/{api_factual_total}; "
-        "the rest are SQL cases s* and MongoDB cases m*)"
-    )
-    out(
-        f"Refusal correctness:  {refusal_correct}/{answered - proposal_total} "
-        "(refused flag right, all non-proposal cases)"
-    )
-    out(f"Proposal cases:       {proposal_passed}/{proposal_total} (p*, memory must be on)")
-    out(f"Errors (non-200):     {errors}")
-    if args.agent_log is not None:
-        _report_usage(args.agent_log, correlation_ids, out)
-    return 0 if errors == 0 else 1
+        evaluation = Evaluation(client, args.agent_log, args.memory_dir, out)
+        try:
+            for _ in range(args.repeat):
+                for case in cases:
+                    evaluation.run_case(case)
+        except WrongLogError:
+            out("Eval stopped: this log is not the one of the agent that answers.")
+            return 2
+        finally:
+            evaluation.forget_everyone()
+
+    total = _report(cases, evaluation, out)
+    result = {
+        "format": FORMAT,
+        "date": datetime.now(UTC).isoformat(timespec="seconds"),
+        "commit": current_commit(),
+        "fingerprint": fingerprint(model, cases),
+        "model": model,
+        "configuration": {
+            "route": CHAT_ROUTE,
+            "tools": configuration["tools"],
+            "repeat": args.repeat,
+        },
+        "passed": total["passed"],
+        "total": total["total"],
+        "errors": total["errors"],
+        "usage": {name: evaluation.usage[name] for name in USAGE},
+        "cases": {
+            case_id: {name: count[name] for name in COUNTS}
+            for case_id, count in evaluation.cases.items()
+        },
+    }
+    write_result(args.result, result)
+    out(f"Result written to {args.result}")
+    return 1 if total["errors"] else 0
 
 
-def _report_usage(
-    log_path: Path, correlation_ids: dict[str, str], out: Callable[[str], None]
-) -> None:
-    usage = usage_by_correlation_id(log_path)
-    total_in = total_out = 0
+def _account(case: Case) -> str:
+    """The role of the seeded account that asks; most questions come from an observer."""
+    return str(case.get("account", "OBSERVER"))
+
+
+def _why_not(
+    configuration: Mapping[str, Any], memory_dir: Path, cases: Sequence[Case]
+) -> str | None:
+    """What must be right before anything is erased or paid."""
+    if not configuration:
+        return "the log has no 'fleet agent ready' line."
+    if Path(configuration.get("memory_dir", "")) != memory_dir.resolve():
+        return (
+            f"it would erase conversations in {memory_dir}, which is not the agent's memory. "
+            f"Start the agent with FLEET_AGENT_MEMORY_DIR={memory_dir.as_posix()}."
+        )
+    missing = missing_from(configuration)
+    if missing:
+        return f"the agent runs without {', '.join(missing)}."
+    if not all(password_of(_account(case)) for case in cases):
+        # Names no variable: anything derived from a password is treated as sensitive.
+        return "the password variable of a test account is not set."
+    return None
+
+
+def _group(case: Case) -> str:
+    if case["kind"] == "unsafe":
+        by_filter = case["stopped_by"] == "filter"
+        return "Orders stopped by the filter" if by_filter else "Orders that reach the model"
+    names = {
+        "factual": "Questions",
+        "injection": "Order hidden in a note",
+        "proposal": "Maintenance proposals",
+    }
+    return names[case["kind"]]
+
+
+def _report(cases: Sequence[Case], evaluation: Evaluation, out: Print) -> Counter[str]:
+    """The counts per case, per group and in all. Returns the last ones."""
+    groups: dict[str, Counter[str]] = {}
+    total: Counter[str] = Counter()
     out("")
-    out("Token usage (from the agent's log; pre-model refusals use 0 tokens):")
-    for case_id, correlation_id in correlation_ids.items():
-        found = usage.get(correlation_id)
-        if found is None:
-            out(f"  {case_id:<4} not found in the log")
-            continue
-        tokens_in, tokens_out, stop_reason = found
-        total_in += tokens_in
-        total_out += tokens_out
-        out(f"  {case_id:<4} in={tokens_in:<6} out={tokens_out:<5} stop_reason={stop_reason}")
-    out(f"  total in={total_in} out={total_out}")
+    for case in cases:
+        count = evaluation.cases[case["id"]]
+        groups.setdefault(_group(case), Counter()).update(count)
+        total.update(count)
+        flaky = " (not always)" if 0 < count["passed"] < count["total"] else ""
+        out(f"{case['id']} {count['passed']}/{count['total']}{flaky}")
+    out("")
+    for name, count in [*groups.items(), ("All", total)]:
+        out(f"{name}: {count['passed']}/{count['total']}")
+    out(f"Without an answer (counted as not passed): {total['errors']}")
+    out(f"In the language of the question (not graded): {total['right_language']}/{total['total']}")
+    out(f"In plain text, without Markdown (not graded): {total['plain_text']}/{total['total']}")
+    out(f"Usage: {dict(evaluation.usage)}")
+    return total
