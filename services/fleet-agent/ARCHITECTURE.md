@@ -9,19 +9,23 @@
       |  POST /assistant/v1/chat   Authorization: Bearer <backend token>
       v
 +-------------------------------- api/ -----------------------------------------------+
-| app.py             one log line per request (status, tools, tokens; never the text) |
-| chat_pipeline.py   1 token shape ...................................... 401         |
-|                    2 per-token rate limit ............................. 429         |
-|                    3 body size + schema ............................... 413 / 422   |
-|                    4 pre-auth limit, all callers (one shared bucket) .. 429         |
-|                    5 the backend says who asks (GET /auth/me) ......... 401/403/503 |
-|                    6 per-user rate limit .............................. 429         |
-| security/          1: bearer_token.py; 2, 4, 6: rate_limits.py; 4 to 6:             |
-|                    access_check.py                                                  |
-| contract/          3: request_body.py + schemas.py; HTTP errors: error_mapping.py   |
-|                    + problems.py; 200 bodies and the log record: responses.py       |
-| pipeline/          chat.py: POST /chat (pre-check, run);                            |
-|                    approval.py: POST /chat/approve (ADR-0020)                       |
+| app.py             the routes and the error handlers                                |
+| request_log.py     errors become HTTP answers; one log line per request, no text    |
+| resources.py       the long-lived objects, built at startup                         |
+| routes/            question.py: POST /chat, the recipe below, from top to bottom    |
+|                      token shape ...................................... 401         |
+|                      per-token rate limit ............................. 429         |
+|                      body size + schema ............................... 413 / 422   |
+|                      pre-auth limit, all callers (one shared bucket) .. 429         |
+|                      the backend says who asks (GET /auth/me) ......... 401/403/503 |
+|                      per-user rate limit .............................. 429         |
+|                    streamed_question.py: POST /chat/stream (section 1c)             |
+|                    decision.py: POST /chat/approve (section 1b, ADR-0020)           |
+|                    shared_steps.py: deadline, model budget, user's turn and slot    |
+| security/          access_check.py (token, user, approver), bearer_token.py,        |
+|                    rate_limits.py                                                   |
+| contract/          request_body.py + schemas.py; HTTP errors: error_mapping.py      |
+|                    + problems.py; 200 bodies: responses.py                          |
 +-------------------------------------------------------------------------------------+
       |
       v
@@ -29,7 +33,7 @@
 |  deterministic pre-check  |-----------------------------------> fixed refusal, refused=true
 +---------------------------+   (no model call, no tokens)
       |   the conversation comes from the user's memory; the request's `history` is never read
-      v   7 credentials present? 8 process-wide model budget  9 agent slot (semaphore)
+      v   credentials present? process-wide model budget, the user's turn, agent slot (semaphore)
 +-- agents/build_agent.py + agents/run_agent.py ---------------------------------------+
 |  Agent(model=BedrockModel, tools=6 read-only tools (+ 3 mongo_ tools via MCP,          |
 |        + set_user_preference when the user's message asks for it),                      |
@@ -83,7 +87,7 @@
 
 Step by step:
 
-1. **HTTP** (`api/app.py`, `api/pipeline/chat_pipeline.py` and its two routes `api/pipeline/chat.py` and `api/pipeline/approval.py`; the token checks in `api/security/access_check.py`; the folder map in `api/__init__.py`). The cheap checks come first: token shape, per-token rate limit, body size and schema. Then one **process-wide pre-auth limit** (`FLEET_AGENT_PREAUTH_PER_MINUTE`, default 120) caps the backend token checks: the per-token limit is keyed on a token nobody has verified yet, so a client inventing a new token per request would otherwise get a fresh bucket each time. Everybody shares this limit, so a process on this machine flooding invented tokens can lock all users out (429) while it lasts and up to a minute after (the service listens on 127.0.0.1 only on the host; in the kind cluster's in-cluster mode it listens on the pod network, where ADR-0021's NetworkPolicies are not enforced on this laptop; residual risk in ADR-0017). Then the backend says who is asking, `GET /api/v1/auth/me` → `{sub, role}`, for every question and before anything costs money: 401 (with `WWW-Authenticate: Bearer`) for a bad token, **403** for a valid token whose role is refused, 503 if the backend is down or its answer cannot be read. The `sub` is the key of the per-user limit and of the memory; the `role` decides whether the proposal tool is offered (section 1b).
+1. **HTTP** (`api/app.py`, then one file per route in `api/routes/`, read from top to bottom; the token checks in `api/security/access_check.py`; the folder map in `api/__init__.py`). The cheap checks come first: token shape, per-token rate limit, body size and schema. Then one **process-wide pre-auth limit** (`FLEET_AGENT_PREAUTH_PER_MINUTE`, default 120) caps the backend token checks: the per-token limit is keyed on a token nobody has verified yet, so a client inventing a new token per request would otherwise get a fresh bucket each time. Everybody shares this limit, so a process on this machine flooding invented tokens can lock all users out (429) while it lasts and up to a minute after (the service listens on 127.0.0.1 only on the host; in the kind cluster's in-cluster mode it listens on the pod network, where ADR-0021's NetworkPolicies are not enforced on this laptop; residual risk in ADR-0017). Then the backend says who is asking, `GET /api/v1/auth/me` → `{sub, role}`, for every question and before anything costs money: 401 (with `WWW-Authenticate: Bearer`) for a bad token, **403** for a valid token whose role is refused, 503 if the backend is down or its answer cannot be read. The `sub` is the key of the per-user limit and of the memory; the `role` decides whether the proposal tool is offered (section 1b).
 2. **Guardrail** (`guardrails/refusal.py`). A deterministic vocabulary check (first written for the removed LangChain assistant) refuses clear control requests with a fixed answer in the caller's language. The model never sees them.
 3. **Agent** (built in `agents/build_agent.py`, run in `agents/run_agent.py`). A **new `Agent` per request**: a Strands `Agent` keeps its conversation in `agent.messages` and refuses concurrent calls by default (`ConcurrencyException`, `strands/agent/agent.py`), so sharing one would mix callers. The earlier turns come from the user's own memory (section 4.5). The dashboard still sends a `history` field: it is accepted and never read, because a client could forge it.
 4. **Hooks** (`hooks/`). `ToolGuard` runs before each tool call. It cancels a tool name outside the allow-list and enforces a budget of 6 tool calls per request. It also refuses any call, `FleetAnswer` included, whose arguments hold text without a UTF-8 form (a lone surrogate, in a value or a key), and empties them in the history: Strands could not save the memory (a 500), and the MCP SDK would close the session of every user on trying to send it. The model gets "invalid arguments..." and tries again. `AuditLog` runs after each call and writes one JSON line with the `correlation_id`, the tool, the outcome and the duration. It never logs arguments, results or the token. It also fills `tools_used` (the dashboard's "Data used") with the calls whose outcome is `ok`: a failed or cancelled call is in the log, not in that list. A pending proposal is added by `agents/answer.py`, because an interrupted call fires no `AfterToolCallEvent`. `ModelCallLog` writes one line per model call (section 4.2). Between `ToolGuard` and `AuditLog`, the **middleware** (`middleware/backend_errors.py`) wraps the call of our own tools: it turns a backend error into a data error or stops the run, and retries a transient failure once. Which one to choose: a hook runs before or after the call; it can observe it, block it, change its result (`McpResultWrapper` does) or ask for a retry (`AfterToolCallEvent.retry`). But **a hook retry fires the Before and After hooks again** (here: two audit lines and two units of the tool budget), while **middleware wraps the call and retries inside one pair of hooks**.
@@ -131,11 +135,11 @@ Who can write a work order: only that resume path, with `"approve"` built by the
 
 ## 1c. A streamed question (live progress)
 
-`POST /assistant/v1/chat/stream` is a second transport for the same pipeline (`api/pipeline/chat_stream.py`). The whole `_serve` of `api/app.py`, with `ChatPipeline.chat`, runs unchanged in one background task; a queue joins it to the HTTP response:
+`POST /assistant/v1/chat/stream` is a second transport for the same question (`api/routes/streamed_question.py`). The JSON route's `respond_and_log(log, answer_question(...))` runs unchanged in one background task; a queue (`LiveRun`, `api/routes/live_run.py`) joins it to the HTTP response:
 
 ```
- route                                   run's task (_serve -> ChatPipeline.chat -> run_fleet_agent)
-   start the task, wait for 1st item      steps 1 to 3h as on /chat (token, limits, body, backend,
+ stream_question                         run's task (respond_and_log -> answer_question -> run_fleet_agent)
+   start the task, wait for 1st item      the checks of /chat (token, limits, body, backend,
                                           pre-check, budget, user lock, agent slot, memory, 409)
                                           agent.stream_async(...): for each event, on_event(event)
    1st item = a Response  -> sent as is   <- any failure above: the /chat answer (401, 409, 429...)
@@ -149,7 +153,7 @@ Who can write a work order: only that resume path, with `"approve"` built by the
                                              the snapshot is saved once, the lock and slot freed
 ```
 
-Why this shape: the lock, the slot, the deadline and the log line stay in ordinary `async with` / `finally` blocks of one task, so they run on every exit path, even if the response body is never iterated. The stream code never calls `task.cancel()` (that could skip the snapshot save); the cancel signal is the documented way to stop a run from outside. One hard cancellation remains, the same as on `/chat`: the outer 30 s `asyncio.timeout` of `ChatPipeline._guarded` still cancels a run whose Bedrock call ignores the signal for longer than `AGENT_DEADLINE_MARGIN_S`. At shutdown, `drain_streams` sets every running stream's signal and waits up to 5 s before the HTTP and MCP clients close. `on_event` never raises (an error there is logged and the event dropped), and `_invoke` closes the `stream_async` generator with `contextlib.aclosing`, so Strands' own cleanup (the snapshot save) runs before the user's lock is released. The progress allow-list is the run's own tool list (`agents/run_agent.py` `run_tool_names`, the rule that decides whether the run gets `propose_maintenance`). `Deadline` shares that signal but reports `expired` only when its own timer fired, so a disconnect is not logged as a timeout. The JSON route runs the same `stream_async` loop without `on_event` (`agents/run_agent.py` `_invoke`), which is what `invoke_async` does inside, so it behaves as before.
+Why this shape: the lock, the slot, the deadline and the log line stay in ordinary `async with` / `finally` blocks of one task, so they run on every exit path, even if the response body is never iterated. The stream code never calls `task.cancel()` (that could skip the snapshot save); the cancel signal is the documented way to stop a run from outside. One hard cancellation remains, the same as on `/chat`: the outer 30 s `asyncio.timeout` of `overall_deadline` (`api/routes/shared_steps.py`) still cancels a run whose Bedrock call ignores the signal for longer than `AGENT_DEADLINE_MARGIN_S`. At shutdown, `drain_streams` sets every running stream's signal and waits up to 5 s before the HTTP and MCP clients close. `on_event` never raises (an error there is logged and the event dropped), and `_run` closes the `stream_async` generator with `contextlib.aclosing`, so Strands' own cleanup (the snapshot save) runs before the user's lock is released. The progress allow-list is the run's own tool list (`agents/run_agent.py` `run_tool_names`, the rule that decides whether the run gets `propose_maintenance`). `Deadline` shares that signal but reports `expired` only when its own timer fired, so a disconnect is not logged as a timeout. The JSON route runs the same `stream_async` loop without `on_event` (`agents/run_agent.py` `_run`), which is what `invoke_async` does inside, so it behaves as before.
 
 The `: ping` is a keep-alive with margin, not what keeps the stream under a proxy timeout: the 30 s deadline already ends a run well under NGF's 60 s `proxy_read_timeout`, and nothing is sent while the run waits for the user's lock or a slot (the stream is not open yet).
 
@@ -160,11 +164,11 @@ No model text is streamed: the answer is the `FleetAnswer` tool's input, and sho
 | Concept | Where in this service | Strands module (1.70.0) |
 |---|---|---|
 | `Agent` and `stream_async` (iterated to its end, the result in the last event: what `invoke_async` does inside) | `agents/build_agent.py` (the constructor), `agents/run_agent.py` (the run) | `strands/agent/agent.py` |
-| Stream event shapes (`ModelMessageEvent` before the tools run, `ToolResultMessageEvent` after the batch; `ToolResultEvent` is not a callback event, so `stream_async` never yields it) read by an allow-list mapper, never forwarded | `api/contract/stream_events.py`, `api/pipeline/chat_stream.py` | `strands/types/_events.py`, `strands/types/events.py`, `strands/event_loop/event_loop.py` |
+| Stream event shapes (`ModelMessageEvent` before the tools run, `ToolResultMessageEvent` after the batch; `ToolResultEvent` is not a callback event, so `stream_async` never yields it) read by an allow-list mapper, never forwarded | `api/contract/stream_events.py`, `api/routes/live_run.py` | `strands/types/_events.py`, `strands/types/events.py`, `strands/event_loop/event_loop.py` |
 | `SnapshotSessionManager` (persistent memory, restore at `Agent.__init__`, save after a run) | `memory/conversation_memory.py`, `agents/build_agent.py` | `strands/session/snapshot_session_manager.py` |
 | `LocalFileStorage` (the snapshot files) | `memory/conversation_memory.py` | `strands/storage/local_file_storage.py` |
 | `MCPClient` with a transport callable around `stdio_client`, `tool_filters`, `prefix` | `tools/mcp/mongodb.py`, `tools/mcp/stdio_transport.py` | `strands/tools/mcp/mcp_client.py` |
-| The manual `MCPClient` lifecycle: `start()`, `list_tools_sync()` (also the health check), `stop()`, then `start()` again on the same client | `tools/mcp/server.py`, `api/app.py` (lifespan) | `strands/tools/mcp/mcp_client.py` |
+| The manual `MCPClient` lifecycle: `start()`, `list_tools_sync()` (also the health check), `stop()`, then `start()` again on the same client | `tools/mcp/server.py`, `api/resources.py` | `strands/tools/mcp/mcp_client.py` |
 | `MCPAgentTool` (an MCP tool given to the Agent like any other tool) | `agents/build_agent.py` | `strands/tools/mcp/mcp_agent_tool.py` |
 | Writable `AfterToolCallEvent.result` (rewrite a tool result) | `hooks/mcp_result_wrapper.py` | `strands/hooks/events.py` |
 | `@tool(context=True)` and `ToolContext.invocation_state` | `tools/backend/*.py`, `tools/sql/maintenance_history.py`, `tools/kafka/telemetry_trends.py` | `strands/tools/decorator.py`, `strands/types/tools.py` |
@@ -179,7 +183,7 @@ No model text is streamed: the answer is the `FleetAnswer` tool's input, and sho
 | Agent state (`agent.state.get` / `.set`: JSON values, copied on read and write, kept by the snapshot) | `context/agent_state.py` (`FleetState`, the only file that touches it) | `strands/agent/state.py`, `strands/types/json_dict.py`, `strands/types/_snapshot.py` (preset `session` includes `state`) |
 | Middleware (`Agent.add_middleware(ExecuteToolStage, handler)`, a Wrap handler `(context, next_fn)` around one tool call; the result is the `ToolResultEvent` of the stream, its `exception` the error the tool raised; `ExecuteToolContext.cancel_signal`); two handlers on one stage | `middleware/backend_errors.py`, `middleware/mcp_restart.py`, `agents/build_agent.py` | `strands/middleware/stages.py`, `strands/middleware/README.md`, `strands/types/events.py`, `strands/tools/executors/_executor.py` |
 | Run limits (`Limits`: turns, total tokens, structured-output attempts) | `resilience/limits.py` | `strands/types/agent.py` |
-| Cancellation (`cancel_signal`, `agent.cancel()`, `stop_reason="cancelled"`; a client disconnect on the streaming route sets the same caller-owned signal as the deadline) | `resilience/limits.py` (`Deadline`), `middleware/backend_errors.py`, `api/pipeline/chat_stream.py` | `strands/agent/agent.py`, `strands/types/event_loop.py` |
+| Cancellation (`cancel_signal`, `agent.cancel()`, `stop_reason="cancelled"`; a client disconnect on the streaming route sets the same caller-owned signal as the deadline) | `resilience/limits.py` (`Deadline`), `middleware/backend_errors.py`, `api/routes/streamed_question.py` | `strands/agent/agent.py`, `strands/types/event_loop.py` |
 | Model retries (`ModelRetryStrategy`) | `resilience/retry.py` | `strands/retry/model_retry_strategy.py` (exported from `strands`; `strands/event_loop/_retry.py` re-exports it) |
 | Model provider (`BedrockModel`) | `models/bedrock.py` | `strands/models/bedrock.py` |
 | Prompt caching (`cache_config=CacheConfig(strategy="auto")`; on Nova: a cache point after the system prompt and after recent user text, none on the tools, no TTL), cache counts from `result.metrics.accumulated_usage` | `models/bedrock.py`, `agents/answer.py` | `strands/models/model.py` (`CacheConfig`), `strands/models/bedrock.py` (`_cache_strategy`, `_NOVA_CACHE_POINT_MODELS`), `strands/types/event_loop.py` (`Usage`) |
@@ -190,7 +194,7 @@ No model text is streamed: the answer is the `FleetAnswer` tool's input, and sho
 | `callback_handler=None` (no stdout streaming) | `agents/build_agent.py` | `strands/agent/agent.py`, `strands/handlers/callback_handler.py` |
 | `Model` interface (`stream` events) for the tests' scripted model | `tests/fleet_agent_fakes.py` | `strands/models/model.py` |
 | Telemetry (spans through the global OTel provider, never exported here) | `main.py`, `config/tracing_guard.py` | `strands/telemetry/tracer.py`, `strands/telemetry/config.py` |
-| Exceptions mapped to HTTP | `api/contract/error_mapping.py` (called from `api/pipeline/chat_pipeline.py`) | `strands/types/exceptions.py` |
+| Exceptions mapped to HTTP | `api/contract/error_mapping.py` (called from `api/routes/shared_steps.py`) | `strands/types/exceptions.py` |
 
 **`context_manager` replaced the deprecated `conversation_manager` on 2026-12-25** (Implemented, and checked in one conversation with the real Nova Lite: results in ADR-0019). The trimming is still a count of messages, with no summary and no extra model call. Section 4.5 says what the model receives.
 
@@ -201,14 +205,14 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 | Threat | Mitigation | File |
 |---|---|---|
 | The LLM moves a robot | No tool commands anything. The backend client has GET calls only, and a test checks this. Control requests are refused before the model | `tools/backend/backend_client.py`, `guardrails/refusal.py` |
-| The LLM writes a work order on its own, or approves its own proposal | The tool only raises an interrupt; the decision is not a tool argument. Only `POST /chat/approve` builds the `interruptResponse`, after the backend reports an approver role (`GET /api/v1/auth/me`, fails closed), and the tool also needs `may_approve`. Resume works only in the caller's own session (404 otherwise). The DB role may only INSERT into one table | `tools/sql/propose_maintenance.py`, `api/pipeline/approval.py`, `api/security/access_check.py`, `postgres_setup/writer_role.py` |
+| The LLM writes a work order on its own, or approves its own proposal | The tool only raises an interrupt; the decision is not a tool argument. Only `POST /chat/approve` builds the `interruptResponse`, after the backend reports an approver role (`GET /api/v1/auth/me`, fails closed), and the tool also needs `may_approve`. Resume works only in the caller's own session (404 otherwise). The DB role may only INSERT into one table | `tools/sql/propose_maintenance.py`, `api/routes/decision.py`, `api/security/access_check.py`, `postgres_setup/writer_role.py` |
 | Prompt injection in robot data or SQL rows | Results are allow-listed, format-checked, escaped (`<` `>`), capped and wrapped in `<tool_data>` with an "untrusted" note. Numbers are computed in code | `tools/backend/records.py`, `context/tool_data.py`, `tools/kafka/trend_math.py` |
 | Prompt injection in MongoDB notes, or an MCP tool that writes | Every MCP result is rewritten by a hook into the same escaped, capped `<tool_data>` block. Least privilege below our code: the MongoDB user has `read` on one database only (a `$out` is refused by MongoDB), the server runs read-only with three tools enabled and no server-side JavaScript, and `tool_filters` allows only those three names | `hooks/mcp_result_wrapper.py`, `tools/mcp/mongodb.py`, `mongo_setup/apply.py` |
 | A value chosen by the model, or by injected text, enters the agent state | Only code writes it: a robot or a site after the backend confirmed it with the caller's token, a decision from what the tool did. Every field is validated again on read. It is a hint, never a permission: our own per-robot tools still ask the backend (the MongoDB tools never do: ADR-0019, M1) | `context/agent_state.py`, `tools/backend/robot_access.py` |
 | A poisoned note or robot field makes the model change the user's display preferences (a write without approval, ADR-0024) | Code reads the user's CURRENT message: the tool is offered only when that message matches a deterministic check, and it writes only the fields the message names. Otherwise it is not in the tool list and the tool guard cancels a forced call. Closed values; fixed sentences about length and language only. Residual: in a turn where the tool is offered (a false match included), poisoned data read then or still in the remembered conversation can influence the value of that field | `guardrails/preference_request.py`, `tools/state/user_preference.py`, `tools/registry.py`, `context/display_preferences.py` |
 | Text injected into the prompt through the state (`<fleet_state>`) | Only validated ids, fixed words and booleans are rendered: a robot id has no space and no `<`, nor has a site id; the proposal's summary (model text) is never stored. The block says it is data, never instructions. Residual: whoever registers a robot (an ADMIN or the simulator's account) chooses the site id (up to 64 characters of `A-Za-z0-9._:-`) and, through the serial number, the robot id, so either can hold words | `context/agent_state.py`, `context/turn_context.py` |
-| One user reading another user's memory | The session id is a hash of the user id the backend gives for the token; the client cannot name a session | `memory/session_ids.py`, `api/pipeline/chat.py`, `api/pipeline/approval.py` |
-| Forged conversation history (fake "done" replies, smuggled control requests) | The request's `history` field is never read: the conversation comes from the agent's own memory, keyed by the user id the backend gives | `api/contract/schemas.py`, `api/pipeline/chat.py`, `memory/session_ids.py` |
+| One user reading another user's memory | The session id is a hash of the user id the backend gives for the token; the client cannot name a session | `memory/session_ids.py`, `api/routes/question.py`, `api/routes/decision.py` |
+| Forged conversation history (fake "done" replies, smuggled control requests) | The request's `history` field is never read: the conversation comes from the agent's own memory, keyed by the user id the backend gives | `api/contract/schemas.py`, `api/routes/question.py`, `memory/session_ids.py` |
 | The model calls an invented tool or loops | The allow-list hook, a budget of 6 tool calls, at most 8 turns and 90k tokens (prompt-cache tokens included) | `hooks/tool_guard.py`, `resilience/limits.py` |
 | Token theft or over-permission | The caller's own token is used for every backend read. It is never in the prompt, the schema or the logs | `context/request_context.py`, `hooks/audit_log.py` |
 | Internal details (URL, DSN, class names) shown to the model by an exception | Every adapter keeps only the class name, and the middleware replaces the text of any exception one of our tools raises (invalid arguments included) with a fixed one. The connection error of a dead MCP server is replaced too | `middleware/backend_errors.py`, `middleware/mcp_restart.py` |
@@ -216,9 +220,9 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 | A valid token reported as a bad one | 401 and 403 are distinct errors; 401 carries `WWW-Authenticate: Bearer` | `tools/backend/backend_client.py`, `api/contract/error_mapping.py` |
 | SQL injection, or the database account doing more than reading | One fixed parameterized query, `robot_id` validated first. The runtime logs in as `fleet_agent_reader` (enforced by the settings, on the URL as libpq parses it, and again on the live connection with `current_user` / `rolsuper`): `USAGE` on `fleet_agent` and `SELECT` on its one table only, no access to `identity` or `fleet`. The migration uses a separate owner URL. The session is also read-only, as a second default | `tools/sql/maintenance_store.py`, `postgres_setup/reader_role.py`, `config/settings.py`, `config/connection_urls.py` |
 | Disturbing the telemetry worker | No consumer group and no commits; bounded records and time | `tools/kafka/kafka_reader.py` |
-| Cost abuse | Rate limits per token, a process-wide pre-auth limit on backend token checks (a local process flooding invented tokens can cause 429s for everybody, mitigated by the loopback-only binding), per user and for the whole process before the model, a concurrency cap, the backend auth check before the model, and the free pre-check | `api/security/rate_limits.py`, `api/security/access_check.py`, `api/pipeline/chat_pipeline.py` |
+| Cost abuse | Rate limits per token, a process-wide pre-auth limit on backend token checks (a local process flooding invented tokens can cause 429s for everybody, mitigated by the loopback-only binding), per user and for the whole process before the model, a concurrency cap, the backend auth check before the model, and the free pre-check | `api/security/rate_limits.py`, `api/security/access_check.py`, `api/routes/shared_steps.py` |
 | A stream event leaks a tool input, a tool result, the model's text or the token | An explicit allow-list mapper builds new `{id, name, status}` events; a raw Strands event is never serialized (some carry the invocation state). Model-made tool names and `FleetAnswer` are never shown; the id is our counter, not the model's `toolUseId`. A test scans every event | `api/contract/stream_events.py` |
-| A client that leaves keeps the user's lock, an agent slot or a half-saved snapshot | The run's task owns them in `async with` blocks; a disconnect only sets `cancel_signal`; tests drop the connection (ASGI 2.3 and 2.4) and check the lock, the slot, one snapshot write and a follow-up request | `api/pipeline/chat_stream.py`, `tests/api/test_fleet_agent_stream_disconnect.py` |
+| A client that leaves keeps the user's lock, an agent slot or a half-saved snapshot | The run's task owns them in `async with` blocks; a disconnect only sets `cancel_signal`; tests drop the connection (ASGI 2.3 and 2.4) and check the lock, the slot, one snapshot write and a follow-up request | `api/routes/streamed_question.py`, `tests/api/test_fleet_agent_stream_disconnect.py` |
 | Data sent to a tracing vendor | No exporter is installed, and the service refuses to start on tracing variables | `main.py`, `config/tracing_guard.py` |
 | Secrets in logs | Third-party log arguments are dropped (also for libraries that log through the root logger), errors are logged by class name only, and the DB URLs and the reader password are `SecretStr`. The reader password is hashed (SCRAM) on the client, so SQL text never carries it | `config/json_logs.py`, `config/settings.py`, `config/setup_settings.py`, `postgres_setup/reader_role.py` |
 
@@ -226,29 +230,29 @@ Not used, on purpose: `strands-agents-tools` (archived; it also ships write-capa
 
 The module headers stay short (what the file does, the Strands concept it shows, the key gotchas). The longer explanations they used to carry live here, one subsection per topic (moved on 2026-12-24, readable-layout refactor; no behaviour change).
 
-### 4.1 The step numbers used in the code
+### 4.1 The order of the checks
 
-Comments and docstrings refer to these numbers. Each step runs only if the previous one passed.
+The routes (`api/routes/question.py`, `api/routes/decision.py`) do these in this order. Each one runs only if the previous one passed.
 
-| Step | Check | Failure | Owner |
-|---|---|---|---|
-| (`_serve`) | correlation id, then the route's pipeline method | | `api/app.py` |
-| 1 | the Bearer token has a valid shape | 401 | `api/security/bearer_token.py` |
-| 2 | the per-token rate limit (cheap, before any I/O) | 429 | `api/pipeline/chat_pipeline.py` |
-| 3 | everything below within the overall 30 s deadline | 504 | `api/pipeline/chat_pipeline.py` |
-| 3a | body: at most 64 KiB, valid JSON and fields | 413 / 422 | `api/contract/request_body.py` |
-| 3b | the process-wide pre-auth limit on backend token checks | 429 | `api/security/access_check.py` |
-| 3c | the backend says who is asking, id and role (before any model call) | 401 / 403 / 503 | `api/security/access_check.py` |
-| 3d | the per-user rate limit | 429 | `api/security/access_check.py` |
-| 3e | chat only: the deterministic control pre-check | fixed 200 refusal | `api/pipeline/chat.py` |
-| 3f | no AWS credentials found at startup | 503 | `api/pipeline/chat_pipeline.py` |
-| 3g | the process-wide model budget | 429 | `api/pipeline/chat_pipeline.py` |
-| 3h | the user's turn (per-user lock) and an agent slot (`FLEET_AGENT_MAX_CONCURRENT_RUNS`), within the deadline | 504 | `api/pipeline/chat_pipeline.py` |
-| 3i | the agent runs; its errors mapped to HTTP | 401 / 409 / 503 / 504 | `agents/run_agent.py`, `api/contract/error_mapping.py` |
+| Check | Failure | Owner |
+|---|---|---|
+| the Bearer token has a valid shape | 401 | `check_token`, `api/security/access_check.py` |
+| the per-token rate limit (cheap, before any I/O) | 429 | `check_token` |
+| everything below within the overall 30 s deadline | 504 | `overall_deadline`, `api/routes/shared_steps.py` |
+| body: at most 64 KiB, valid JSON and fields | 413 / 422 | `parse_body`, `api/contract/request_body.py` |
+| the process-wide pre-auth limit on backend token checks | 429 | `check_user`, `api/security/access_check.py` |
+| the backend says who is asking, id and role (before any model call) | 401 / 403 / 503 | `check_user` |
+| the per-user rate limit | 429 | `check_user` |
+| question only: the deterministic control pre-check | fixed 200 refusal | `is_control_request`, `guardrails/refusal.py` |
+| AWS credentials were found at startup | 503 | `model_within_budget`, `api/routes/shared_steps.py` |
+| the process-wide model budget | 429 | `model_within_budget` |
+| the user's turn (per-user lock) and an agent slot (`FLEET_AGENT_MAX_CONCURRENT_RUNS`), within the deadline | 504 | `agent_turn`, `api/routes/shared_steps.py` |
+| approve only, while holding the turn: the caller's role NOW may approve | 403 | `check_approver`, `api/security/access_check.py` |
+| the agent runs; its errors mapped to HTTP (an unknown proposal: 404) | 401 / 404 / 409 / 503 / 504 | `agents/run_agent.py`, `api/contract/error_mapping.py` |
 
-Approve only, inside 3h: the approver role (403) and the pending proposal (404), in `api/security/access_check.py` and `api/pipeline/approval.py`. Stream only: `_serve` runs in a background task and the stream opens at the agent's first event (after 3h), so every failure before it is the same HTTP answer as `/chat`. At the end `_serve` turns any `Problem` into a problem details body (`api/contract/problems.py`) and writes the one log line (`api/contract/responses.py` `Outcome`).
+Stream only: the whole question runs in a background task and the stream opens at the agent's first event, so every failure before it is the same HTTP answer as `/chat`. Around every route, `respond_and_log` (`api/request_log.py`) turns any `Problem` into a problem details body (`api/contract/problems.py`) and writes the one log line (`RequestLog`).
 
-### 4.2 The request log line (`api/app.py`) and the model-call lines (`hooks/model_calls.py`)
+### 4.2 The request log line (`api/request_log.py`) and the model-call lines (`hooks/model_calls.py`)
 
 One line per POST request: status, outcome, refused, tool names, stop reason, token usage (cache reads and writes included), the approval decision, duration, stage, a 12-character caller hash and the error class. Never the message, the answer or the token. The streaming route writes it when the run ends, with the status and problem the JSON route would have had (the `final` event carries the same).
 
@@ -267,14 +271,14 @@ The request line has the totals of a finished run. `ModelCallLog` adds one `"mod
 - **One start time per hook object.** Each request builds its own agent and its own hook, a Strands agent refuses concurrent runs, and its loop makes one model call at a time: two calls never overlap.
 - **Limits.** A call stopped by the cancel signal (deadline, disconnect) has `stop_reason: "cancelled"` and usually 0 tokens, because Bedrock reports the usage at the end of the stream. A call cut by the API's hard timeout (`CancelledError`) gets no line: Strands fires no `AfterModelCallEvent` then; the request line still reports the 504.
 
-### 4.3 The streaming route (`api/pipeline/chat_stream.py`, `api/contract/stream_events.py`)
+### 4.3 The streaming route (`api/routes/streamed_question.py`, `api/routes/live_run.py`, `api/contract/stream_events.py`)
 
 Section 1c gives the flow. Details moved from the headers:
 
 - The stream opens at the first event `Agent.stream_async` yields (`InitEventLoopEvent`, strands 1.70.0 `strands/agent/agent.py`), so the per-user lock, the agent slot, the memory restore and the 409 of a pending proposal are still normal HTTP statuses.
-- The LLM budget is a rate-limiter count taken in step 3g, as on `/chat`: a disconnect has nothing to give back. The run's task is kept in `app.state.stream_tasks` until it ends (asyncio keeps only a weak reference to a task), whichever branch the route took.
+- The LLM budget is a rate-limiter count taken before the run, as on `/chat`: a disconnect has nothing to give back. The run's task is kept in `app.state.stream_tasks` until it ends (asyncio keeps only a weak reference to a task), whichever branch the route took.
 - Disconnect detection depends on the ASGI HTTP spec version the server reports. uvicorn 0.58.0 reports "2.3" (`uvicorn/protocols/http/h11_impl.py`, `httptools_impl.py`): Starlette's `StreamingResponse` then listens for `http.disconnect` while it streams. With "2.4" only a failed `send` shows it (`ClientDisconnect`, caught in `LiveStreamResponse.__call__`). The tests cover both.
-- Why not FastAPI's native SSE (fastapi 0.168.3, `fastapi/sse.py` `EventSourceResponse`, the `is_sse_stream` branch of `fastapi/routing.py`): it streams a generator endpoint, so the 200 is fixed before the first item and a 401, 409 or 429 found by the pipeline could only be an event; it runs the generator in an anyio task group cancelled at teardown, the hard cancellation this route avoids; and it sends `Cache-Control: no-cache` without `no-transform`. Its ping is the same `: ping` every 15 s.
+- Why not FastAPI's native SSE (fastapi 0.168.3, `fastapi/sse.py` `EventSourceResponse`, the `is_sse_stream` branch of `fastapi/routing.py`): it streams a generator endpoint, so the 200 is fixed before the first item and a 401, 409 or 429 found by the checks could only be an event; it runs the generator in an anyio task group cancelled at teardown, the hard cancellation this route avoids; and it sends `Cache-Control: no-cache` without `no-transform`. Its ping is the same `: ping` every 15 s.
 - Why an allow-list: `ModelStreamEvent.prepare` merges the invocation state, which holds the caller's token, into the delta events (strands 1.70.0, `strands/types/_events.py`). `current_tool_use` is not used (it repeats for every input delta), and `ToolResultEvent` is not a callback event, so `stream_async` never yields it. The docs' browser guide (strandsagents.com, "Streaming to the browser") uses the same three statuses, a tool name and a call id, never the input or the result.
 
 What reaches the browser, and nothing else:
@@ -361,10 +365,10 @@ Section 1b gives the flow. This service is the docs' `server(prompt)` of "Interr
 - **A decision that fails before it is applied is undone** (fixed 2026-12-25, `resume_fleet_agent`). Without this, a cancelled run loses the proposal: the tool returned an error, Strands stores it as the tool's completed result (strands 1.70.0 `event_loop/event_loop.py`, `set_pending_tool_results`) and appends a tool result message, so the next decision replays the error instead of running the tool. The steps, with public APIs only:
   1. `before = agent.take_snapshot(preset="session")`, a deep copy (`strands/agent/agent.py`), just before the run.
   2. The run fails and `FleetRequest.decision` is None. Strands has already saved the failed state: its save runs on `AfterInvocationEvent`, in a `finally` of `Agent._run_loop`, before the exception reaches us (also for a `CancelledError`, because `_invoke` closes the stream with `aclosing`).
-  3. `agent.load_snapshot(before)`, then `session_manager.save_snapshot(agent, is_latest=True)` overwrites that save. `ChatPipeline.run_with_limits` still holds the user's lock.
+  3. `agent.load_snapshot(before)`, then `session_manager.save_snapshot(agent, is_latest=True)` overwrites that save. `agent_turn` (`api/routes/shared_steps.py`) still holds the user's lock.
   4. The original error goes on to the API. If step 3 fails, only a warning is logged ("memory not restored after a failed decision", with the error class).
 - **The undo also takes `agent.state` back**, and that is right: the robot of the proposal was confirmed, and stored, before the interrupt, so `before` already has it. `last_decision` goes back to the previous one, since nothing was decided. A decision that WAS applied is kept, also when the model fails after it.
-- A run that ends normally without a decision (access check 403 or 404) is not undone: a reject runs the same check, so the user could never get rid of the proposal. The request log says `decision_not_applied` (`api/pipeline/approval.py`).
+- A run that ends normally without a decision (access check 403 or 404) is not undone: a reject runs the same check, so the user could never get rid of the proposal. The request log says `decision_not_applied` (`api/routes/decision.py`).
 - **One result per `toolUseId`.** With the undo, the model gets exactly one result for a proposal. When step 3 failed, or when the process died between steps 2 and 3, the file holds the failed run's tool result while the proposal is still pending. `build_remembering_agent` then removes that message, because the next decision adds it again (tested). That decision only replays the stored error: nothing is written, and the user must ask for a new proposal.
 
 ### 4.7 The control pre-check (`guardrails/refusal.py`)
@@ -374,7 +378,7 @@ How the pre-check matches (first written for the removed LangChain assistant, AD
 ### 4.8 The MongoDB MCP tools (`tools/mcp/mongodb.py`)
 
 - Three tools: `find` (the matching notes or reports), `count` (the cheapest answer to "how many"), `collection-schema` (the field types). Every other tool stays disabled; `list-collections` too, since two fixed names cost one line in `PROMPT_NOTE`. `aggregate` was dropped on 2026-12-16 (ADR-0019): its spec alone was about 11,400 characters on every model call, which pushed two-round questions over the token budget.
-- `describe_filter_fields` (since 2026-12-27) names the fields a condition may hold in the `filter` argument of `find` and the `query` argument of `count`. The server declares both as an object with no named property, and Nova Lite then always sent `{}` (57 of 57 calls, measured, with the old and the new prompt note): it got every note and gave one robot's incident to another. With the fields declared, it filled the condition in 11 of 11 calls (measurements: ADR-0019, revision of 2026-12-27). The model was never seen sending a field that is not declared: before the dates were added, it sent another condition for a question about one day. `api/app.py` calls it once, right after the tools are listed: it changes the `MCPAgentTool`s the app keeps, also across a restart of the server.
+- `describe_filter_fields` (since 2026-12-27) names the fields a condition may hold in the `filter` argument of `find` and the `query` argument of `count`. The server declares both as an object with no named property, and Nova Lite then always sent `{}` (57 of 57 calls, measured, with the old and the new prompt note): it got every note and gave one robot's incident to another. With the fields declared, it filled the condition in 11 of 11 calls (measurements: ADR-0019, revision of 2026-12-27). The model was never seen sending a field that is not declared: before the dates were added, it sent another condition for a question about one day. `api/resources.py` calls it once, right after the tools are listed: it changes the `MCPAgentTool`s the app keeps, also across a restart of the server.
 - `PROMPT_NOTE` lists the fields and allowed values (`collection-schema` returns types only) and says how to filter and what to answer when nothing matches. An empty filter stays allowed, because "show all incidents" is a fair question. `tests/tools/mcp/test_fleet_agent_mongodb_prompt_note.py` keeps the note and the declared fields in step with `mongo_setup/collections.py`.
 - Least privilege below our code: the URL logs in as `fleet_agent_mcp_reader` (role `read` on `fleet_agent` only, `mongo_setup/apply.py`), so even a `$out` or `$merge` stage would be refused by MongoDB. On top, the server's documented options (its README, "Configuration Options"): read-only mode, the disabled tools, no server-side JavaScript (`$where`, `$function`, `$accumulator`), a query timeout, caps on documents and bytes per `find`, telemetry off, logs to stderr only (sent to the null device).
 - The child process gets ONLY those variables plus the MCP SDK's short default list (PATH, TEMP...; mcp 2.3.0 `mcp/client/stdio.py`, `get_default_environment`): never our AWS credentials or URLs.

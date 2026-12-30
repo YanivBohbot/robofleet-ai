@@ -307,14 +307,15 @@ src/robofleet_fleet_agent/
   config/                  settings.py (FLEET_AGENT_*), setup_settings.py (the two setup commands),
                            connection_urls.py (URL checks), store_roles.py, tracing_guard.py,
                            json_logs.py (JSON lines + correlation_id)
-  api/                     __init__.py (the folder map), app.py (the
-                           FastAPI app, lifespan wiring, one log line per request)
-    pipeline/              chat_pipeline.py (request order, shared steps), chat.py (POST /chat),
-                           chat_stream.py (POST /chat/stream, SSE), approval.py (POST /chat/approve)
-    security/              bearer_token (token shape), access_check (who asks and their role,
-                           from the backend), rate_limits
-    contract/              schemas, request_body (413/422), responses (200 bodies, log
-                           record), problems (RFC 9457), error_mapping (exceptions -> HTTP),
+  api/                     __init__.py (the folder map), app.py (the routes, the error handlers),
+                           resources.py (the long-lived objects), request_log.py (one log line
+                           per request, errors to HTTP answers)
+    routes/                question.py (POST /chat), streamed_question.py (POST /chat/stream, SSE)
+                           and live_run.py (its link with the run), decision.py
+                           (POST /chat/approve), shared_steps.py (deadline, budget, slot)
+    security/              access_check (token, who asks and their role, from the backend),
+                           bearer_token (token shape), rate_limits
+    contract/              schemas, request_body (413/422), responses (200 bodies), problems (RFC 9457), error_mapping (exceptions -> HTTP),
                            stream_events (the allow-listed SSE events)
   guardrails/              refusal.py (pre-model control-request check), fixed_answers.py,
                            preference_request.py (does the message ask to change the display?)
