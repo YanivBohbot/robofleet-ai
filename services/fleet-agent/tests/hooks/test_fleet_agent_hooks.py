@@ -89,6 +89,22 @@ def test_the_audit_log_has_one_line_per_tool_call_without_payloads() -> None:
         assert leaked not in text
 
 
+def test_a_failed_tool_is_never_listed_as_used() -> None:
+    # The dashboard shows `tools_used` as "Data used: ...": a call that failed gave no data.
+    unknown = tool_call("get_robot_live_state", {"robot_id": "rbt-sim-amr-0099"})
+    model = ScriptedModel([unknown], [final_answer("not found")])
+    answer, _ = _run(model, FakeBackend())
+    assert answer.tools_used == []
+
+
+def test_a_tool_that_failed_then_succeeded_is_listed_once() -> None:
+    unknown = tool_call("get_robot_live_state", {"robot_id": "rbt-sim-amr-0099"})
+    known = tool_call("get_robot_live_state", {"robot_id": "rbt-sim-amr-0003"})
+    model = ScriptedModel([unknown], [known], [final_answer("Robot 3 is moving.")])
+    answer, _ = _run(model, FakeBackend())
+    assert answer.tools_used == ["get_robot_live_state"]
+
+
 def test_a_data_error_is_sent_as_an_error_result_and_audited_as_error() -> None:
     stream = io.StringIO()
     configure_logging(stream=stream)

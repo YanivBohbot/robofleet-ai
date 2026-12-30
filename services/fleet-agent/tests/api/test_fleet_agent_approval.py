@@ -365,6 +365,7 @@ def test_a_deadline_during_the_approved_insert_reports_the_decision_and_frees_th
         "work_order_created": True,
     }
     assert approved.json()["answer"] == "The maintenance work order is approved and recorded."
+    assert approved.json()["tools_used"] == ["propose_maintenance"]
     assert len(store.orders) == 1
     # Not locked out: chat works again, and the decided proposal is no longer pending.
     assert later.status_code == 200
@@ -404,6 +405,7 @@ def test_an_approval_whose_insert_fails_reports_no_work_order(tmp_path: Path) ->
         "robot_id": "rbt-sim-amr-0005",
         "work_order_created": False,
     }
+    assert response.json()["tools_used"] == []  # the call failed
     assert store.orders == []
 
 
