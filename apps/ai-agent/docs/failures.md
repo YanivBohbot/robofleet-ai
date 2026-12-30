@@ -1,6 +1,6 @@
 # When a tool fails
 
-A tool never decides what its failure becomes. It lets a backend error go up, and one middleware, `tools/failed_calls.py`, decides for all our tools.
+A tool never decides what its failure becomes. It lets a backend error go up, and one middleware, `tools/failed_tool_calls.py`, decides for all our tools.
 
 | What the tool raised | The model is told | The run |
 |---|---|---|

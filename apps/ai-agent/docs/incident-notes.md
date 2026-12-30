@@ -14,7 +14,7 @@ It is optional. Without `FLEET_AGENT_MONGO_MCP_URL`, without Node.js, or if the 
 
 Each description is sent with every model call, about 8,800 characters for the three, even for a question about a battery. That is why the others stay off.
 
-**The server does not say which fields can be searched.** Nova Lite then sent an empty condition, read every note, and gave one robot's incident to another. `describe_filter_fields` (`tools/incident_notes/mongodb.py`) adds the fields to the tools' descriptions, and `PROMPT_NOTE` says how to use them. A test keeps both in step with `database_setup/mongodb/collections.py`. The measurements: [ADR-0019](../../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md).
+**The server does not say which fields can be searched.** Nova Lite then sent an empty condition, read every note, and gave one robot's incident to another. `describe_filter_fields` (`tools/incident_notes/mongodb_tools.py`) adds the fields to the tools' descriptions, and `PROMPT_NOTE` says how to use them. A test keeps both in step with `database_setup/mongodb/collections.py`. The measurements: [ADR-0019](../../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md).
 
 ## Why it can only read
 

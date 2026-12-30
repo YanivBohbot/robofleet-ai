@@ -1,6 +1,6 @@
 # A proposal and its approval
 
-How a run stops in the middle of a tool, waits for a human, and goes on in another request. The files: `tools/maintenance/propose_maintenance.py` (the tool), `agent/run_agent.py` (`resume_fleet_agent`), `api/routes/decision.py` (the route), `agent/pending_proposals.py` (is a proposal waiting?). What the dashboard sends and receives: [README](../README.md#a-maintenance-proposal).
+How a run stops in the middle of a tool, waits for a human, and goes on in another request. The files: `tools/maintenance/propose_maintenance.py` (the tool), `agent/run_agent.py` (`resume_fleet_agent`), `api/routes/approve_or_reject.py` (the route), `agent/pending_proposals.py` (is a proposal waiting?). What the dashboard sends and receives: [README](../README.md#a-maintenance-proposal).
 
 ## The two requests
 

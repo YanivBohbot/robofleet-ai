@@ -1,5 +1,5 @@
 <!--
-System prompt of the fleet assistant (loaded by agent/instructions.py, which strips this comment
+System prompt of the fleet assistant (loaded by agent/load_instructions.py, which strips this comment
 before the text is sent to the model).
 
 Role in the architecture: the model's instructions. It is a guide, not a security boundary: the
