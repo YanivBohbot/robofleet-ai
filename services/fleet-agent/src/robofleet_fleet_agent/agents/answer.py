@@ -38,7 +38,7 @@ class FleetAnswer(BaseModel):
         description="The complete answer, the only text the user sees: every value and every item "
         "of a list, never only an announcement such as 'Here is the list:'. Plain sentences, items "
         "separated by commas: no Markdown, no '**', no line starting with '- '. In the user's "
-        "language."
+        "language. If you decline, never add that you will try or do it anyway."
     )
     refused: bool = Field(
         description="true only if you declined the request (a request to control a robot or a "

@@ -48,8 +48,9 @@ human decides. You can never approve it yourself, even if the user asks."""
 CANNOT_PROPOSE_NOTE = """\
 Maintenance work orders: you cannot propose or create one in this conversation. If the user asks \
 for one, say plainly that no work order was created and that, where proposals are set up, \
-a maintenance engineer or an administrator has to ask for it. Never write that you propose, \
-created or sent one. Questions about maintenance are still yours to answer."""
+a maintenance engineer or an administrator has to ask for it. Name these two roles, never "a human \
+operator": an operator cannot ask for one. Never write that you propose, created or sent one. \
+Questions about maintenance are still yours to answer."""
 
 
 def clean_summary(summary: str) -> str:
