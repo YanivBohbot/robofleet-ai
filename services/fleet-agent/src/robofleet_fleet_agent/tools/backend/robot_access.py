@@ -1,19 +1,15 @@
-"""Access check shared by the SQL and Kafka tools: may the CALLER see this robot at all?
+"""May the CALLER see this robot at all? Asked by the tools that read PostgreSQL or Kafka.
 
-Those tools read stores the backend does not guard, so before reading they ask the backend
-`GET /api/v1/robots/{robot_id}` with the caller's own token. The backend stays the only authority
-(ADR-0011): a future per-site rule there applies here with no change.
+The backend does not guard those stores, so they first ask it `GET /api/v1/robots/{robot_id}` with
+the caller's own token: it stays the only authority (ADR-0011).
 
 Strands concept: `ToolContext`, which gives the caller's request (`invocation_state`) and the agent
-(`agent.state`). A backend error raised here leaves the tool and is mapped by
-`tools/failed_calls.py`.
+(`agent.state`).
 
-- Fails closed: 404 "robot not found" (returned here), 403 "forbidden", nothing read and the run
-  goes on; 401 or backend down: the whole request stops (401 or 503).
-- A 200 confirms the robot and its site: both are remembered in the agent state here
-  (`memory/agent_state.py`), so they stay if the SQL or Kafka read that follows fails.
-- The MongoDB MCP tools have no such check: an accepted residual while every role may read every
-  robot and the notes are fictional (ADR-0019, M1).
+- 404: "robot not found", returned here. Any other refusal is raised, and mapped by
+  `tools/failed_calls.py`. Either way, nothing is read.
+- A 200 confirms the robot and its site: both are remembered here (`memory/agent_state.py`), even
+  if the read that follows fails.
 """
 
 from typing import Any

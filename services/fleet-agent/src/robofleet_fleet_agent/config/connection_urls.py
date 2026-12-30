@@ -1,14 +1,8 @@
-"""Checks of the connection URLs the settings accept: backend origin, PostgreSQL, MongoDB.
+"""Checks of the addresses the settings accept: backend, PostgreSQL, MongoDB.
 
-Each check reads a URL the way the client library will, and raises `ValueError` with a FIXED
-message (never the URL: it may hold a password). `settings.py` and `setup_settings.py` call them
-from their validators. Why each rule exists: `ARCHITECTURE.md`, "Configuration".
-
-- PostgreSQL: parsed by libpq itself through psycopg's `conninfo_to_dict` (psycopg 3.3.10,
-  `psycopg/conninfo.py`), so `?user=` or `service=` cannot hide the effective user.
-- MongoDB: parsed by pymongo's `parse_uri` (pymongo 4.20.3, `pymongo/synchronous/uri_parser.py`,
-  no network I/O for `mongodb://`); `mongodb+srv://` is refused (it asks DNS for options).
-- Plain http / no TLS: only to the loopback, or in-cluster mode to a Service's absolute name.
+Each one is read the way the client library will read it, by the library's own parser when there is
+one. An error is a `ValueError` with a FIXED message, never the address: it may hold a password.
+Why each rule exists: docs/configuration.md.
 """
 
 import ipaddress

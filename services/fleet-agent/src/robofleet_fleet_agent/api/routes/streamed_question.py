@@ -1,13 +1,12 @@
 """`POST /assistant/v1/chat/stream`: a question, with live tool progress as Server-Sent Events.
 
-The question itself is `routes/question.py`, unchanged, run in one background task. A queue
-(`routes/live_run.py`) joins it to the HTTP response, and its first item decides: a `Response`
-(401, 409, 429...) is sent as is; `OPENED` (the agent's first event) starts a 200
-`text/event-stream` with `tool` events, a `: ping` every 15 s and one `final`.
+`routes/question.py` runs unchanged in a background task, and a queue (`routes/live_run.py`) joins
+it to the HTTP response. The first item decides: a `Response` (401, 409, 429...) is sent as it is;
+`OPENED` (the agent has started) opens the stream.
 
-- A client that leaves only sets the cancel signal; the task is never `cancel()`ed, so the lock,
-  the slot and the snapshot save run in their own `async with` / `finally` blocks.
-- Why not FastAPI's native SSE, and the ASGI 2.3 / 2.4 disconnect detail: ARCHITECTURE.md 4.3.
+- A client that leaves only sets the cancel signal. The task is never `cancel()`ed, so the lock,
+  the slot and the saving of the memory end in their own `finally` blocks.
+- The reasons, and why not FastAPI's own support: docs/streaming.md.
 """
 
 import asyncio

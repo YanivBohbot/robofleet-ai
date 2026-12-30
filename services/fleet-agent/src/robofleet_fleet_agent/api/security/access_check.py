@@ -1,13 +1,11 @@
-"""Who may use the assistant, and how often: three plain functions the routes call in order.
+"""Who may use the assistant, and how often: three functions the routes call in order.
 
 `check_token` (its shape and its own limit), then `check_user` (the backend says who is asking),
-and for an approval `check_approver` (ADR-0020). The backend, not the JWT, decides, and it is
-asked before any model call, so anonymous callers cannot spend Bedrock money.
+and for an approval `check_approver`. The backend decides, not the JWT, and it is asked before any
+model call, so an unknown caller cannot spend money.
 
-- Both backend checks are `GET /api/v1/auth/me`, never cached: 401 bad token, 403 role refused,
-  503 down or an answer that cannot be read.
-- `check_approver` asks again, inside the user's lock, because the role can change after the
-  proposal; only `approve` needs it (`reject` does not, or a user could stay stuck).
+Both backend checks are `GET /api/v1/auth/me`, never cached. `check_approver` asks again because
+the role can change after the proposal.
 """
 
 from fastapi import Request

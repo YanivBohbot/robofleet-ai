@@ -3,9 +3,8 @@
 The run (`routes/question.py`, in a background task) puts its progress in the queue; the response
 (`routes/streamed_question.py`) sends it to the browser, and sets `cancel` if the client leaves.
 
-Strands concept: `Agent.stream_async` is an async iterator over the run's events, and a
-caller-owned `cancel_signal` stops the run cooperatively at its next checkpoint (strands 1.70.0,
-`strands/agent/agent.py`).
+Strands concept: `Agent.stream_async` gives the events of a run one by one, and a `cancel_signal`
+that the caller owns stops the run at its next step.
 """
 
 import asyncio

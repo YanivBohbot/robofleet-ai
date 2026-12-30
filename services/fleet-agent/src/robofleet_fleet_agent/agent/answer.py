@@ -1,19 +1,11 @@
-"""The agent's structured answer (`FleetAnswer`) and what the API gets back (`AgentAnswer`).
+"""The form the model must fill in (`FleetAnswer`), and what the API gets back (`AgentAnswer`).
 
-The contract between the model and the code: the model must end with `FleetAnswer {answer,
-refused}`, so the API never parses free text. `refused` is the SECOND safety layer, after the
-pre-check of `safety/refusal.py`: it catches indirect control requests.
+`answer_from_result` reads the end of a run: a proposal, the model's answer, or a fixed text (a
+refusal, a limit).
 
-Strands concept: structured output. With `structured_output_model=FleetAnswer`, Strands registers
-the Pydantic model as a tool and validates its input as the final answer, readable as
-`result.structured_output` (strands 1.70.0, `strands/agent/agent_result.py`).
-
-- `answer_from_result` reads `stop_reason`, `interrupts`, `structured_output` and
-  `metrics.accumulated_usage` into an `AgentAnswer`, the way the docs' interrupt loop does
-  (ARCHITECTURE.md 4.6): a proposal, the model's answer, or a fixed text (refusal, limit).
-- A blank `answer` is invalid: Strands sends the validation error back to the model; after
-  `MAX_STRUCTURED_OUTPUT_ATTEMPTS` failed attempts (`agent/limits.py`) the run stops.
-- `AgentAnswer.approval` (ADR-0020) is the Strands `Interrupt` a run stopped on, as is.
+Strands concept: structured output. With `structured_output_model=FleetAnswer`, Strands offers the
+form as a tool and checks what the model writes in it: `result.structured_output`. When it is not
+valid (a blank answer), Strands sends the error back to the model.
 """
 
 from dataclasses import dataclass

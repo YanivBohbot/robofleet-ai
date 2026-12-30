@@ -1,15 +1,10 @@
 """Tool: how one robot's battery and temperature changed over the last few minutes (Kafka).
 
-Reads `robot.telemetry.v1` through `kafka_reader.py` (no consumer group, no commit, bounded) and
-summarizes the window with `trend_math.py`. Read-only analytics, never a control loop
-(CLAUDE.md constraint 1).
-
 Strands concept: a `@tool(context=True)` function; the caller's token and the Kafka source come
 from `tool_context.invocation_state` (`tools/fleet_request.py`).
 
-- The topic holds every robot, so `tools/backend/robot_access.py` first asks the backend whether
-  the CALLER may see this robot; nothing is read otherwise.
-- An unreachable broker is not a request failure: the tool answers "unavailable" as data.
+Kafka holds every robot, so `robot_access_error` first asks the backend whether the CALLER may see
+this one.
 """
 
 from typing import Any

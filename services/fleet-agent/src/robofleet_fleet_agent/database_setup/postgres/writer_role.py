@@ -1,13 +1,10 @@
 """Create or update the INSERT-only role of approved work orders: `fleet_agent_work_order_writer`.
 
-Least privilege for the agent's only write (ADR-0020, `tools/maintenance/work_order_store.py`):
-LOGIN only, `USAGE` on schema `fleet_agent` and `INSERT` on `maintenance_work_order`. It cannot
-SELECT (not even its own rows), UPDATE, DELETE, or touch any other table.
+The rights behind the agent's only write in PostgreSQL (`tools/maintenance/work_order_store.py`):
+log in, use the schema `fleet_agent`, INSERT in `maintenance_work_order`. It cannot read, not even
+its own rows, nor change or delete anything.
 
-- No sequence grant: the identity column is EXPECTED to need only INSERT; the integration test
-  checks it (not yet run on 2026-12-15: Docker was off).
-- Same shape as `reader_role.py` on purpose: idempotent, password rotated on each run and hashed
-  on the client.
+Written like `reader_role.py` on purpose: it can run again, and sets the password again each time.
 """
 
 from typing import Any

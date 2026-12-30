@@ -34,7 +34,7 @@ The fleet agent has six read-only tools: `get_fleet_live_state`, `get_robot_live
 |---|---|
 | Overview, Operations, Maintenance, Diagnostics, Registry tabs | Implemented |
 | Register a robot (ADMIN, `POST /api/v1/robots`) | Implemented |
-| AI assistant questions (all roles) | Implemented. The live smoke test against the real stack and the eval are not run yet (see the fleet agent README) |
+| AI assistant questions (all roles) | Implemented, and evaluated on the real stack ([fleet agent README](../../services/fleet-agent/README.md#eval)) |
 | Control a robot through the AI | Refused by design (deterministic pre-check, then the model's own refusal; every tool is read-only) |
 | Send a robot to a point, cancel, emergency stop and reset (`FLEET_OPERATOR`, `ADMIN`) | Implemented (ADR-0026). Simulated safety only, never certified |
 | Drive a robot by hand (`FLEET_OPERATOR`, `ADMIN`) | Implemented (ADR-0027). Simulated safety only, never certified |

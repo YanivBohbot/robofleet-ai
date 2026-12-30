@@ -1,16 +1,11 @@
-"""Hook: one structured JSON log line per tool call (name, duration, outcome), no payloads.
+"""Hook: one log line per tool call (name, duration, outcome), without what it received or returned.
 
-The audit trail of a request: each line carries the `correlation_id`, so it joins the API's
-request line and the backend's logs. It also records the tools that succeeded, which the API
-returns as `tools_used`. Never logged: tool arguments, results, the token.
+It also records the tools that gave data, which the API returns as `tools_used`.
 
-Strands concept: a `HookProvider` callback on `AfterToolCallEvent`, which fires after every tool
-call with `duration`, `result` (with its `status`), `exception` and `cancel_message` (strands
-1.70.0, `strands/hooks/events.py`).
+Strands concept: a `HookProvider` with a callback on `AfterToolCallEvent`, fired after every tool
+call with its duration, its result, its exception and the reason when it was cancelled.
 
-- A name not on the allow-list was chosen by the model (maybe injected text): logged as
-  `not_allowed`, never returned in `tools_used`.
-- A data error returned by a tool (`status: "error"`) is audited as `error`, with no class.
+A name that is not allowed was invented by the model: it is logged as `not_allowed`, not as it is.
 """
 
 from typing import Any

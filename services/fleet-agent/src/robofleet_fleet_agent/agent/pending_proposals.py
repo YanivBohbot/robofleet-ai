@@ -1,17 +1,10 @@
-"""The pending maintenance proposals of a restored agent, read through the public snapshot API.
+"""Is a proposal waiting for this user's decision?
 
-Used by `agent/run_agent.py` before a chat message or a decision is sent to the agent: is a
-proposal pending (a chat message then gets 409; a decision must name one, else 404), and is the
-restored interrupt state usable at all (`agent/build_agent.py` resets it otherwise).
+`agent/run_agent.py` asks before it sends anything: a question then gets 409, and a decision that
+names no waiting proposal 404. Strands itself would raise `TypeError` or `KeyError`.
 
-Strands concept: the interrupt state of a snapshot. It is read with the PUBLIC
-`Agent.take_snapshot(preset="session")` and rebuilt as `Interrupt(**data)`, never through the
-private `agent._interrupt_state` (strands 1.70.0, `strands/interrupt.py`,
-`strands/types/_snapshot.py`).
-
-- The 409 and 404 rules exist because Strands itself would raise `TypeError` / `KeyError`.
-- A cancelled run leaves the state activated; why every approval interrupt then counts as
-  pending: ARCHITECTURE.md 4.6 (ADR-0020 security review).
+Strands concept: a saved conversation also holds the interrupts not yet answered. They are read with
+the public `Agent.take_snapshot`, never with the private `agent._interrupt_state`.
 """
 
 from typing import Any
@@ -42,7 +35,7 @@ def _interrupt_state(agent: Agent) -> dict[str, Any]:
 def pending_approvals(agent: Agent) -> list[Interrupt]:
     """The undecided maintenance proposals of a restored agent (public snapshot API).
 
-    `response` is ignored on purpose: a cancelled resume leaves it set (ARCHITECTURE.md 4.6)."""
+    `response` is ignored on purpose: a cancelled resume leaves it set (docs/approval.md)."""
     state = _interrupt_state(agent)
     if not state.get("activated"):
         return []

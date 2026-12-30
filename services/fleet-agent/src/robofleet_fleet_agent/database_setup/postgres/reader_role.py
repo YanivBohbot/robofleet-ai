@@ -1,14 +1,11 @@
-"""Create or update the read-only login role the running agent uses: `fleet_agent_reader`.
+"""Create or update the read-only role the running service uses: `fleet_agent_reader`.
 
-Least privilege for the SQL tool, called by `apply.py` after the migrations: LOGIN only (no
-superuser, role or database creation, replication or RLS bypass), `USAGE` on schema
-`fleet_agent`, `SELECT` on its two tables, and `default_transaction_read_only = on` as a second
-default. No grant on the backend's schemas (`identity`, `fleet`) (proved by the integration test).
+Its rights: log in, use the schema `fleet_agent`, SELECT on its two tables. Nothing on the backend's
+schemas. Its sessions are read-only by default.
 
-- Idempotent: create if missing, then ALTER, REVOKE ALL, GRANT; the password is set again on each
-  run, so re-running rotates it.
-- The password is hashed on the CLIENT (`PGconn.encrypt_password`, libpq's
-  `PQencryptPasswordConn`, psycopg 3.3.10), so SQL text carries only the SCRAM verifier.
+- It can run again: create the role if it is missing, then set its rights and its password again.
+- The password is hashed here, before it is sent (`encrypt_password`), so the SQL text never holds
+  it.
 """
 
 from typing import Any

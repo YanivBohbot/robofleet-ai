@@ -1,11 +1,10 @@
-"""The tracing refusal: which environment variables would send traces out of the process.
+"""Which environment variables would send traces out of the process.
 
-`main.py` refuses to start when one is set (it logs the names, never the values). Tracing would
-ship prompts, robot data and answers to a destination nobody approved (CLAUDE.md).
+`main.py` refuses to start when one is set. A trace would carry questions, robot data and answers to
+a destination nobody approved.
 
-- Strands creates spans through the OpenTelemetry API, so the OTel exporter variables count.
-- `LANGFUSE_BASE_URL` counts too: strands has no Langfuse exporter, but reads that variable to
-  shape its span attributes (strands 1.70.0, `strands/telemetry/tracer.py`, `Tracer.is_langfuse`).
+`LANGFUSE_BASE_URL` counts too, although Strands does not send anything to Langfuse: whoever sets it
+means to export.
 """
 
 from collections.abc import Mapping

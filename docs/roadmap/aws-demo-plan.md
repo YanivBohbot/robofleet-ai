@@ -52,7 +52,7 @@ The code of `main` at `3a7311c` ran in the local kind cluster (chart 0.10.0, ima
 
 - **Platform:** the dashboard and the login work, the 5 robots are ONLINE and move, and the worker writes the telemetry history to MongoDB. This is the first run of the Phase 2 worker in the cluster.
 - **Memory:** 2.9 GiB for the whole node at first, 3.3 GiB three hours later, after the questions. 8 GiB is enough for the server.
-- **Assistant:** three real Nova Lite answers in 2.4 to 3.7 seconds each, with one-hour credentials limited to that model. Two were right. **One was wrong:** asked about major incidents of robot 3, it gave the one of robot 2. It had read all the notes without a filter (details in the [fleet agent README](../../services/fleet-agent/README.md#eval)).
+- **Assistant:** three real Nova Lite answers in 2.4 to 3.7 seconds each, with one-hour credentials limited to that model. Two were right. **One was wrong:** asked about major incidents of robot 3, it gave the one of robot 2. It had read all the notes without a filter (cause and fix: [ADR-0019](../architecture/adr/0019-mcp-tool-sources-and-session-memory.md), revision of 2026-12-27).
 - **The upgrade failed once** on a setting left by the old release. The fix is in the [Helm README](../../infrastructure/helm/README.md#changing-the-platform-after-it-is-deployed). A new cluster is not affected.
 - **The laptop ran out of memory** after the image builds, and Kubernetes components restarted because the API server answered too slowly. On AWS, CI builds the images, not the server.
 

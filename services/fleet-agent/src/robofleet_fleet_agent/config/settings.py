@@ -1,14 +1,11 @@
-"""Settings of the running fleet agent, read from environment variables only (`FLEET_AGENT_*`).
+"""The settings of the running service, read from the environment variables `FLEET_AGENT_*`.
 
-The single place where configuration enters the service: every module receives a
-`FleetAgentSettings`; nothing else reads `os.environ` (except `main.py`, for the tracing refusal).
-`.env.example` documents every variable; an empty value counts as unset.
+Every module receives a `FleetAgentSettings`; nothing else reads the environment (except `main.py`,
+for the tracing refusal). `.env.example` explains every variable; an empty value counts as unset.
 
-- pydantic-settings 2.16.4 `BaseSettings`; fields are validated in declaration order, so a
-  validator reads earlier fields from `info.data` (the in-cluster flag is declared first).
-- URL checks live in `connection_urls.py`, the setup commands' settings in `setup_settings.py`,
-  the tracing refusal in `tracing_guard.py`. Rules and reasons: `ARCHITECTURE.md`, "Configuration".
-- AWS credentials are NOT settings: boto3 finds them through its standard chain.
+- The fields are validated in order, and a validator can read the earlier ones (`info.data`): that
+  is why the in-cluster flag comes first.
+- The AWS credentials are not here: boto3 finds them itself.
 """
 
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
@@ -17,7 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .connection_urls import check_backend_origin, check_mongo_reader_url, postgres_conninfo
 from .store_roles import READER_ROLE, WRITER_ROLE
 
-# Owner decision 2026-12-13 (ADR-0017): the cheapest Bedrock models. A new model id is a code
+# Owner decision (ADR-0017): the cheapest Bedrock models. A new model id is a code
 # change (and a cost decision), not an environment tweak, so the allowed ids are listed here.
 NOVA_LITE = "us.amazon.nova-lite-v1:0"
 NOVA_MICRO = "us.amazon.nova-micro-v1:0"
@@ -30,7 +27,7 @@ DEFAULT_MEMORY_DIR = ".fleet-agent-memory"
 # The bind addresses (`main.py`): the loopback by default, every interface of the pod in the
 # in-cluster mode only (a pod's 0.0.0.0 is its own network namespace, not the node's).
 LOOPBACK_BIND_HOST = "127.0.0.1"
-IN_CLUSTER_BIND_HOST = "0.0.0.0"  # noqa: S104 - in-cluster mode only, see ARCHITECTURE.md
+IN_CLUSTER_BIND_HOST = "0.0.0.0"  # noqa: S104 - in-cluster mode only, see docs/configuration.md
 # Set by the kubelet in every container (even with enableServiceLinks: false): its absence means
 # the process is not in a pod, where `.local` names may be answered by mDNS or LLMNR on a LAN.
 KUBERNETES_ENV = "KUBERNETES_SERVICE_HOST"

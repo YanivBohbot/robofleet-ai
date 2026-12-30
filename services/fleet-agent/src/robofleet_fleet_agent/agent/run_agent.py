@@ -1,20 +1,15 @@
-"""Run the fleet agent: answer one question, or resume a proposal with a human's decision.
+"""Runs the agent: `run_fleet_agent` answers a question, `resume_fleet_agent` continues a proposal
+with a human's decision.
 
-Called by `api/routes/question.py` and `api/routes/decision.py` once the request passed every
-check. The agent comes from `agent/build_agent.py`; the result is read by `agent/answer.py`.
+The agent comes from `agent/build_agent.py`; its result is read by `agent/answer.py`.
 
-Strands concept: one run iterates `agent.stream_async(...)` to its end and reads the
-`AgentResult` from the last event, which is what `invoke_async` does inside (strands 1.70.0,
-`strands/agent/agent.py`). The caller's token travels in `invocation_state`, never in a message.
-A decision resumes an interrupt with `interruptResponse` content, as the docs' "Interrupts"
-page shows (strandsagents.com).
+Strands concept: `agent.stream_async(...)` gives the events of the run, and the last one holds the
+result. The caller's token travels in `invocation_state`, never in a message. After an interrupt,
+the run continues with an `interruptResponse` instead of a text.
 
-- The streaming route adds `on_event` (sees every event, forwards none) and its `cancel_signal`.
-- Errors: model errors propagate (503), a backend failure in a tool is re-raised (401 / 503), a
-  deadline becomes `AgentDeadlineExceededError` (504). Interrupt details: ARCHITECTURE.md 4.6.
-- An answer cut at the output-token limit is not an error: it ends the run like the other limits.
-- A decision that fails before it is applied is undone in the memory (`take_snapshot`, then
-  `load_snapshot`): the proposal stays pending.
+- A failure of the backend in a tool is raised again here (401 or 503); the deadline gives
+  `AgentDeadlineExceededError` (504).
+- A decision that fails before it is applied is undone in the memory (docs/approval.md).
 """
 
 import contextlib
@@ -148,7 +143,7 @@ async def resume_fleet_agent(
     finally:
         if request.decision is not None and pending_approvals(agent):
             # Cancelled after the tool applied the decision: Strands kept the interrupt open
-            # (ARCHITECTURE.md 4.6). The decision is done and reported; start the memory afresh.
+            # (docs/approval.md). The decision is done and reported; start the memory afresh.
             _log.warning("decided proposal left open by a cancelled run: conversation reset")
             await session_manager.delete_session()
 
@@ -159,7 +154,7 @@ async def _restore_memory(
     """Put the user's memory back as it was before a decision that was not applied.
 
     Strands has already saved the failed run, with the tool's error as its result: the next
-    decision would replay that error instead of running the tool (ARCHITECTURE.md 4.6). Never
+    decision would replay that error instead of running the tool (docs/approval.md). Never
     raises: the error that ended the run must reach the API."""
     try:
         agent.load_snapshot(before)
@@ -204,8 +199,7 @@ async def _run(
             result: AgentResult = event["result"]
         except MaxTokensReachedException:
             # Strands raises for this limit only; the others come back as a stop reason. Same end
-            # for all: a result without a `FleetAnswer`. The history is already saved and valid
-            # (ARCHITECTURE.md, section 1, step 7).
+            # for all: a result without a `FleetAnswer`. The history is already saved and valid.
             result = AgentResult(
                 "max_tokens", agent.messages[-1], agent.event_loop_metrics, state={}
             )

@@ -7,8 +7,6 @@
 
 `create_app()` opens the long-lived objects at startup (`resources.py`). Every POST route goes
 through `respond_and_log` (`routes/shared_steps.py`): one HTTP answer and one log line per request.
-
-- Tests call `create_app()` with fakes (scripted model, `httpx.MockTransport`, in-memory stores).
 """
 
 import time

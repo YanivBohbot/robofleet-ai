@@ -3,9 +3,7 @@
 `api/app.py` builds a `RequestLog` and gives it to the route. On the way, the checks note how far
 the request went (`stage`, `caller`, `decision`...); the result (status, outcome, tokens...) is
 filled in by the `record_*` methods, and `respond_and_log` (`api/routes/shared_steps.py`) writes
-the line.
-
-- The line never holds the message, the answer or the token: ARCHITECTURE.md 4.2.
+the line. It never holds the message, the answer or the token.
 """
 
 import time

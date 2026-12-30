@@ -8,8 +8,8 @@
 - Who shows it to the model: `agent/turn_context.py` (hints) and
   `agent/display_preferences.py`.
 
-Strands concept: `agent.state`, a small key-value store that the model does not see (strands
-1.70.0, `strands/types/json_dict.py`). The reasons behind the choices: ARCHITECTURE.md 4.13.
+Strands concept: `agent.state`, a small key-value store that the model does not see. When each fact
+is written, and why: docs/memory.md.
 """
 
 from datetime import UTC, datetime

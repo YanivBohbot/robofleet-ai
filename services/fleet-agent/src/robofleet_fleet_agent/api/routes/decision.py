@@ -1,16 +1,12 @@
-"""`POST /assistant/v1/chat/approve` (ADR-0020): a human's decision on a pending proposal.
+"""`POST /assistant/v1/chat/approve`: a human's decision on a waiting proposal (ADR-0020).
 
-The ONLY place a human decision enters the agent. Read `apply_decision` from top to bottom: the
-same checks as a question, then, holding the user's lock, the approver role for `approve` only
-(else 403) and the agent's resume. The proposal must be pending in the CALLER's own memory (else
-404, so another user's id leaks nothing).
+The ONLY place where a human decision enters the agent. Read `apply_decision` from top to bottom:
+the same checks as a question, then the role of the approver, then the agent goes on.
 
-- `decision_outcome` comes from the tool's own record, never from the model's text.
-- A run that fails, or ends on a limit, AFTER the decision was applied still answers 200 with that
-  outcome and a fixed text: a retry would find nothing pending (404) while the work order exists.
-- A run that fails BEFORE it answers the error, and the proposal is still pending
-  (`agent/run_agent.py`). A run that ends normally without a decision (the access check answered
-  403 or 404) consumes the proposal: 200 without `decision_outcome`, logged `decision_not_applied`.
+- `decision_outcome` comes from what the tool recorded, never from the model's text.
+- Once the decision is applied, an error no longer hides it: the answer is 200 with that outcome.
+  One exception, the 30 s limit of the whole request: 504, and the caller cannot know.
+- Before it is applied, the error stands and the proposal still waits (docs/approval.md).
 """
 
 from fastapi import Request

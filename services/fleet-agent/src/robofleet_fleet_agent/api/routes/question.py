@@ -1,12 +1,10 @@
 """`POST /assistant/v1/chat`: a question, answered by the agent.
 
-Read `answer_question` from top to bottom. The order keeps the service cheap and safe: the cheap
-checks first, the backend before any model call, the agent last.
+Read `answer_question` from top to bottom: the cheap checks first, the backend before any model
+call, the agent last.
 
-- The conversation comes from the user's memory (ADR-0019), keyed by the user id the backend gave.
-- A maintenance proposal (ADR-0020) comes back as `needs_approval`; one still pending: 409.
-- The streaming route calls the same function with a `LiveRun` (`routes/live_run.py`), which
-  follows the run and can stop it.
+The streaming route calls the same function with a `LiveRun` (`routes/live_run.py`), which follows
+the run and can stop it.
 """
 
 from fastapi import Request

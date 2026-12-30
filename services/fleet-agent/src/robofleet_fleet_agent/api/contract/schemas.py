@@ -1,13 +1,7 @@
-"""Request and response bodies of the chat routes (the dashboard's contract).
+"""The bodies of the chat routes: the contract with the dashboard.
 
-`apps/frontend/src/assistant/chatApi.ts` is coded against them: `{message}` in,
-`{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused. Validated by
-`contract/request_body.py`, built by `contract/responses.py`.
-
-- `history` is accepted, because the dashboard still sends it, and never read: the agent has its
-  own memory (ADR-0019), and a client could forge it.
-- Maintenance copilot (ADR-0020), additive: a chat answer may carry `needs_approval` (with the
-  opaque `interrupt_id`), and `ApprovalRequest {interrupt_id, decision}` is the approve body.
+`apps/frontend/src/assistant/chatApi.ts` is written against them. Unknown fields are refused.
+`history` is accepted because the dashboard still sends it, and never read: a client could forge it.
 """
 
 from typing import Annotated, Literal

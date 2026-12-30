@@ -1,16 +1,11 @@
-"""Wrap every tool result as untrusted data: `<tool_data source="...">JSON</tool_data>`.
+"""Marks every tool result as data: `<tool_data source="...">JSON</tool_data>`.
 
-The last step of every tool before its text reaches the model: robot data, backend rows, Kafka
-records and SQL rows could carry a prompt injection. Defenses: compact JSON only; size caps
-(`MAX_ITEMS`, `MAX_TOOL_OUTPUT_CHARS`, cuts reported as `truncated`); `<` `>` escaped as
-`\\u003c` / `\\u003e` so no value can close the block; a reminder after it that this is data.
+What a robot, a row or a note holds could be an order written for the model. So the result is
+compact JSON, its size is limited (a cut is reported as `truncated`), `<` and `>` are escaped so
+that no value can close the block, and a reminder follows it.
 
-Strands concept: a tool result dict. `render_tool_error` returns
-`{"status": "error", "content": [...]}`, which `@tool` keeps (adding `toolUseId`), so the audit
-hook and Strands' tool metrics record an error, not a success (strands 1.70.0,
-`strands/tools/decorator.py` `_wrap_tool_result`).
-
-- Per-field allow-lists live next to each tool (e.g. `tools/backend/records.py`).
+Strands concept: the dict of a tool result. With `"status": "error"` (`render_tool_error`), Strands
+and our log count the call as failed, and the model can still explain why.
 """
 
 import json

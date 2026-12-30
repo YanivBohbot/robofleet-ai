@@ -1,17 +1,13 @@
-"""The conversation of each user: saved in local files, one session per user (ADR-0019).
+"""The conversation of each user: saved in local files, one per user (ADR-0019).
 
-How the agent remembers a user's conversation across requests: the pattern of the Strands docs
-("Session Management") as it is, plus a lock per user and a bound on what goes to the model.
+Strands concepts: a session manager (`SnapshotSessionManager`) loads the user's conversation when
+the agent is built, and saves it after each run. A context manager (`ContextManager`) decides which
+messages are sent to the model again.
 
-Strands concepts (strands 1.70.0): a session manager, `SnapshotSessionManager(session_id,
-storage=LocalFileStorage(directory))`, restores the user's latest snapshot when the agent is built
-and saves it after each run (`strands/session/snapshot_session_manager.py`). A context manager
-decides which messages stay in the context window (`strands/context_manager/`).
-
-- The docs: one live writer per conversation, no lock in the built-in managers. Two browser tabs
-  would be two live agents, so `hold()` runs one user's requests one after the other.
-- `session_id()` is the isolation boundary between users: made on the server from the id the
-  backend gave, never chosen by the client.
+- Strands takes no lock, and two browser tabs would be two agents on one file: `hold()` runs one
+  user's requests one after the other.
+- `session_id()` separates the users: it is made here, from the id the backend gave, and never
+  chosen by the client.
 """
 
 import asyncio

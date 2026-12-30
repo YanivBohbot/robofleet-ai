@@ -1,16 +1,10 @@
-"""The public events of `POST /assistant/v1/chat/stream`: an allow-list, never a raw event.
+"""The public events of `POST /assistant/v1/chat/stream`: new ones, never a Strands event as it is.
 
-Some Strands events carry the model's text, tool inputs and results, or the invocation state
-(which holds the caller's token), so nothing is forwarded as is. `ToolProgress` reads two fields
-of two event kinds and builds a new `{id, name, status}` event; only `tool`, `final` and the
-`: ping` comment reach the browser. Wire examples and rules: `ARCHITECTURE.md`, section 4.3.
+Some Strands events hold the model's text, a tool's input or the caller's token. `ToolProgress`
+reads two fields and builds `{id, name, status}`; only `tool`, `final` and `: ping` are sent.
 
-Strands concept: stream event shapes. The model's `message` event (role `assistant`, `toolUse`
-blocks) is yielded BEFORE its tools run, the tool results (role `user`, `toolResult` with a
-`status`) after the batch (strands 1.70.0, `strands/event_loop/event_loop.py`).
-
-- Only allow-listed tool names are shown (never `FleetAnswer` or an invented name); the id is
-  our own counter, not Strands' `toolUseId`.
+Strands concept: the `message` events. The one that asks for tools (role `assistant`, `toolUse`)
+comes BEFORE they run; the one with their results (role `user`, `toolResult`) after all of them.
 """
 
 import json

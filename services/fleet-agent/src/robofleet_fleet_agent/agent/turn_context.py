@@ -4,13 +4,11 @@ Two parts: `<turn_note>`, "your old answers are out of date", when there are ear
 `<fleet_state>`, the agent's state in words (`memory/agent_state.py`), when it holds something.
 
 Strands concept: the `ContextInjector` plugin. Before a model call it asks our function for a text
-and stores it in the user's message (strands 1.70.0,
-`strands/vended_plugins/context_injector/plugin.py`). It makes no model call.
+and stores it in the user's message.
 
 - Amazon Nova sees this text on the FIRST model call of a question only. What must hold on every
-  call goes in the system prompt.
+  call goes in the instructions. More: docs/memory.md.
 - Only checked ids, a checked date, a number and fixed words go in: the model reads it as it is.
-- More, with an example: ARCHITECTURE.md 4.14.
 """
 
 from strands.tools.structured_output import DEFAULT_STRUCTURED_OUTPUT_PROMPT
@@ -20,8 +18,8 @@ from ..memory.agent_state import FleetState, LastDecision, load_state
 
 INJECTOR_NAME = "fleet-turn-context"  # stored with each text: keep it stable
 
-# Without this note, Nova Lite answered a repeated question by copying its old answer (measured on
-# 2026-12-16, eval cases r01/r02). Do not reword it without running them again.
+# Without this note, Nova Lite answered a repeated question by copying its old answer (eval cases
+# r01/r02). Do not reword it without running them again.
 CURRENT_FACTS_NOTE = (
     "<turn_note>Earlier turns of this conversation are out of date. For any current fact in "
     "this question, call your tools again now; do not reuse an earlier answer or tool result."

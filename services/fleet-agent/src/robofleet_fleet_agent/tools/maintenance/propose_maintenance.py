@@ -1,16 +1,11 @@
-"""Tool: PROPOSE a maintenance work order; a human approves it before anything is written.
+"""Tool: PROPOSE a maintenance work order; a human approves before anything is written (ADR-0020).
 
-The maintenance copilot (ADR-0020), CLAUDE.md constraint 3 end to end: the model proposes, a
-human decides. Never robot control: a work order is a row in the agent's own table.
+Strands concept: an interrupt raised from a tool. `tool_context.interrupt(...)` stops the run. After
+the decision, Strands runs the tool again FROM THE TOP, and this time `interrupt()` RETURNS the
+human's answer.
 
-Strands concept: an interrupt raised from a tool, as in the docs ("Interrupts", section
-"Tools"): `approval = tool_context.interrupt("maintenance-approval", reason={...})` stops the
-run with `stop_reason == "interrupt"`; on the resume Strands re-runs the tool FROM THE TOP and
-`interrupt()` RETURNS the human's response (strands 1.70.0, `strands/types/interrupt.py`).
-
-- Only `approval == "approve"` AND `FleetRequest.may_approve` insert the work order; the model
-  cannot approve, because the response is not a tool argument.
-- The step-by-step run and its source lines: ARCHITECTURE.md, section 1b and 4.6.
+Only "approve" AND `FleetRequest.may_approve` write the work order. The model cannot approve: the
+answer is not an argument of the tool. The two requests, step by step: docs/approval.md.
 """
 
 import unicodedata

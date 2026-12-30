@@ -1,18 +1,15 @@
-"""Hook: cancel any tool call that is not on the allow-list, and cap tool calls per question.
+"""Hook: refuse a tool call that is not on the list of allowed names, or one too many.
 
-A defence-in-depth check BEFORE every tool call, outside the model's control. The agent is only
-given the tools of `tools/registry.py`, but this guard does not trust that: a name that is
-not allowed (a hallucinated tool, a tool added by mistake) is cancelled, and the per-request
-budget (`FleetRequest.max_tool_calls`) is enforced.
+The agent only gets the tools of `tools/registry.py`, but this guard does not trust that: the model
+can invent a name. It also counts the calls of one question (`FleetRequest.max_tool_calls`).
 
-Strands concept: hooks. `HookProvider.register_hooks(registry)` subscribes callbacks to typed
-events; setting `BeforeToolCallEvent.cancel_tool = "message"` makes Strands skip the tool and give
-the model an error result with that message (strands 1.70.0, `strands/hooks/events.py`,
-`strands/hooks/registry.py`).
+Strands concept: hooks. `register_hooks` links our function to an event; setting
+`BeforeToolCallEvent.cancel_tool = "message"` makes Strands skip the tool and give the model that
+message as an error.
 
-- The structured-answer tool (`FleetAnswer`) also runs as a tool: always allowed, never counted.
-- Any call, the answer included, is refused when its arguments hold text without a UTF-8 form (a
-  lone surrogate). It could be neither saved in the memory nor sent to an MCP server.
+- `FleetAnswer` also runs as a tool: always allowed, never counted.
+- Any call is refused when its arguments hold text without a UTF-8 form (a lone surrogate): it could
+  be neither saved in the memory nor sent to an MCP server.
 """
 
 import json

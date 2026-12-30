@@ -1,13 +1,8 @@
-"""Tool: the registered robots from the fleet registry (backend `GET /api/v1/robots`).
-
-Static facts (model, site, capabilities, versions, lifecycle state), as opposed to the live
-state of `fleet_live.py`. Same rules as every API tool: the caller's token, GET only,
-allow-listed fields.
+"""Tool: the registered robots (model, site, versions...), as opposed to their live state.
 
 Strands concept: a `@tool(context=True)` function, like `fleet_live.py`.
 
-- Follows the backend's cursor pagination, 50 robots per page and at most 4 pages (200 robots),
-  so one question cannot page through a huge registry.
+It reads 50 robots per page and at most 4 pages, so one question cannot read a huge registry.
 """
 
 from typing import Any

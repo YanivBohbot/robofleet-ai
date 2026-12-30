@@ -1,19 +1,14 @@
 """Middleware: when an MCP tool call fails because its server died, restart it and call again.
 
-The MongoDB MCP server is a child process. If it exits, every later call fails at once. This
-handler asks `McpServer.recover()` (`mcp_server.py`) what the failure means, then keeps the error (a
-bad query), calls once more (the server was restarted), or answers a fixed text.
+The MongoDB MCP server is a child process. `McpServer.recover()` (`mcp_server.py`) says what the
+failure means; this handler keeps the error (a bad query), calls once more (the server was
+restarted), or answers a fixed text. Calling twice is safe: these tools only read.
 
-Strands concept: a second Wrap handler on `ExecuteToolStage`, next to `tools/failed_calls.py`.
-Each one handles its own tool names and passes the others through, so their order does not matter.
-The Before and After hooks still run once per call (strands 1.70.0, `strands/middleware/`).
+Strands concept: a second handler on `ExecuteToolStage`, next to `tools/failed_calls.py`. Each one
+handles its own tool names and lets the others through, so their order does not matter.
 
-- `safety/tool_guard.py` has already refused an argument without a UTF-8 form: the MCP SDK would
-  close the session, for every user, on trying to send it.
-- Calling twice is safe because every MCP tool we allow is read-only (ADR-0019).
-- A dead server gives an error result; a client stopped after a failed restart raises, which
-  Strands turns into a result with an `exception`. Both arrive here as a `ToolResultEvent`.
-- The fixed text is plain: `mcp_result_wrapper.py` wraps it as `<tool_data>` afterwards.
+A dead server gives an error result; a client stopped after a failed restart raises, which Strands
+turns into a result with an `exception`. Both arrive here as a `ToolResultEvent`.
 """
 
 from collections.abc import AsyncGenerator

@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner decision, 2026-12-13). **Supersedes [ADR-0016](0016-llm-provider-openai.md) for new work**, and replaces the LangGraph plan of [agentic-ai-architecture.md](../agentic-ai-architecture.md) for Phase 7.
 - **Date:** 2026-12-13
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** step A1: [`services/fleet-agent`](../../services/fleet-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. **Not yet run**: the live smoke against the real stack after those fixes, and the eval. Since 2026-12-14 it is the dashboard's only AI assistant (see the update below).
+- **Implementation:** step A1: [`services/fleet-agent`](../../../services/fleet-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. It has run against the real stack since (live check of 2026-12-15 in [ADR-0020](0020-maintenance-proposals-human-approval.md), first eval on 2026-12-27). Since 2026-12-14 it is the dashboard's only AI assistant (see the update below).
 
 > **Update 2026-12-14 (step A2, [ADR-0019](0019-mcp-tool-sources-and-session-memory.md)):** the agent gains server-side memory (on by default, `FLEET_AGENT_MEMORY_ENABLED`) and four read-only MongoDB MCP tools. With the memory on, the client's history is ignored, which **closes the forged-history residual** below; with it off, that residual still applies.
 

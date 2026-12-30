@@ -4,7 +4,7 @@
 >
 > **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)), and layer 5 is now the agent's own memory instead of a cleaned client history. The text and the Mermaid version are up to date; the picture and the interactive version still show it.
 
-The fleet agent assumes that everything around the model is untrusted: the caller, the conversation history the client sends back, and the data its tools read. It is protected by 14 layers. Each layer is a check in code, not a sentence in the prompt. The path of a question crosses layers 1 to 11. Layers 12 to 14 apply to the whole process. Even if every layer failed, no tool can move a robot, because there is no write tool.
+The fleet agent assumes that everything around the model is untrusted: the caller, the conversation history the client sends back, and the data its tools read. It is protected by 14 layers. Each layer is a check in code, not a sentence in the prompt. The path of a question crosses layers 1 to 11. Layers 12 to 14 apply to the whole process. Even if every layer failed, no tool can move a robot: none has a command for one.
 
 ![Fleet agent security layers](08-agent-security.svg)
 
@@ -63,10 +63,10 @@ flowchart TD
 | 3 | Rate limits | Cost abuse, floods of invented tokens | Per token (10/min), pre-auth shared bucket (120/min), per user (10/min), global model budget (60/min), 4 concurrent runs. |
 | 4 | Control refusal | Requests to move, stop or teleoperate a robot, or to change a mission | Deterministic FR/EN rules before any model call; a fixed refusal with `refused=true` |
 | 5 | Own memory | Forged assistant turns, control requests hidden in a history | The client's `history` is never read; the earlier turns come from the agent's own memory, keyed by the user id the backend gives |
-| 6 | ToolGuard + Limits | Invented tools, runaway loops | `BeforeToolCallEvent.cancel_tool` for any name outside the allow-list; 6 tool calls, 8 turns, 40 000 tokens, 800 output tokens per call, a deadline |
+| 6 | ToolGuard + Limits | Invented tools, runaway loops | `BeforeToolCallEvent.cancel_tool` for any name outside the allow-list; 6 tool calls, 8 turns, 90 000 tokens, 800 output tokens per call, a deadline |
 | 7 | Read-only tools (since then, two tools write: a work order after a human approves, ADR-0020; the user's own display preferences, ADR-0024; not drawn) | Any write to the backend or to the fleet; theft or misuse of the caller token | The backend client has GET calls only; the token travels in `invocation_state` and is never in the prompt, the tool schema or the messages |
 | 8 | Robot visibility | Reading a robot the caller may not see through the SQL or Kafka tool | `GET /api/v1/robots/{robot_id}` with the caller token first; 403 or 404 means nothing is read |
-| 9 | Read-only DB role | SQL writes, other schemas, SQL injection | Login role `fleet_agent_reader` (`USAGE` on `fleet_agent`, `SELECT` on one table), URL checked the way libpq parses it, `SELECT current_user, rolsuper` on every connection, read-only session, one fixed parameterized query, 2 s statement timeout |
+| 9 | Read-only DB role | SQL writes, other schemas, SQL injection | Login role `fleet_agent_reader` (`USAGE` on `fleet_agent`, `SELECT` on its two tables), URL checked the way libpq parses it, `SELECT current_user, rolsuper` on every connection, read-only session, one fixed parameterized query, 2 s statement timeout |
 | 10 | Bounded Kafka read | Disturbing the telemetry worker's consumer group | `group_id=None`, auto-commit off, at most 20 000 records or 5 s, each record validated against the event contract |
 | 11 | `tool_data` wrapping | Prompt injection from robots, the backend, SQL rows or Kafka | Allow-listed fields, escaped JSON, at most 50 items or 12 000 chars, a note that the content is untrusted data |
 | 12 | Problem details | Leaking internals in error responses | RFC 9457 bodies; validation errors carry the field and message, never the rejected input; unexpected errors give a generic 500 |
@@ -92,9 +92,10 @@ Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths update
 - [`tools/maintenance/maintenance_store.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/maintenance/maintenance_store.py), [`tools/maintenance/maintenance_history.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/maintenance/maintenance_history.py), [`database_setup/postgres/reader_role.py`](../../services/fleet-agent/src/robofleet_fleet_agent/database_setup/postgres/reader_role.py)
 - [`tools/telemetry/kafka_reader.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/telemetry/kafka_reader.py), [`tools/telemetry/telemetry_trends.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/telemetry/telemetry_trends.py)
 - [`agent/instructions.md`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/instructions.md)
-- [`services/fleet-agent/ARCHITECTURE.md`](../../services/fleet-agent/ARCHITECTURE.md) (section 3, security properties), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md) (Risks)
+- [`services/fleet-agent/docs/security.md`](../../services/fleet-agent/docs/security.md) (what could go wrong, and what stops it), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md) (Risks)
 
 ## Status notes
 
 - **Implemented:** all 14 layers (step A1, 2026-12-13, revised after the security review of 2026-12-13). The eval ran against the full local stack on 2026-12-27; the results are in the service README.
-- **Proposed, not built:** step A2 (MCP tools, persistent memory), step B (a maintenance copilot whose proposals need explicit human approval and go through the backend's normal authorization and validation), and deployment to Amazon Bedrock AgentCore. Each will need its own review of these layers.
+- **Implemented since, not drawn:** the MongoDB tools, the maintenance proposal with a human approval, the display preferences. Their protections: [security.md](../../services/fleet-agent/docs/security.md).
+- **Proposed:** deployment to Amazon Bedrock AgentCore. It will need its own review of these layers.

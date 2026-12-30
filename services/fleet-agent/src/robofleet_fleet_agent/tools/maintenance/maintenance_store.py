@@ -1,14 +1,11 @@
-"""Read-only adapter of the agent's own PostgreSQL table `fleet_agent.maintenance_event`.
+"""Reads the maintenance history in the agent's own PostgreSQL table.
 
-The data source behind `get_maintenance_history`. The agent is the single writer of the
-`fleet_agent` schema (CLAUDE.md constraint 4); this module never touches the backend's schemas.
-
-- ONE fixed, parameterized query (`HISTORY_QUERY`); the model never writes SQL.
-- It logs in as `fleet_agent_reader`, which may only SELECT the agent's own two tables
-  (`database_setup/postgres/reader_role.py`); the session is read-only, with a 2 s statement
-  timeout and a 3 s connect timeout. Each connection checks `current_user` and `rolsuper` first.
-- Any failure becomes `MaintenanceStoreUnavailableError` with the error class only.
-- Sync psycopg in `asyncio.to_thread`: why, and the rest of the recipe, ARCHITECTURE.md 4.9.
+- ONE fixed query with parameters: the model never writes SQL.
+- It logs in as `fleet_agent_reader`, which may only read (`database_setup/postgres/`), and each
+  connection asks the database who it is before the query.
+- Any failure becomes `MaintenanceStoreUnavailableError`, with the class of the error only.
+- psycopg runs in a thread (`asyncio.to_thread`): its async mode does not work with the event loop
+  uvicorn uses on Windows.
 """
 
 import asyncio

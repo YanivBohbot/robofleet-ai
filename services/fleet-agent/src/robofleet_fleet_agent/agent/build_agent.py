@@ -1,21 +1,12 @@
-"""Build the Strands `Agent` of one request, restored from the user's memory.
+"""Builds the Strands `Agent` of one request, with this user's memory.
 
-Called by `agent/run_agent.py` for each question or decision. Everything an agent is made of is
-assembled here (model, prompt, tools, hooks, middleware, context manager, structured output,
-retries, session manager); the parameter-by-parameter map is in `ARCHITECTURE.md`, section 4.5.
+`build_fleet_agent` is the whole recipe: model, tools, instructions, hooks, middleware, memory.
+`build_remembering_agent` calls it, then repairs what the saved conversation may hold
+(docs/memory.md).
 
-Strands concept: the `Agent` constructor. A Strands agent keeps its own `messages` and refuses
-concurrent calls, so each request gets a NEW agent; only the model is shared. With a
-`session_manager`, the constructor also restores the user's last snapshot (strands 1.70.0,
-`strands/agent/agent.py`, `strands/session/snapshot_session_manager.py`).
-
-- The restore reads a file, so `build_remembering_agent` builds the agent in `asyncio.to_thread`.
-- After the restore: the prompt is set again from code, a dangling question is dropped, a last
-  tool result is closed by a short assistant message, and a snapshot that cannot be used is
-  reset (the reasons: ARCHITECTURE.md 4.5).
-- A plugin adds context to each new question (`agent/turn_context.py`), and a middleware the
-  saved display preferences to each call (`agent/display_preferences.py`).
-- `callback_handler=None`: the default handler would print the model's text to stdout.
+Strands concept: the `Agent` constructor. An agent holds one conversation and refuses two calls at
+once, so each request gets a NEW one; only the model is shared. With a `session_manager`, the
+constructor also loads the user's last conversation: it reads a file, hence `asyncio.to_thread`.
 """
 
 import asyncio
@@ -120,7 +111,7 @@ async def build_remembering_agent(
     propose: bool = False,
     preferences: bool = False,
 ) -> Agent:
-    """An agent restored from the user's memory, off the event loop (ARCHITECTURE.md 4.5)."""
+    """An agent restored from the user's memory, off the event loop, then repaired."""
     build = functools.partial(
         build_fleet_agent,
         model,
@@ -153,14 +144,14 @@ async def build_remembering_agent(
         and agent.messages[-1]["role"] == "user"
         and not any("toolResult" in block for block in agent.messages[-1]["content"])
     ):
-        agent.messages.pop()  # an unanswered question (ARCHITECTURE.md 4.5)
+        agent.messages.pop()  # an unanswered question, left by a failed run
     if agent.messages and agent.messages[-1]["role"] == "user":  # a tool result
         if pending_approvals(agent):
             # Left by a failed decision that was not undone: the next decision adds it again.
             agent.messages.pop()
         else:
             # Without an assistant message after it, the context manager would merge it with the
-            # next question (ARCHITECTURE.md 4.5).
+            # next question (docs/memory.md).
             closing = Message(role="assistant", content=[{"text": TOOL_RESULT_RECEIVED}])
             agent.messages.append(closing)
     return agent

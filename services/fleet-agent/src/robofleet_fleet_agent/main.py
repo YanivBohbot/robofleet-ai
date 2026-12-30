@@ -1,14 +1,9 @@
-"""Entry point: `robofleet-fleet-agent` (console script) or `python -m robofleet_fleet_agent.main`.
+"""Starts the service: `uv run --env-file .env robofleet-fleet-agent`.
 
-    uv run --env-file .env robofleet-fleet-agent
+In order: JSON logs; refuse to start if a tracing service is configured
+(`config/tracing_guard.py`); read the settings; listen on 127.0.0.1:`FLEET_AGENT_PORT`.
 
-Starts the process, in order: JSON logging; refuse to start if a tracing variable would export
-data (`config/tracing_guard.py`); settings, an invalid variable named (never its value); uvicorn
-on 127.0.0.1:`FLEET_AGENT_PORT` (0.0.0.0 only in the in-cluster mode, ADR-0021).
-
-- Strands creates spans through the OpenTelemetry API, but no SDK tracer provider or exporter is
-  ever installed here, so they are no-ops; `OTEL_SDK_DISABLED=true` is a second guard.
-- Exit codes: 0 on a clean stop (Ctrl+C), 2 on a configuration error or enabled tracing.
+Exit codes: 0 on a clean stop (Ctrl+C), 2 when a setting is wrong or tracing is on.
 """
 
 import os
