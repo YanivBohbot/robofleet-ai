@@ -5,9 +5,8 @@ A preference with its default value adds nothing. Only the sentences written her
 model, never a stored value.
 
 Strands concept: middleware on the model call. A handler on `InvokeModelStage.Input` gets the
-input of ONE model call and returns a changed copy (strands 1.70.0,
-`strands/middleware/stages.py`). It runs before every call, so the sentences also hold after a
-tool result, where Amazon Nova no longer sees the text of `turn_context.py`.
+input of ONE model call and returns a changed copy. It runs before every call, so the sentences
+also hold after a tool result, where Amazon Nova no longer sees the text of `turn_context.py`.
 """
 
 from strands.middleware import InvokeModelContext
@@ -21,7 +20,8 @@ INTRODUCTION = (
 LENGTH_SENTENCES = {
     "short": "Keep every answer short: one or two sentences. Never leave out missing data, a "
     "refusal or a warning.",
-    # A limit, because an answer cut at the token limit of a model call is an error (503).
+    # A limit, because an answer cut at the token limit of a model call is lost: the user then gets
+    # the fixed "I could not finish" text.
     "detailed": "Give detailed answers, at most 8 sentences: add the values and the context the "
     "tool data give.",
 }

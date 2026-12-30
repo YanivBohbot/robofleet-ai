@@ -1,15 +1,10 @@
-"""Hook: wrap every MCP tool result as untrusted, size-capped tool data (ADR-0019).
+"""Hook: mark every MCP tool result as data, like our own tools do (`tools/tool_data.py`).
 
-Our own tools wrap their output (`tools/tool_data.py`), but an MCP result comes straight from
-a third-party server. This hook replaces it with the same `<tool_data>` block: the server's
-structured result when it has one (else its text), `<` `>` escaped, the usual caps.
+Strands concept: `AfterToolCallEvent.result` can be replaced; what is set here is what the model
+receives.
 
-Strands concept: `AfterToolCallEvent.result` is writable; the value set here is what the model
-receives (strands 1.70.0, `strands/hooks/events.py`, `AfterToolCallEvent._can_write`).
-
-- mongodb-mcp-server 3.5.0 sends a text copy (with its own untrusted-data markers) and a
-  `structuredContent` copy: keeping only the second halves the tokens and leaves ONE marker kind.
-- A call cancelled by `safety/tool_guard.py` keeps its refusal message untouched.
+The server sends each result twice, as text and as `structuredContent`: keeping only the second
+halves the tokens.
 """
 
 from typing import Any

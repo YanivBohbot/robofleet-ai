@@ -1,19 +1,14 @@
-"""Middleware: what a failed call of one of OUR tools becomes, in one place.
+"""Middleware: what a failed call of one of OUR tools becomes, in one place (docs/failures.md).
 
-Tools let a `BackendError` raise; Strands turns it into an error result that carries it. This
-handler maps it: 400 / 403 are data for the model, a 401 or an outage stops the run (the API
-answers 401 or 503), anything else is a fixed text, never the exception's own.
+Tools let a `BackendError` raise. This handler tells the model about a 400 or a 403, stops the run
+on a 401 or an outage (the API answers 401 or 503), and turns anything else into a fixed text.
 
-Strands concept: middleware. A Wrap handler on `ExecuteToolStage` surrounds one tool call; it may
-call `next_fn` again or yield another `ToolResultEvent` (strands 1.70.0, `strands/middleware/`).
-Why not a hook: `AfterToolCallEvent` can also change a result or ask for a retry, but that retry
-fires the Before and After hooks again (two audit lines, two budget units). Middleware retries
-inside one pair of hooks.
+Strands concept: middleware. A handler on `ExecuteToolStage` surrounds one tool call: it may call
+`next_fn` a second time, or give another result. A hook could ask for a second try too, but every
+hook would then fire again (two log lines, two units of the budget).
 
-- A `BackendTransientError` is retried ONCE, for the read-only tools only: `propose_maintenance`
-  marks its one proposal before it asks the backend, so a second attempt would refuse itself.
-- `FleetAnswer` (the model needs its validation errors) and the MCP tools (never a
-  `BackendError`; `incident_notes/mcp_restart.py` handles their failures) pass through untouched.
+- The second try is for the tools that only read: `propose_maintenance` would refuse itself.
+- `FleetAnswer` and the MCP tools (`incident_notes/mcp_restart.py`) pass through untouched.
 - Never `try/except` around `next_fn`: it would swallow the interrupt of a proposal.
 """
 

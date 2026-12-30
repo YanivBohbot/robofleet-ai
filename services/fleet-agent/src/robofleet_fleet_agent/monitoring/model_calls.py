@@ -1,17 +1,15 @@
-"""Hook: one structured JSON log line per model call (duration, tokens, stop reason), no text.
+"""Hook: one log line per model call (duration, tokens, why it stopped), without any text.
 
-The request line (`request_log.py`) gives the totals of a run; these lines show each call behind
-them, with the same `correlation_id`. Never logged: the prompt, the answer, tool inputs, the text
-of an exception.
+The request line (`request_log.py`) gives the totals; these lines show each call behind them, with
+the same `correlation_id`.
 
-Strands concept: `BeforeModelCallEvent` and `AfterModelCallEvent`, fired around every attempt to
-call the model, a failed or retried one included (strands 1.70.0, `strands/hooks/events.py`).
+Strands concept: `BeforeModelCallEvent` and `AfterModelCallEvent`, fired around every call to the
+model, failed ones included.
 
-- The token usage is in `stop_response.message["metadata"]["usage"]`: the event loop puts it there
-  just before it fires the event (`strands/event_loop/event_loop.py`).
+- The tokens are in `stop_response.message["metadata"]["usage"]`, which Strands does not document.
+- After-hooks run in reverse order, so this one runs before the retry strategy's, which sleeps: a
+  duration never includes the pause.
 - One start time is enough: this object serves one agent, whose model calls never overlap.
-- After-callbacks run in reverse order of registration: this one runs before the retry strategy's,
-  which sleeps, so a duration never includes the pause before a retry.
 """
 
 import time

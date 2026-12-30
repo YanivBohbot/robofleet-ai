@@ -1,15 +1,13 @@
-"""Tools: the live state of the whole fleet, and of one robot (backend `GET .../live`).
+"""Tools: the live state of the whole fleet, and of one robot.
 
-The agent's main facts. Both tools call the backend with the CALLER's token (from
-`tool_context.invocation_state`, never from the model), keep only allow-listed and format-checked
-fields (`records.py`) and return them wrapped in `<tool_data>`.
+A good example to copy for a new tool: read the request, check the ids, ask the backend with the
+CALLER's token, keep only known fields (`records.py`), return them as `<tool_data>`.
 
-Strands concept: `@tool(context=True)`. The decorator builds the tool's JSON schema from the
-signature and the docstring (the `Args:` section becomes the parameter descriptions); the
-`tool_context` parameter is injected by Strands and is NOT part of the schema, so the model
-cannot see or fill it (strands 1.70.0, `strands/tools/decorator.py`).
+Strands concept: `@tool(context=True)`. Strands builds the tool's description from the signature and
+the docstring, which the model reads. `tool_context` is given by Strands and is NOT part of that
+description, so the model cannot see it or fill it in.
 
-- No `except` for a backend error here: it is raised, and `tools/failed_calls.py` maps it.
+No `except` for a backend error here: it goes up, and `tools/failed_calls.py` decides.
 """
 
 from typing import Any

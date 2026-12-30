@@ -1,15 +1,9 @@
-"""Tool: the maintenance watchlist, computed in code from the fleet's live state.
+"""Tool: the robots that need attention, found by code from the fleet's live state.
 
-A derived view over `GET /api/v1/robots/live`: the model does not decide which robot "needs
-attention", `watchlist()` applies fixed rules and the model reports the result. The thresholds
-are DISPLAY thresholds for the simulated fleet, not safety limits (CLAUDE.md constraints 2, 7).
+The model does not decide which robot "needs attention": `watch_reasons()` applies fixed rules, and
+the model reports the result. The thresholds are for DISPLAY, not safety limits.
 
-Strands concept: a `@tool(context=True)` function, like `fleet_live.py` (the caller's token comes
-from `tool_context.invocation_state`).
-
-- Rules (one robot can match several): battery critical < 15 %, low < 30 %; temperature critical
-  >= 60 °C, warning >= 45 °C; status ERROR, EMERGENCY_STOPPED or MAINTENANCE; connectivity OFFLINE
-  or STALE (`last_seen_at` is simulated time, never compared with the wall clock).
+Strands concept: a `@tool(context=True)` function, like `fleet_live.py`.
 """
 
 from typing import Any

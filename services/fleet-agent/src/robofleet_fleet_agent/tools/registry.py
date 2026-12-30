@@ -1,17 +1,13 @@
-"""The tool registry: the ONLY tools the agent may call, and the allow-list derived from it.
+"""The list of the tools: the only ones the agent may call.
 
-`agent/build_agent.py` gives `ALL_TOOLS` to the agent, and `safety/tool_guard.py` cancels any
-call whose name is not allowed (defence in depth). Every tool in `ALL_TOOLS` is read-only.
+`agent/build_agent.py` gives them to the agent, and `safety/tool_guard.py` cancels any other name.
 
-Strands concept: a tool is an `AgentTool` (what `@tool` and `MCPClient` both produce); the agent
-offers its `tool_name` and spec to the model.
+Strands concept: a tool is an `AgentTool`, whether it comes from `@tool` or from an `MCPClient`. The
+agent offers its name and its description to the model.
 
-- `PROPOSAL_TOOL` (ADR-0020) may PROPOSE a work order, written only after a human approves it.
-  The agent gets it only when the user can approve the proposal, later (`agent/run_agent.py`
-  `can_propose`: an approver role, work-order store set).
-- `PREFERENCE_TOOL` (ADR-0024) saves the user's own display preferences, without approval. The
-  agent gets it only when the user's message asks for it (`can_set_preferences`).
-- `allowed_tool_names` is the one place that adds the MCP tools listed at startup.
+- `ALL_TOOLS`: they only read, and every question gets them.
+- `PROPOSAL_TOOL` and `PREFERENCE_TOOL` write, and are offered only under a condition
+  (`can_propose` and `can_set_preferences`, `agent/run_agent.py`).
 """
 
 from collections.abc import Sequence

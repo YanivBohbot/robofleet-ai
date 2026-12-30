@@ -1,16 +1,13 @@
 """Tool: save how this user wants the answers displayed (length and language), nothing else.
 
-It writes without a human approval (ADR-0024): it changes only the user's own display, and the
-agent gets it only when the user's message asks for it (`safety/preference_request.py`).
+It writes without a human approval (ADR-0024), so the agent gets it only when the user's message
+asks for it (`safety/preference_request.py`).
 
-Strands concept: a tool that writes `agent.state` through `tool_context.agent`, as in the docs
-("State Management", "Using State in Tools").
+Strands concept: a tool that writes `agent.state` through `tool_context.agent`.
 
-- `"unchanged"` exists because small models tend to fill in every argument.
-- `preference_fields` holds what the user's message asks to change. Another field is ignored,
-  whatever the model sends: a poisoned note cannot change it.
-- "Back to normal answers" resets both fields, even when the model sends only one of them (seen
-  live with Nova Lite on 2026-12-25: the language stayed French).
+- A field the user's message does not name (`preference_fields`) is ignored, whatever the model
+  sends. `"unchanged"` exists because small models tend to fill in every argument.
+- "Back to normal answers" resets both fields: Nova Lite sometimes sends only one of them.
 - `async`, because Strands runs a plain `def` tool in another thread, and the other tools that
   write the state could then run at the same time.
 """

@@ -1,12 +1,10 @@
-"""INSERT-only adapter of `fleet_agent.maintenance_work_order`: the agent's only write (ADR-0020).
+"""Writes an approved work order: the agent's only write in PostgreSQL (ADR-0020).
 
-The data sink behind `propose_maintenance`, reached ONLY on the resume of an approved proposal,
-never on a model decision. Same recipe as `maintenance_store.py`, read side by side:
+Reached ONLY after a human approved. Written like `maintenance_store.py`:
 
-- ONE fixed statement (`INSERT_QUERY`), logged in as `fleet_agent_work_order_writer` (INSERT on
-  this table only), so no `RETURNING` (it would need SELECT).
-- `ON CONFLICT DO NOTHING` on (proposer, tool-use id): a replayed approval is a no-op.
-- `current_user` checked first; any failure becomes `WorkOrderStoreUnavailableError` (class only).
+- ONE fixed statement, logged in as `fleet_agent_work_order_writer`, which may only INSERT. So no
+  `RETURNING`: it would need the right to read.
+- `ON CONFLICT DO NOTHING`: the same approval sent twice writes one row.
 """
 
 import asyncio

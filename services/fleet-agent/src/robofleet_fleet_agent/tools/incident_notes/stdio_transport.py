@@ -1,17 +1,11 @@
-"""The stdio transport of an MCP server, with the one thing Strands lacks: a way to abort it.
+"""How we talk to the MCP server, a child process, with the one thing Strands lacks: `abort()`.
 
-`MCPClient` calls `connect()` on each start. It runs the server as a child process (its stderr goes
-to the null device, closed again with the process) and yields the MCP SDK's streams.
+Strands concept: a transport is a callable that returns an async context manager. `MCPClient` enters
+it in its own thread at each start, and keeps it open until the stop.
 
-Strands concept: a transport is a callable that returns an async context manager; `MCPClient`
-enters it in its background thread and keeps it open for the whole session (strands 1.70.0,
-`strands/tools/mcp/mcp_client.py` `_async_background_thread`).
-
-- Why `abort()`: `startup_timeout` does not end a start. When it expires, `start()` waits for a
-  thread that still waits for the server's first answer. A server that starts but stays silent
-  would block it forever, and `stop()` too (they share a lock). Checked on 2026-12-25.
-- `abort()` cancels the transport's own scope: the MCP SDK then kills the child process (its
-  cleanup is shielded, mcp 2.3.0 `mcp/client/stdio.py`), and `start()` raises.
+Why `abort()`: in strands 1.70.0, `startup_timeout` does not end a start. A server that starts but
+stays silent blocks `start()` for ever, and `stop()` too (they share a lock). `abort()` cancels the
+transport from inside: the MCP SDK then ends the child process, and `start()` raises.
 """
 
 import asyncio

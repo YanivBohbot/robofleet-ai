@@ -1,18 +1,12 @@
-"""The official MongoDB MCP server as a tool source for the agent (ADR-0019).
+"""The official MongoDB MCP server: its configuration, and the three tools the agent gets from it.
 
-Configures `mongodb-mcp-server` 3.5.0 (pinned in `services/fleet-agent/mcp-servers/mongodb`,
-stdio) and gives the agent THREE of its read-only tools, prefixed `mongo_`: `find`, `count` and
-`collection-schema`. Why these three: ARCHITECTURE.md 4.8. Its life (start, restart when it
-died, stop) is in `mcp_server.py`.
+The tools only read, and their names start with `mongo_`. Why these three, and why they can only
+read: docs/incident-notes.md. The life of the server is in `mcp_server.py`.
 
-Strands concept: `MCPClient` turns another process's MCP tools into `MCPAgentTool`s the agent
-uses like its own. Used as documented: a transport callable (`stdio_transport.py`),
-`tool_filters` and `prefix` (strands 1.70.0, `strands/tools/mcp/mcp_client.py`).
+Strands concept: `MCPClient` turns the tools of another program into tools the agent uses like its
+own. `tool_filters` chooses them, `prefix` renames them.
 
-- Least privilege below our code: a MongoDB user with `read` on one database, the server in
-  read-only mode, the child process given only the variables it needs (ARCHITECTURE.md 4.8).
-- `describe_filter_fields` tells the model which fields a condition may hold: the server does not.
-- Fail-closed but not fatal: if the server does not start, the agent runs without these tools.
+If the server does not start, the agent runs without these tools.
 """
 
 import shutil
@@ -85,7 +79,7 @@ FILTER_FIELDS: dict[str, Any] = {
     "occurred_at": _PERIOD,
     "shift_date": _PERIOD,
 }
-# Everything the server offers except the three tools above: `aggregate` (dropped 2026-12-16),
+# Everything the server offers except the three tools above: `aggregate` (too long, ADR-0019),
 # then categories and operation types (README "Disabled Tools"), then the remaining tool
 # names. `tool_filters` below is a second, client-side allow-list over the same three names.
 DISABLED_TOOLS = [
@@ -134,7 +128,7 @@ def describe_filter_fields(tools: Sequence[MCPAgentTool]) -> None:
     """Declare `FILTER_FIELDS` in the `filter` (find) and `query` (count) arguments, in place.
 
     The server declares both as an object without any named field, and Nova Lite then always sent
-    `{}` (measured 2026-12-27, ADR-0019). `MCPAgentTool.tool_spec` reads this schema each time
+    `{}` (measured, ADR-0019). `MCPAgentTool.tool_spec` reads this schema each time
     (strands 1.70.0), and a restarted server keeps the same tools: once at startup is enough."""
     for tool in tools:
         arguments = tool.mcp_tool.input_schema.get("properties", {})

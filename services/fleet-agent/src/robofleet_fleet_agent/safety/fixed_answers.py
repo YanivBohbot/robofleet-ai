@@ -1,9 +1,8 @@
-"""Fixed answers in the user's language: the refusal and the "could not finish" answer.
+"""The answers that must NOT come from the model, in the user's language.
 
-Used when the answer must NOT come from the model, so it is always
-the same, safe text: the pre-check refusal (`safety/refusal.py`) and the answer given when a
-per-request limit stopped the agent (`agent/limits.py`), and the answer given with a
-maintenance proposal that waits for the user's decision (ADR-0020). Ported from the old service.
+Always the same safe text: a refused order (`safety/refusal.py`), a limit that stopped the agent
+(`agent/limits.py`), a proposal that waits, a decision already applied when the run failed
+(ADR-0020).
 """
 
 import re

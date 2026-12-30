@@ -1,15 +1,10 @@
 """Tool: the maintenance history of one robot, from the agent's own table (fictional demo data).
 
-A SQL-backed tool done safely: the model picks a robot id and a count, both validated here; the
-query is fixed and parameterized in `maintenance_store.py`. Each free-text `summary` is still
-cut to `MAX_SUMMARY_CHARS` and everything is wrapped in `<tool_data>`.
+The model picks a robot id and a count, both checked here; the query is fixed
+(`maintenance_store.py`).
 
 Strands concept: a `@tool(context=True)` function; the caller's token and the SQL store come from
 `tool_context.invocation_state` (`tools/fleet_request.py`).
-
-- Before any query, `tools/backend/robot_access.py` asks the backend whether the CALLER may see
-  this robot; nothing is read otherwise.
-- An unreachable database is not a request failure: the tool answers "unavailable" as data.
 """
 
 from typing import Any

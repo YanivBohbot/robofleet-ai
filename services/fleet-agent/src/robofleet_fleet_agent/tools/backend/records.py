@@ -1,15 +1,9 @@
-"""Allow-lists and format checks for the backend's robot records (live state and registry).
+"""What the model may see of the backend's records: known fields, in a known format.
 
-The first defense of the API tools against untrusted data. Each field
-of openapi `RobotLiveState` and `Robot` that the model may see is copied only if it has the
-expected format (robot_id pattern, enums, UUID, ASCII ids, RFC 3339 timestamps, finite numbers).
-A value that does not match becomes `null` and its name is listed in `invalid_fields`, so free
-text from a robot never reaches the model. Unknown fields are dropped. `tools/tool_data.py`
-then wraps the result in `<tool_data>`.
+A value in another format becomes `null` and its name goes in `invalid_fields`, so free text from a
+robot never reaches the model. Unknown fields are dropped.
 
-`fleet_summary` computes counts, the lowest battery and the highest temperature in code, so the
-model does not have to count or compare. First written for
-the removed LangChain assistant (ADR-0016).
+`fleet_summary` counts and compares in code, so that the model does not have to.
 """
 
 import math

@@ -1,9 +1,7 @@
-"""Who is calling: the bearer token and the correlation id of a chat request.
+"""The bearer token and the correlation id of a request.
 
-`api/app.py` reads the correlation id before any check. This module only checks the token's SHAPE
-(RFC 6750 b64token, bounded length). Whether the token is valid is decided by the backend, asked
-before any model call (`security/access_check.py`): the service never verifies JWT signatures
-itself (ADR-0011).
+Only the SHAPE of the token is checked here. Whether it is valid is the backend's answer
+(`security/access_check.py`): this service never verifies a JWT itself (ADR-0011).
 """
 
 import re

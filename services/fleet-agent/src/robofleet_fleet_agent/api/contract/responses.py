@@ -1,10 +1,7 @@
 """The 200 bodies of the POST routes.
 
-`ok_response` also notes the answer in the request's log line (`monitoring/request_log.py`).
-
-- A pending proposal is shown as its Strands `Interrupt` id and reason (`needs_approval`).
-- An applied decision comes only from the tool's own record (`decision_outcome`,
-  `FleetRequest.decision`), never from the model's text (ADR-0020).
+`ok_response` also notes the answer in the request's log line. An applied decision comes only from
+what the tool recorded (`FleetRequest.decision`), never from the model's text (ADR-0020).
 """
 
 from fastapi.responses import JSONResponse

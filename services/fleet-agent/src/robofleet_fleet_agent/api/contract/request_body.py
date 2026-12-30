@@ -1,8 +1,7 @@
 """Read and validate a POST body: at most `MAX_BODY_BYTES`, then the route's Pydantic schema.
 
-The size is checked on the declared `Content-Length` and again while streaming (a client can lie
-about it), so an oversized body is never held whole in memory: 413. Invalid JSON or fields: 422
-with the field errors (`contract/problems.py`, no rejected input echoed).
+The size is checked on the declared `Content-Length` and again while reading, because a client can
+lie about it.
 """
 
 from fastapi import Request

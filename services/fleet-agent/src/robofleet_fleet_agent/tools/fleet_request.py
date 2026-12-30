@@ -1,17 +1,11 @@
 """One question, as the tools see it: the caller's token and role, and the data sources.
 
-The model must NEVER see it. The routes build one per request (`api/resources.py`), every tool
-reads it, and it collects what the API reports back (tools used, a backend failure that must become
-401 / 503, the decision).
+The model must NEVER see it. `api/resources.py` builds one per request, every tool reads it, and it
+collects what the API reports back: the tools used, a failure of the backend, the decision.
 
 Strands concept: `invocation_state`. The dict given to `agent.stream_async(...,
-invocation_state={"fleet_request": request})` reaches every `@tool(context=True)` as
-`tool_context.invocation_state` and every hook event, but never a message, so the model cannot
-read the token or pick another one (strands 1.70.0, `strands/types/tools.py` `ToolContext`).
-
-- `may_approve` (ADR-0020) is set only by the approve route after the backend's role check: the
-  second lock on the work-order insert. The tool records what it did in `decision`, which the
-  route reports, never the model's wording of it.
+invocation_state={"fleet_request": request})` reaches every `@tool(context=True)` and every hook,
+but never a message: the model can neither read the token nor pick another one.
 """
 
 from collections.abc import Mapping

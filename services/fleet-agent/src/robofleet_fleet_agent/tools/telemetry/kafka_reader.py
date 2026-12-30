@@ -1,17 +1,10 @@
-"""Bounded, read-only window over `robot.telemetry.v1` for one robot (aiokafka).
+"""The last minutes of one robot, read from Kafka (`robot.telemetry.v1`). Nothing is ever sent.
 
-The data source behind `get_telemetry_trend`. Analytics only: Kafka is never in a control loop
-(CLAUDE.md constraint 1), and nothing here produces a message.
-
-- No consumer group (`group_id=None`, partitions assigned by hand) and no commit, so the
-  telemetry worker's group `telemetry-ingest` is never touched. Bootstrap 127.0.0.1 (ADR-0013).
-- Seeks to "now - N minutes" (`offsets_for_times`), never the topic's start; at most
-  `max_records` records and `timeout_s` seconds, a cut window returned as `capped=True`.
-- Keys must be the robot id and values valid contract events (ADR-0005); invalid ones are
-  counted, heartbeats skipped silently.
-- Any failure becomes `TelemetryUnavailableError(<class name>)`, never raw exception text.
-- Checked in aiokafka 0.15.0 (`aiokafka/consumer/consumer.py`); `_scan` explains the one private
-  call (`client._wait_on_metadata`).
+- No consumer group and no commit: the telemetry worker's own reading is never disturbed.
+- It starts at "now - N minutes" and stops after `max_records` records or `timeout_s` seconds; a
+  window cut short is returned with `capped=True`.
+- Each record must follow the event contract (ADR-0005); the others are counted, not shown.
+- Any failure becomes `TelemetryUnavailableError`, with the class of the error only.
 """
 
 import asyncio

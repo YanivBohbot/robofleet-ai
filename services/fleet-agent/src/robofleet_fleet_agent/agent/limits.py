@@ -1,17 +1,11 @@
-"""Per-request limits: model turns, tokens, structured-answer attempts, and the deadline.
+"""The limits of one question: turns, tokens, attempts to answer, and the time.
 
-The cost and runaway guard of one question, applied by `agent/run_agent.py`; the API adds the
-outer 30 s timeout and the rate limits.
+Strands concepts: `Limits` stops the loop before its next turn, with a `stop_reason` and no
+exception. A `cancel_signal` (a `threading.Event`) stops it during a model call or between two
+tools: Bedrock is called in another thread, which asyncio cannot stop.
 
-Strands concepts (strands 1.70.0): `Limits` (`strands/types/agent.py`) stops the loop at the next
-turn boundary with a `stop_reason` such as `"limit_turns"`, no exception (token limits are soft),
-and `structured_output_attempts` turns a failed forced answer into a stop reason instead of a
-`StructuredOutputException`. `cancel_signal` (a `threading.Event`, `Agent.stream_async`) is
-checked while the model streams and between tools; the run then returns `"cancelled"`.
-
-- Bedrock calls run in a worker thread that asyncio cancellation cannot stop; the signal can.
-- `Deadline` sets the signal when time is up; the streaming route shares it for a disconnect, and
-  `expired` is True only when the timer fired first (a disconnect is not logged as a timeout).
+`Deadline` sets that signal when the time is up. The streaming route shares it for a client that
+leaves, and `expired` tells the two apart.
 """
 
 import asyncio
@@ -24,7 +18,7 @@ MAX_TURNS = 8  # one turn = one model call + the tools it asked for
 # Input + output, summed over the request's model calls. Strands checks Bedrock's `totalTokens`,
 # which INCLUDES the prompt-cache reads and writes (`strands/agent/invocation_context.py`), so the
 # cache lowers the price of a call but not its weight here. Each call re-sends the system prompt
-# and every tool spec; 90k leaves room for 3 to 4 tool rounds (ADR-0019, 2026-12-16).
+# and every tool spec; 90k leaves room for 3 to 4 tool rounds (ADR-0019).
 MAX_TOTAL_TOKENS = 90_000
 MAX_STRUCTURED_OUTPUT_ATTEMPTS = 2
 MAX_OUTPUT_TOKENS_PER_CALL = 800  # set on the model (agent/model.py)

@@ -1,19 +1,13 @@
-"""The model: Amazon Nova on Bedrock, how its calls are bounded, and what is tried again (ADR-0017).
+"""The model: Amazon Nova on Bedrock, how long a call may take, and what is tried again (ADR-0017).
 
-The only place that knows which LLM the agent talks to. One model is built at startup (its boto3
-client is thread-safe); each request builds its own `Agent` around it.
+The only file that knows which model answers. One is built at startup and shared by all requests.
 
-Strands concept: a model provider, `BedrockModel` (the Bedrock Converse API), and a retry strategy,
-`ModelRetryStrategy` (strands 1.70.0, `strands/models/bedrock.py`, `CacheConfig` in
-`strands/models/model.py`, `strands/retry/model_retry_strategy.py`).
+Strands concept: a model provider (`BedrockModel`) and a retry strategy (`ModelRetryStrategy`).
 
-- Nova Lite by default, Nova Micro allowed (`config/settings.py` refuses others).
-- Nova has no native structured output: Strands forces the `FleetAnswer` tool (checked live).
-- `CacheConfig(strategy="auto")`: cache points after the system prompt and recent user text,
-  matched on an exact prefix, so the shared prompt holds no per-user data.
-- Two layers of retries, each for a case the other cannot see. botocore: throttling, 5xx and
-  connection errors. Strands: throttling reported INSIDE the response stream, after botocore
-  returned. Worst case 3 x 2 = 6 rejected (unbilled) calls, and the deadline still ends the request.
+- The prompt cache makes a repeated prompt cheaper, when its start is exactly the same: no data of
+  a user goes in the instructions.
+- Two layers try again: botocore when a call is refused, Strands when Bedrock says "too many
+  requests" inside an answer that has begun. At most 3 x 2 = 6 refused calls, which are not billed.
 """
 
 from botocore.config import Config

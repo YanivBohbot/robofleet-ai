@@ -1,16 +1,10 @@
-"""Exceptions of the backend, the memory and the model, mapped to their HTTP problem.
+"""Which HTTP error an exception of the backend, the memory or the model becomes.
 
-The error table of the agent's run (`agent_run_problem`, used by `routes/shared_steps.py`) and of
-the backend's checks (`backend_problem`, used by `security/access_check.py`). The caller sees a
-fixed, generic detail, never the exception text; the class name goes only to the log line
-(`Problem.error_class`).
+`agent_run_problem` maps what the agent's run raises, `backend_problem` what a check of the backend
+raises. The caller sees a fixed text; the class of the exception goes only to the log line.
 
-Strands concept: the SDK's exception types (`strands/types/exceptions.py`), such as
-`ModelThrottledException` and `ContextWindowOverflowException`, are model failures here: 503.
-
-- A refused token is 401 with the RFC 6750 challenge; a valid token whose role is refused is 403
-  (never reported as a bad token); any other backend failure is 503.
-- A pending proposal is 409, the agent's deadline 504.
+Strands concept: the SDK's own exceptions (`strands.types.exceptions`), such as
+`ModelThrottledException`. Here they all mean "the model failed": 503.
 """
 
 import math
@@ -102,7 +96,7 @@ def agent_run_problem(error: Exception) -> Problem:
             extensions={"needs_approval": needs_approval(error.pending).model_dump()},
         )
     if isinstance(error, BackendError):
-        # No 403 branch: a tool's 403 during the run is reported as the backend failing (503).
+        # No 403 here: a tool's 403 is told to the model and does not stop the run.
         return backend_problem(error, refused_outcome="token_refused_during_run")
     if isinstance(error, (StorageError, SnapshotException)):
         # The memory could not be read (while the agent was built) or saved (after the run).

@@ -1,8 +1,6 @@
-"""Turn a window of telemetry samples into a small trend summary. Pure functions, no I/O.
+"""Turns the samples of a window into a small summary (first, last, min, max, change per minute).
 
-The analytics step of the `get_telemetry_trend` tool. The model gets
-numbers computed here (first, last, min, max, change, change per minute), not thousands of raw
-samples: fewer tokens, and no arithmetic left to the model.
+The model gets a few numbers instead of thousands of samples: fewer tokens, and no arithmetic.
 """
 
 from collections import Counter

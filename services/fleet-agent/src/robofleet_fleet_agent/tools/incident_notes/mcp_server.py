@@ -1,18 +1,14 @@
 """The life of one MCP server process: start, health check, restart, stop. One per app.
 
 `api/resources.py` starts and stops it; `mcp_restart.py` calls `recover()` when a tool call failed.
-The rules and their reasons: ARCHITECTURE.md 4.12.
+The rules and their reasons: docs/incident-notes.md.
 
-Strands concept: the manual lifecycle of `MCPClient`. `start()`, `list_tools_sync()` and `stop()`
-block, so they run in this class's own threads. After a stop, the SAME client can start again and
-the `MCPAgentTool`s listed at boot still work (strands 1.70.0, `strands/tools/mcp/mcp_client.py`).
-Its `auto_reconnect` option does not cover a stdio server that exits (same file, docstring).
+Strands concept: `MCPClient`, started and stopped by hand. Its methods block, so they run in this
+class's own threads. After a stop, the SAME client can start again, and the tools listed at startup
+still work. Its `auto_reconnect` option does not cover a child process that exits.
 
 - One shared task checks and restarts. Every failed call waits for it without owning it, so a
   cancelled request neither stops the restart nor releases the others.
-- `restarts` counts the successful ones. A call that failed under an older count only has to run
-  again: someone else already repaired the server.
-- Everything is bounded: see the constants below.
 - After `stop()`, nothing starts any more, and a start in progress is aborted.
 """
 

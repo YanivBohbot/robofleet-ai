@@ -1,17 +1,14 @@
-"""Guardrail 1: a deterministic FR/EN pre-check that refuses robot-control requests.
+"""Refuses the orders to a robot BEFORE any model call: "stop robot 3", "arrête le robot 3".
 
-Runs on every question BEFORE any model call (`api/routes/question.py`): a clear control request
-("stop robot 3", "arrête le robot 3") gets a fixed refusal, with no Bedrock call and no cost.
-The second layer is the model's `FleetAnswer.refused`; and whatever both say, no tool
-can move a robot (CLAUDE.md constraint 3).
+The answer is fixed and costs nothing. An order missed here is refused by the model
+(`FleetAnswer.refused`); and whatever both say, no tool can move a robot.
 
-- A clause is refused when it STARTS with a control verb and a robot target (position, not single
-  words, so "why did robot 3 stop?" stays answerable).
+- The message is cut into clauses, and a clause is refused when it STARTS with a control verb and a
+  robot, so "why did robot 3 stop?" can still be answered.
 - "send", "return", "envoie"... also ask for data ("return all robots with low battery"): they
   count only with a destination right after the robot ("return robot 3 to base").
 - When in doubt, let it pass: a missed order costs one model call, a false match blocks a user.
-  The tests pin the orders refused, the questions answered and the orders known to be missed.
-- How the matching works: ARCHITECTURE.md 4.7.
+  The tests list the orders refused, the questions answered and the orders known to be missed.
 """
 
 import re
