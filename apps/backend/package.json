@@ -15,15 +15,15 @@
     "db:seed": "prisma generate && tsc -p tsconfig.build.json && node --env-file-if-exists=../../.env dist/seed.js"
   },
   "dependencies": {
-    "@nestjs/common": "12.7.3",
-    "@nestjs/config": "12.1.1",
-    "@nestjs/core": "12.7.3",
-    "@nestjs/jwt": "12.0.5",
-    "@nestjs/platform-express": "12.7.3",
-    "@nestjs/platform-ws": "12.7.3",
+    "@nestjs/common": "12.7.6",
+    "@nestjs/config": "12.1.2",
+    "@nestjs/core": "12.7.6",
+    "@nestjs/jwt": "12.0.6",
+    "@nestjs/platform-express": "12.7.6",
+    "@nestjs/platform-ws": "12.7.6",
     "@nestjs/terminus": "12.2.1",
     "@nestjs/throttler": "6.8.0",
-    "@nestjs/websockets": "12.7.3",
+    "@nestjs/websockets": "12.7.6",
     "@node-rs/argon2": "2.2.2",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
@@ -38,7 +38,7 @@
     "rxjs": "7.8.2"
   },
   "devDependencies": {
-    "@nestjs/testing": "12.7.3",
+    "@nestjs/testing": "12.7.6",
     "@testcontainers/postgresql": "12.2.3",
     "@testcontainers/redis": "12.2.3",
     "@types/jest": "30.0.0",
@@ -50,6 +50,6 @@
     "supertest": "7.3.2",
     "testcontainers": "12.2.3",
     "ts-jest": "29.4.15",
-    "ws": "8.23.0"
+    "ws": "8.23.4"
   }
 }
