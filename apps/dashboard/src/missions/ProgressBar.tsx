@@ -1,4 +1,4 @@
-import { formatPercent } from './format';
+import { formatPercent } from '../fleet/format';
 
 /** A mission's progress: the number is the information, the bar only illustrates it. */
 export function ProgressBar({ percent }: { percent: number }) {

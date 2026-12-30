@@ -1,7 +1,7 @@
 import { Euler, PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 
-import { ROUTE_LOOP, WAREHOUSE } from '../fleet/mapGeometry';
+import { ROUTE_LOOP, WAREHOUSE } from '../floorMap/mapGeometry';
 import {
   CAMERA_FOV_DEG,
   GLIDE_TIME_CONSTANT_S,

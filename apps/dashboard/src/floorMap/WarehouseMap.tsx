@@ -3,7 +3,7 @@ import { memo, useId, type MouseEvent } from 'react';
 import type { Mission, MissionTarget } from '../api/missions';
 import type { RobotLiveState } from '../api/types';
 import type { DrivingReportStore } from '../control/drivingReport';
-import { isPossiblyStale, lagSeconds } from './freshness';
+import { isPossiblyStale, lagSeconds } from '../fleet/freshness';
 import { MapLegend } from './MapLegend';
 import {
   DEFAULT_VIEWPORT,

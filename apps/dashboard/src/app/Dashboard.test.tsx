@@ -11,7 +11,7 @@ import {
   snapshotWithConnectivity,
 } from '../test/fixtures';
 import { backend, renderApp, renderLoggedIn, submitLogin } from '../test/renderApp';
-import type { WarehouseMapProps } from './WarehouseMap';
+import type { WarehouseMapProps } from '../floorMap/WarehouseMap';
 
 // jsdom has no WebGL: stand in for the lazy 3D chunk and the WebGL probe.
 vi.mock('../fleet3d/Warehouse3D', () => ({

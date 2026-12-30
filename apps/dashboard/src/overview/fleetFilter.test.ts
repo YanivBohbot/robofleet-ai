@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { snapshotFixture } from '../test/fixtures';
 import { filterCounts, filterFleet } from './fleetFilter';
-import { newestSeenAtMs } from './freshness';
+import { newestSeenAtMs } from '../fleet/freshness';
 
 describe('filterFleet', () => {
   const { items } = snapshotFixture();

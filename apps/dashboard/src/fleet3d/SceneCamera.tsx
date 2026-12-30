@@ -2,7 +2,7 @@ import { OrbitControls } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useLayoutEffect, useRef, type ComponentRef, type RefObject } from 'react';
 
-import { WAREHOUSE } from '../fleet/mapGeometry';
+import { WAREHOUSE } from '../floorMap/mapGeometry';
 import { stepFollow, viewBehind, viewFromAbove, type FollowState } from './followCamera';
 import { FRAME_ORDER, type DrawnPoses } from './frameOrder';
 import { frameFloor, type Vec3 } from './sceneGeometry';

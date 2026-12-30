@@ -37,7 +37,7 @@ interface BatteryChartProps {
 
 /**
  * Fleet average battery over the session: one sample per successful poll, kept in memory for at
- * most 10 minutes (src/fleet/history.ts). One series, so no legend. Holes in the data (a hidden
+ * most 10 minutes (src/overview/history.ts). One series, so no legend. Holes in the data (a hidden
  * tab, failed polls) are drawn as holes. Plain SVG; nothing animates, so reduced motion needs no
  * special case.
  */

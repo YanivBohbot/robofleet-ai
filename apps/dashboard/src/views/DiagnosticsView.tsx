@@ -4,7 +4,7 @@ import { ApiError, NetworkError } from '../api/http';
 import { isRobotId, parseRobot, robotPath } from '../api/robots';
 import { ContractError, parseRobotLiveState, type RobotLiveState } from '../api/types';
 import { useAuthedRequest } from '../auth/AuthContext';
-import type { FleetViewProps } from '../fleet/OverviewView';
+import type { FleetViewProps } from './OverviewView';
 import {
   NO_VALUE,
   connectivityLabel,

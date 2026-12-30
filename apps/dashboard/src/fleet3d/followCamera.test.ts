@@ -1,7 +1,7 @@
 import { PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 
-import { WAREHOUSE } from '../fleet/mapGeometry';
+import { WAREHOUSE } from '../floorMap/mapGeometry';
 import { stepFollow, viewBehind, viewFromAbove, type FollowState } from './followCamera';
 import {
   CAMERA_FOV_DEG,

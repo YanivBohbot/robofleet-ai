@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { Object3D, type InstancedMesh } from 'three';
 
-import { DOCK_SIZE_M, ROUTE_LOOP, WAREHOUSE } from '../fleet/mapGeometry';
+import { DOCK_SIZE_M, ROUTE_LOOP, WAREHOUSE } from '../floorMap/mapGeometry';
 import { dashLoop, mapToScene, yawToSceneRotationY, type Vec3 } from './sceneGeometry';
 import { STATIC_TAGS, placeLabel, type LabelRegistry } from './SceneLabels';
 import type { ThemeColors } from './themeColors';

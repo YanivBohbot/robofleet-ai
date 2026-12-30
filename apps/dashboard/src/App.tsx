@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { LoginScreen } from './auth/LoginScreen';
-import { Dashboard } from './fleet/Dashboard';
+import { Dashboard } from './app/Dashboard';
 
 /** No router: one screen or the other, chosen by the in-memory session. */
 export function App() {

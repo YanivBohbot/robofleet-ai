@@ -1,7 +1,7 @@
 import { useEffect, useId, type SyntheticEvent } from 'react';
 
 import type { MissionTarget } from '../api/missions';
-import { WAREHOUSE } from '../fleet/mapGeometry';
+import { WAREHOUSE } from '../floorMap/mapGeometry';
 import { shortRobotId } from '../fleet/format';
 import {
   POINT_NAMES,

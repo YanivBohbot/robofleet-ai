@@ -1,6 +1,6 @@
 import type { Mission } from '../api/missions';
 import type { RobotLiveState } from '../api/types';
-import { ProgressBar } from '../fleet/ProgressBar';
+import { ProgressBar } from './ProgressBar';
 import { formatTarget } from './targetPoint';
 
 interface ActiveMissionProps {

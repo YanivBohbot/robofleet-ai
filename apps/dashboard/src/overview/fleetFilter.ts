@@ -1,5 +1,5 @@
 import type { RobotLiveState } from '../api/types';
-import { computeWatchlist } from './health';
+import { computeWatchlist } from '../fleet/health';
 
 /**
  * Client-side filters of the overview's fleet table. "Attention" is exactly the maintenance

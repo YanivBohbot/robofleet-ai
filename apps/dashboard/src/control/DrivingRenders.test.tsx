@@ -30,8 +30,8 @@ vi.mock('../missions/MissionList', async (importOriginal) => {
   return { ...original, MissionList };
 });
 
-vi.mock('../fleet/ActivityTable', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../fleet/ActivityTable')>();
+vi.mock('../operations/ActivityTable', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../operations/ActivityTable')>();
   const ActivityTable: typeof original.ActivityTable = (props) => {
     renders.push('table');
     return original.ActivityTable(props);
@@ -39,8 +39,8 @@ vi.mock('../fleet/ActivityTable', async (importOriginal) => {
   return { ...original, ActivityTable };
 });
 
-vi.mock('../fleet/RobotMarker', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../fleet/RobotMarker')>();
+vi.mock('../floorMap/RobotMarker', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../floorMap/RobotMarker')>();
   const RobotMarker: typeof original.RobotMarker = (props) => {
     renders.push(`marker ${props.robot.robot_id}`);
     return original.RobotMarker(props);

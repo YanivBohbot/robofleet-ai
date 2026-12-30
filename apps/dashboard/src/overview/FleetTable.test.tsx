@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { snapshotFixture } from '../test/fixtures';
 import { FleetTable } from './FleetTable';
-import { newestSeenAtMs } from './freshness';
+import { newestSeenAtMs } from '../fleet/freshness';
 
 function renderTable(onSelect = vi.fn()) {
   const { items } = snapshotFixture();

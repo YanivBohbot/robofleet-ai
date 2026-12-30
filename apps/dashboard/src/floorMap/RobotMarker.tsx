@@ -2,7 +2,7 @@ import type { KeyboardEvent } from 'react';
 
 import type { RobotLiveState } from '../api/types';
 import { useDrivingReport, type DrivingReportStore } from '../control/drivingReport';
-import { formatPercent, shortRobotId, statusLabel, statusTone } from './format';
+import { formatPercent, shortRobotId, statusLabel, statusTone } from '../fleet/format';
 import {
   DEFAULT_VIEWPORT as VIEWPORT,
   clampToFloor,

@@ -15,7 +15,7 @@ import {
   type Material,
 } from 'three';
 
-import { WAREHOUSE } from '../fleet/mapGeometry';
+import { WAREHOUSE } from '../floorMap/mapGeometry';
 import { ModelBoundary } from './ModelBoundary';
 import { mapToScene, type Vec3 } from './sceneGeometry';
 import type { ThemeColors } from './themeColors';

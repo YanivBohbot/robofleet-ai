@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { RobotLiveState } from '../api/types';
 import { snapshotFixture } from '../test/fixtures';
-import { newestSeenAtMs } from './freshness';
+import { newestSeenAtMs } from '../fleet/freshness';
 import { computeFleetKpis } from './kpis';
 
 function robot(id: string, patch: Partial<RobotLiveState> = {}): RobotLiveState {

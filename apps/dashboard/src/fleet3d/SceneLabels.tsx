@@ -5,7 +5,7 @@ import type { Mission, MissionTarget } from '../api/missions';
 import type { RobotLiveState } from '../api/types';
 import { shortRobotId, statusTone } from '../fleet/format';
 import { isPossiblyStale, lagSeconds } from '../fleet/freshness';
-import { DOCK_SIZE_M, WAREHOUSE } from '../fleet/mapGeometry';
+import { DOCK_SIZE_M, WAREHOUSE } from '../floorMap/mapGeometry';
 import { mapToScene, ndcToPixels, type Vec3 } from './sceneGeometry';
 
 /**

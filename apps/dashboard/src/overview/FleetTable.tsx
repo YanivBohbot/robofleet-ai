@@ -10,8 +10,8 @@ import {
   shortMissionId,
   statusLabel,
   statusTone,
-} from './format';
-import { formatLag, isPossiblyStale, lagSeconds } from './freshness';
+} from '../fleet/format';
+import { formatLag, isPossiblyStale, lagSeconds } from '../fleet/freshness';
 
 interface FleetTableProps {
   items: readonly RobotLiveState[];

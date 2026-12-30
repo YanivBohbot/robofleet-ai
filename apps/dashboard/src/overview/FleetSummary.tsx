@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { AmrIllustration } from '../ui/AmrIllustration';
 import { Icon, type IconName } from '../ui/icons';
-import { LOW_BATTERY_PERCENT, NO_VALUE, robotName } from './format';
+import { LOW_BATTERY_PERCENT, NO_VALUE, robotName } from '../fleet/format';
 import { formatSigned, sessionDelta, type FleetSample, type SessionHistory } from './history';
 import type { FleetKpis } from './kpis';
 
