@@ -64,10 +64,10 @@ One Dockerfile per app, built from the repository root (the pnpm and uv workspac
 |---|---|---|---|
 | backend | `docker build -f apps/backend/Dockerfile --target runtime -t robofleet/backend:dev .` | 572 MB / 124 MB | 10001 |
 | backend-migrate | `docker build -f apps/backend/Dockerfile --target migrate -t robofleet/backend-migrate:dev .` | 1.04 GB / 208 MB | 10001 |
-| telemetry-worker | `docker build -f services/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .` | 225 MB / 55 MB | 10001 |
-| simulator | `docker build -f robotics/python-simulator/Dockerfile -t robofleet/simulator:dev .` | 313 MB / 74 MB | 10001 |
-| fleet-agent | `docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .` | 1.05 GB / 266 MB | 10001 |
-| frontend | `docker build -f apps/frontend/Dockerfile -t robofleet/frontend:dev .` | 93 MB / 26 MB | 101 |
+| telemetry-worker | `docker build -f apps/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .` | 225 MB / 55 MB | 10001 |
+| simulator | `docker build -f apps/simulator/Dockerfile -t robofleet/simulator:dev .` | 313 MB / 74 MB | 10001 |
+| fleet-agent | `docker build -f apps/ai-agent/Dockerfile -t robofleet/fleet-agent:dev .` | 1.05 GB / 266 MB | 10001 |
+| frontend | `docker build -f apps/dashboard/Dockerfile -t robofleet/frontend:dev .` | 93 MB / 26 MB | 101 |
 
 Load them into the kind node (there is no registry, ADR-0021):
 
@@ -237,7 +237,7 @@ Three **Deployments**, one template folder each (`robofleet/templates/backend/`,
 
 ### The simulator's in-cluster rule (code change, ADR-0021)
 
-Outside a cluster the simulator refuses plain `http` to anything but the loopback: the service-account password is in the login body. With `SIM_IN_CLUSTER=true` (off by default, only the chart sets it), plain `http` is also accepted for exactly `<service>.<namespace>.svc.cluster.local.`, with **one trailing dot**, and only when `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container, `enableServiceLinks: false` included; checked). The dot makes the name absolute: without it the name has 4 dots, under the pods' default `ndots:5`, so the resolver first tries it with each search-list suffix appended, and a wildcard record in a search domain inherited from the host would receive the login. Relative names (`backend`, or the full name without its dot), IP addresses (a ClusterIP included), other cluster domains, look-alike suffixes, percent-encoded or non-ASCII names and ports outside 1-65535 are still refused; any value of the flag other than `true`/`false` is a configuration error. As defence in depth the simulator pod sets `dnsConfig` `ndots:1`. Tests: `robotics/python-simulator/tests/test_kafka_mode.py`. In the cluster the login crosses the pod network in clear text; the NetworkPolicies of step K6 are meant to be the control there (`backend:3000` from the Gateway, the simulator and the fleet agent only), but **they are not enforced on this laptop** (see step K6), so here that control is absent. **A `security-reviewer` item.** A cluster domain other than `cluster.local` is refused by the code: the simulator would exit 2 with a clear message.
+Outside a cluster the simulator refuses plain `http` to anything but the loopback: the service-account password is in the login body. With `SIM_IN_CLUSTER=true` (off by default, only the chart sets it), plain `http` is also accepted for exactly `<service>.<namespace>.svc.cluster.local.`, with **one trailing dot**, and only when `KUBERNETES_SERVICE_HOST` is set (the kubelet sets it in every container, `enableServiceLinks: false` included; checked). The dot makes the name absolute: without it the name has 4 dots, under the pods' default `ndots:5`, so the resolver first tries it with each search-list suffix appended, and a wildcard record in a search domain inherited from the host would receive the login. Relative names (`backend`, or the full name without its dot), IP addresses (a ClusterIP included), other cluster domains, look-alike suffixes, percent-encoded or non-ASCII names and ports outside 1-65535 are still refused; any value of the flag other than `true`/`false` is a configuration error. As defence in depth the simulator pod sets `dnsConfig` `ndots:1`. Tests: `apps/simulator/tests/test_kafka_mode.py`. In the cluster the login crosses the pod network in clear text; the NetworkPolicies of step K6 are meant to be the control there (`backend:3000` from the Gateway, the simulator and the fleet agent only), but **they are not enforced on this laptop** (see step K6), so here that control is absent. **A `security-reviewer` item.** A cluster domain other than `cluster.local` is refused by the code: the simulator would exit 2 with a clear message.
 
 ### Probes, and the order with the K3 Jobs
 
@@ -265,7 +265,7 @@ Outside a cluster the simulator refuses plain `http` to anything but the loopbac
 
 ```bash
 # the three app images (the simulator's changed in K4: rebuild it first)
-docker build -f robotics/python-simulator/Dockerfile -t robofleet/simulator:dev .
+docker build -f apps/simulator/Dockerfile -t robofleet/simulator:dev .
 for i in backend telemetry-worker simulator; do kind load docker-image robofleet/$i:dev --name robofleet; done
 node scripts/k8s-secrets.mjs                       # adds backend-jwt-secret, keeps the others
 helm upgrade --install robofleet infrastructure/helm/robofleet \
@@ -388,7 +388,7 @@ The dashboard's AI assistant runs in the cluster behind the Gateway's `/assistan
 
 ### Configuration and secrets
 
-- **The in-cluster mode** (code change, ADR-0021 item 1): `FLEET_AGENT_IN_CLUSTER=true` makes the agent bind `0.0.0.0` and accept plain `http` to the backend and a MongoDB URL without TLS for a Service's absolute name only (`<service>.<namespace>.svc.cluster.local.`), and only inside a pod (`KUBERNETES_SERVICE_HOST`). The same rule as the simulator's (step K4); details and tests in `services/fleet-agent/README.md`. The pod also sets `dnsConfig` `ndots:1`. **A `security-reviewer` item.**
+- **The in-cluster mode** (code change, ADR-0021 item 1): `FLEET_AGENT_IN_CLUSTER=true` makes the agent bind `0.0.0.0` and accept plain `http` to the backend and a MongoDB URL without TLS for a Service's absolute name only (`<service>.<namespace>.svc.cluster.local.`), and only inside a pod (`KUBERNETES_SERVICE_HOST`). The same rule as the simulator's (step K4); details and tests in `apps/ai-agent/README.md`. The pod also sets `dnsConfig` `ndots:1`. **A `security-reviewer` item.**
 - **Database and MongoDB URLs** are built by Kubernetes from the Secret, as for the Jobs: `FLEET_AGENT_DATABASE_URL` (role `fleet_agent_reader`), `FLEET_AGENT_WORK_ORDER_DATABASE_URL` (INSERT-only `fleet_agent_work_order_writer`) and `FLEET_AGENT_MONGO_MCP_URL` (user `fleet_agent_mcp_reader`, host `mongo.<namespace>.svc.cluster.local.`, `directConnection=true`: this one standalone node, never other hosts a replica set configuration could announce). The pod spec keeps the literal `$(...)`.
 - **Hardening from the security review:** the backend HTTP client ignores proxy and `.netrc` settings from the environment (`trust_env=False`); URLs must be ASCII before any host check (`str.lower()` turns the Kelvin sign U+212A into `k`); MongoDB URLs that turn TLS checks off (`tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`) are refused.
 - **Checked inside the pod, through the agent's own settings and adapters** (counts only, no value printed): the PostgreSQL reader read 2 maintenance rows; the Kafka reader read 91 telemetry samples of one robot; the MongoDB MCP server (the Node.js child) answered `count` on `incident_notes` with 6 documents, so the trailing-dot host works for the Node driver too. The startup log lists 10 tools: the 6 built-in ones, `mongo_find`, `mongo_count`, `mongo_collection-schema` and `propose_maintenance`; `llm_configured: false`.
@@ -538,7 +538,7 @@ The K4 review note on the stores is done: the four store pods now set `automount
 ### Commands
 
 ```bash
-docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .     # the code changed in K6
+docker build -f apps/ai-agent/Dockerfile -t robofleet/fleet-agent:dev .     # the code changed in K6
 kind load docker-image robofleet/fleet-agent:dev --name robofleet
 node scripts/k8s-secrets.mjs                       # nothing new in K6: "Nothing to change."
 helm upgrade --install robofleet infrastructure/helm/robofleet \
@@ -572,12 +572,12 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 > **Status: Implemented in the chart (2026-12-17), running in the kind cluster since 2026-12-27 (the setup Job completed).** `helm lint` (default and kind values) and `helm template` pass; the command itself is Testcontainers-tested against `mongo:8.0.40`, and a scratch build of the worker image runs it (uid 10001, read-only root filesystem: exit 2, "TELEMETRY_MONGO_ADMIN_URL is not set", pymongo 4.20.3 present).
 
-- **New hook Job `telemetry-mongo-db`, weight 40** (after the fleet agent's MongoDB setup, 30): the worker image runs `robofleet-telemetry-worker-db` as the store's root user, after the same `wait-for-mongo` init container as `fleet-agent-mongo-db`. It creates the `telemetry` database's time-series collection `samples`, the custom role `telemetry_samples_writer` (`insert` on `telemetry.samples`, nothing else) and the user `telemetry_writer`, and resets that user's password from the Secret on every run. Idempotent: a re-run changes nothing, a new `jobs.telemetryMongoDb.ttlSeconds` is applied in place. Details: [the worker README](../../services/telemetry-worker/README.md#history-store-setup-phase-2-step-h1).
+- **New hook Job `telemetry-mongo-db`, weight 40** (after the fleet agent's MongoDB setup, 30): the worker image runs `robofleet-telemetry-worker-db` as the store's root user, after the same `wait-for-mongo` init container as `fleet-agent-mongo-db`. It creates the `telemetry` database's time-series collection `samples`, the custom role `telemetry_samples_writer` (`insert` on `telemetry.samples`, nothing else) and the user `telemetry_writer`, and resets that user's password from the Secret on every run. Idempotent: a re-run changes nothing, a new `jobs.telemetryMongoDb.ttlSeconds` is applied in place. Details: [the worker README](../../apps/telemetry-worker/README.md#history-store-setup-phase-2-step-h1).
 - **Secret:** new key `telemetry-mongo-writer-password`, generated by `node scripts/k8s-secrets.mjs` (never printed). It is not a store key, so it can be added while the volumes exist. Run the script **before** `helm upgrade`: without the key the Job's pod waits in `CreateContainerConfigError` until its deadline.
 - **Image:** the console script is new, and the pre-upgrade hook runs before anything else, so rebuild and load the worker image first:
 
   ```bash
-  docker build -f services/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .
+  docker build -f apps/telemetry-worker/Dockerfile -t robofleet/telemetry-worker:dev .
   kind load docker-image robofleet/telemetry-worker:dev --name robofleet
   node scripts/k8s-secrets.mjs
   helm upgrade robofleet infrastructure/helm/robofleet -n robofleet -f infrastructure/helm/robofleet/values-kind.yaml --timeout 15m
@@ -589,7 +589,7 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H2: the worker writes the telemetry history
 
-> **Status: Implemented in the chart (2026-12-17), running in the kind cluster since 2026-12-27 (the history is written).** `helm lint` (kind and default values) and `helm template` pass; the worker code is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md)). The worker's own memory was not re-measured, and no NetworkPolicy is enforced here (K6).
+> **Status: Implemented in the chart (2026-12-17), running in the kind cluster since 2026-12-27 (the history is written).** `helm lint` (kind and default values) and `helm template` pass; the worker code is unit- and Testcontainers-tested (see [its README](../../apps/telemetry-worker/README.md)). The worker's own memory was not re-measured, and no NetworkPolicy is enforced here (K6).
 
 - **ConfigMap `telemetry-worker-config`:** `TELEMETRY_MONGO_URL=mongodb://mongo:27017` (no credentials, from `connections:`), `TELEMETRY_BATCH_MAX_RECORDS` (`apps.telemetryWorker.batchMaxRecords`, 500) and `TELEMETRY_BATCH_MAX_WAIT_MS` (`batchMaxWaitMs`, 200) and `TELEMETRY_MAX_RECORD_BYTES` (`maxRecordBytes`, 65536: a larger record or encoded document is invalid).
 - **Deployment:** `TELEMETRY_MONGO_WRITER_PASSWORD` from the Secret key `telemetry-mongo-writer-password`, the one the H1 hook Job sets as `telemetry_writer`'s password. No new key: run `node scripts/k8s-secrets.mjs` only if H1's key is missing.
@@ -602,7 +602,7 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H4: the telemetry DLQ
 
-> **Status: Implemented in the chart (2026-12-22), installed in the kind cluster on 2026-12-27; no bad record was sent there, so the DLQ is not tried in the cluster.** `helm lint` (kind values) and `helm template` pass; the worker's DLQ is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#dlq-phase-2-step-h4)).
+> **Status: Implemented in the chart (2026-12-22), installed in the kind cluster on 2026-12-27; no bad record was sent there, so the DLQ is not tried in the cluster.** `helm lint` (kind values) and `helm template` pass; the worker's DLQ is unit- and Testcontainers-tested (see [its README](../../apps/telemetry-worker/README.md#dlq-phase-2-step-h4)).
 
 - **Topic:** `dlq.telemetry-ingest` in `jobs.kafkaTopics.topics` (1 partition, `retention.ms` 1,209,600,000 = 14 days, `cleanup.policy=delete`, `max.message.bytes` 1,100,000 so a 1 MiB original record plus the DLQ headers fits, `retention.bytes` 536,870,912 with 64 MiB segments so a flood of bad records cannot fill the 4Gi Kafka volume: the oldest letters go first), created by the `kafka-topics` hook Job like compose's `kafka-init`. `--if-not-exists`: an existing topic keeps its old config.
 - **ConfigMap `telemetry-worker-config`:** `TELEMETRY_DLQ_TOPIC` (`apps.telemetryWorker.dlqTopic`). The worker exits 1 at startup if the topic is missing (the kubelet restarts it until the hook Job has run).
@@ -614,13 +614,13 @@ What it teaches: an app with state in a Deployment (one replica, `Recreate`, a v
 
 ## Phase 2 step H5: the liveness monitor
 
-> **Status: Implemented in the chart (2026-12-23), installed in the kind cluster on 2026-12-27; ONLINE seen, STALE and OFFLINE not tried in the cluster.** `helm lint` (kind values) and `helm template` pass; the monitor is unit- and Testcontainers-tested (see [its README](../../services/telemetry-worker/README.md#liveness-stale-and-offline-phase-2-step-h5-adr-0022) and [ADR-0022](../../docs/architecture/adr/0022-liveness-monitor-and-lifecycle-events.md)). The dashboard showing robot 3 in red during its drop was **not** checked in kind.
+> **Status: Implemented in the chart (2026-12-23), installed in the kind cluster on 2026-12-27; ONLINE seen, STALE and OFFLINE not tried in the cluster.** `helm lint` (kind values) and `helm template` pass; the monitor is unit- and Testcontainers-tested (see [its README](../../apps/telemetry-worker/README.md#liveness-stale-and-offline-phase-2-step-h5-adr-0022) and [ADR-0022](../../docs/architecture/adr/0022-liveness-monitor-and-lifecycle-events.md)). The dashboard showing robot 3 in red during its drop was **not** checked in kind.
 
 - **ConfigMap `telemetry-worker-config`:** `LIVENESS_STALE_AFTER_S`, `LIVENESS_OFFLINE_AFTER_S`, `LIVENESS_FALLBACK_AFTER_S` from `apps.telemetryWorker.liveness` (`staleAfterSeconds: 3`, `offlineAfterSeconds: 10`, `fallbackAfterSeconds: 0`). The cluster's simulator runs in real time (`--real-time-factor 1`), so a fallback of 0 shows a stopped simulator: its robots turn STALE, then OFFLINE. The same happens during a simulator pod restart that takes longer than 3 s (termination, init container, registration): the fleet shows STALE/OFFLINE until the new run's heartbeats. Raising `fallbackAfterSeconds` above the restart gap avoids that, at the cost of a slower detection (an owner decision, see ADR-0022).
 - **Deployment `telemetry-worker`: `strategy: Recreate`** (decision D6), replacing the K4 comment that called the default rolling update safe. The data side was safe, but the monitor judges with one instance's event-time watermark, and the rolling update briefly runs two workers in the group. Cost: a few seconds with no consumer during an upgrade, read back as lag.
 - **NetworkPolicies:** no new flow: the monitor talks to Redis (6379) and Kafka (19092), which the worker already reaches (checked in the rendered output: `robofleet-telemetry-worker` egress lists Kafka 19092, Redis 6379, MongoDB 27017; still 16 policies).
 - **Guards (security review L4):** the worker template fails the render when `apps.telemetryWorker.replicas` is not 1, or when a liveness value is not a whole number of seconds, `staleAfterSeconds` is outside 2 to 300, `offlineAfterSeconds` is not greater than it or above 3600, or `fallbackAfterSeconds` is above 3600 (the worker's own ranges, which would otherwise exit 2 in a crash loop).
-- **Health budget:** re-checked with the monitor: the worst gap between health beats is about 222 s, under the 240 s liveness probe and the 300 s `max.poll.interval.ms` (a liveness round runs only after an iteration shorter than 1 s and lasts at most about 7 s). **Since 2026-12-29** one commit of at most 60 s is counted too (then the worker exits by itself, see [its README](../../services/telemetry-worker/README.md#when-the-kafka-client-is-stuck)): about 287 s. That is over 240 s, but the pod is restarted only at the third failure in a row, 30 s apart, so not before 300 s. No value changed; not tried in the cluster.
+- **Health budget:** re-checked with the monitor: the worst gap between health beats is about 222 s, under the 240 s liveness probe and the 300 s `max.poll.interval.ms` (a liveness round runs only after an iteration shorter than 1 s and lasts at most about 7 s). **Since 2026-12-29** one commit of at most 60 s is counted too (then the worker exits by itself, see [its README](../../apps/telemetry-worker/README.md#when-the-kafka-client-is-stuck)): about 287 s. That is over 240 s, but the pod is restarted only at the third failure in a row, 30 s apart, so not before 300 s. No value changed; not tried in the cluster.
 - **Chart version:** 0.10.0.
 - **Image:** rebuild and `kind load` the worker image before the next `helm upgrade`.
 

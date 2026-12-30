@@ -1,9 +1,9 @@
-# TypeScript workspace members.
+# TypeScript workspace members. The Python programs in apps/ have no package.json: pnpm skips them.
 packages:
   - apps/*
   - packages/*
   # The fleet agent's pinned MCP servers (npm packages it spawns over stdio, ADR-0019).
-  - services/fleet-agent/mcp-servers/*
+  - apps/ai-agent/mcp-servers/*
 
 # Dependency lifecycle scripts are denied by default (pnpm 11+). Decide explicitly per package.
 allowBuilds:
@@ -25,7 +25,7 @@ allowBuilds:
   # binary on first use when it is missing, so the install stays script-free; a cold machine or CI
   # runner fetches it during its first `prisma migrate deploy`.
   '@prisma/engines': false
-  # Fleet agent's MongoDB MCP server (services/fleet-agent/mcp-servers/mongodb, ADR-0019).
+  # Fleet agent's MongoDB MCP server (apps/ai-agent/mcp-servers/mongodb, ADR-0019).
   # ext-apps' postinstall only sets up Bun for its own build tooling; the published dist runs on Node.
   '@modelcontextprotocol/ext-apps': false
   # Optional native addons of the MongoDB driver (Kerberos/GSSAPI auth, client-side field-level

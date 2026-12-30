@@ -15,7 +15,7 @@ export default defineConfig(
       '**/node_modules/**',
       '**/dist/**',
       '**/coverage/**',
-      // Playwright output (apps/frontend e2e), gitignored
+      // Playwright output (apps/dashboard e2e), gitignored
       '**/test-results/**',
       '**/playwright-report/**',
       '**/gen/**',

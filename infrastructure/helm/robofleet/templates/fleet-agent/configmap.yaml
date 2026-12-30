@@ -1,7 +1,7 @@
 {{- if and .Values.apps.enabled .Values.apps.fleetAgent.enabled }}
 {{- $app := .Values.apps.fleetAgent }}
 {{- $c := .Values.connections }}
-# Step K6. The fleet agent's non-secret settings (services/fleet-agent/README.md, .env.example),
+# Step K6. The fleet agent's non-secret settings (apps/ai-agent/README.md, .env.example),
 # read with `envFrom`. Its secrets (the three connection URLs' passwords, the AWS credentials) come
 # from Secrets in the Deployment.
 apiVersion: v1

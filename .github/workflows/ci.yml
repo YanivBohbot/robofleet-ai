@@ -57,8 +57,10 @@ jobs:
               - 'pyproject.toml'
               - 'uv.lock'
               - '.python-version'
-              - 'services/**'
-              - 'robotics/**'
+              # One line per Python program: add a new one here, or its tests are skipped on PRs.
+              - 'apps/ai-agent/**'
+              - 'apps/simulator/**'
+              - 'apps/telemetry-worker/**'
               - 'packages/**'
               - '.github/workflows/ci.yml'
             infra:
@@ -70,8 +72,6 @@ jobs:
               - '**/Dockerfile'
               - '.dockerignore'
               - 'apps/**'
-              - 'services/**'
-              - 'robotics/**'
               - 'packages/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
@@ -214,10 +214,10 @@ jobs:
         image:
           - { name: backend, file: apps/backend/Dockerfile, target: runtime }
           - { name: backend-migrate, file: apps/backend/Dockerfile, target: migrate }
-          - { name: telemetry-worker, file: services/telemetry-worker/Dockerfile, target: runtime }
-          - { name: simulator, file: robotics/python-simulator/Dockerfile, target: runtime }
-          - { name: fleet-agent, file: services/fleet-agent/Dockerfile, target: runtime }
-          - { name: frontend, file: apps/frontend/Dockerfile, target: runtime }
+          - { name: telemetry-worker, file: apps/telemetry-worker/Dockerfile, target: runtime }
+          - { name: simulator, file: apps/simulator/Dockerfile, target: runtime }
+          - { name: fleet-agent, file: apps/ai-agent/Dockerfile, target: runtime }
+          - { name: frontend, file: apps/dashboard/Dockerfile, target: runtime }
     env:
       IMAGE: robofleet/${{ matrix.image.name }}:ci
       # Trivy's official scanner image, pinned by tag and digest: no new third-party action.
