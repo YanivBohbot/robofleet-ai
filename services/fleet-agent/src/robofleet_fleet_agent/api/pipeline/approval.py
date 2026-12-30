@@ -6,8 +6,8 @@ shared steps (1, 2, 3a to 3d, f to h), then, holding the user's lock: the approv
 user's id leaks nothing), and the agent's resume with the decision.
 
 - `decision_outcome` comes from the tool's own record, never from the model's text.
-- A run that fails AFTER the decision was applied still answers 200 with that outcome and a fixed
-  text: a retry would find nothing pending (404) while the work order exists.
+- A run that fails, or ends on a limit, AFTER the decision was applied still answers 200 with that
+  outcome and a fixed text: a retry would find nothing pending (404) while the work order exists.
 - A run that fails BEFORE it answers the error, and the proposal is still pending
   (`agents/run_agent.py`). A run that ends normally without a decision (the access check answered
   403 or 404) consumes the proposal: 200 without `decision_outcome`, logged `decision_not_applied`.
@@ -23,7 +23,6 @@ from ...agents.approval_state import UnknownApprovalError
 from ...agents.run_agent import resume_fleet_agent
 from ...context.request_context import Decision, FleetRequest
 from ...guardrails.fixed_answers import decision_answer
-from ...tools.registry import PROPOSAL_TOOL
 from ..contract.problems import Problem
 from ..contract.request_body import parse_body
 from ..contract.responses import decision_outcome, ok_response, run_response
@@ -80,8 +79,11 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
         decided = fleet_request.decision
         if decided is None:
             raise  # nothing was decided: the error stands
-        return _decided_after_error(decided, fleet_request, problem, call)
+        return _decided_after_error(decided, fleet_request, problem.outcome, call)
     outcome.record_run(result)
+    if fleet_request.decision is not None and not result.complete:
+        # A limit ended the run: "I could not finish" would hide that the decision was applied.
+        return _decided_after_error(fleet_request.decision, fleet_request, "incomplete", call)
     return ok_response(
         correlation_id,
         outcome,
@@ -105,18 +107,20 @@ def _applied_label(decided: Decision) -> str:
 
 
 def _decided_after_error(
-    decided: Decision, fleet_request: FleetRequest, problem: Problem, call: "Call"
+    decided: Decision, fleet_request: FleetRequest, reason: str, call: "Call"
 ) -> JSONResponse:
-    """The decision was applied, then the run failed: report the decision, not an error."""
+    """The decision was applied, then the run did not finish: report the decision instead.
+
+    `reason`: what stopped the run, for the log line (a problem's outcome, or "incomplete")."""
     correlation_id, outcome = call.correlation_id, call.outcome
-    outcome.stage = f"after_decision:{problem.outcome}"
+    outcome.stage = f"after_decision:{reason}"
     return ok_response(
         correlation_id,
         outcome,
         ChatResponse(
             answer=decision_answer(decided.summary, decided.work_order_created),
             refused=False,
-            tools_used=[PROPOSAL_TOOL.tool_name],
+            tools_used=fleet_request.tools_used,
             correlation_id=correlation_id,
             decision_outcome=decision_outcome(fleet_request),
         ),

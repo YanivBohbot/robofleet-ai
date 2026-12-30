@@ -56,7 +56,7 @@ class FleetRequest:
     proposal_made: bool = False  # one proposal per run: a second one in the run is refused
     decision: Decision | None = None  # set by the proposal tool once a human decision applied
     max_tool_calls: int = MAX_TOOL_CALLS
-    tools_used: list[str] = field(default_factory=list)
+    tools_used: list[str] = field(default_factory=list)  # the tools that succeeded, once each
     tool_calls_spent: int = 0
     # Set by `middleware/backend_errors.py` when the backend refused the token or was down during
     # a tool call; the API maps it to 401/503.

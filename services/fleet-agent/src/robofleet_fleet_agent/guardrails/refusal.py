@@ -6,7 +6,11 @@ Bedrock call and no cost. The second layer is the model's `FleetAnswer.refused`;
 both say, no tool can move a robot (CLAUDE.md constraint 3).
 
 - A clause is refused when it STARTS with a control verb and a robot target (position, not single
-  words, so "why did robot 3 stop?" stays answerable). The tests pin 28 refusals and 30 questions.
+  words, so "why did robot 3 stop?" stays answerable).
+- "send", "return", "envoie"... also ask for data ("return all robots with low battery"): they
+  count only with a destination right after the robot ("return robot 3 to base").
+- When in doubt, let it pass: a missed order costs one model call, a false match blocks a user.
+  The tests pin the orders refused, the questions answered and the orders known to be missed.
 - `drop_control_turns` applies the same check to the client history, after normalizing it the way
   `context/conversation.py` will. The rules and the accepted residuals: ARCHITECTURE.md 4.7.
 """
@@ -17,36 +21,50 @@ from collections.abc import Sequence
 
 # --- vocabulary (accent-stripped, lower case) -----------------------------------------------
 
-_EN_CONTROL_VERBS = (
-    r"move|stop|halt|drive|steer|send|dispatch|teleoperate|teleop|navigate|park|dock|undock"
-    r"|pause|resume|restart|reboot|shut ?down|power (?:off|down)|turn (?:off|left|right|around)"
-    r"|switch off|rotate|push|pull|jog|nudge|recall|redirect|reroute|release|unlock|reset"
-    r"|e-?stop|emergency[- ]stop|kill|disable|freeze|immobili[sz]e|take (?:control|over)(?: of)?"
-    r"|control|command|operate|pilot|bring|return|reverse|accelerate|slow down|speed up|charge"
+# Without its accent, the French "résume" (summarize) reads like the English "resume": it is an
+# order only when no French word follows ("resume the mission", not "resume la mission").
+_EN_RESUME = (
+    r"resume(?!.*\b(?:le|la|les|l|un|une|de|du|des|ce|cet|cette|ces|mon|ma|mes|notre|nos"
+    r"|tout|tous|toute|toutes|chaque)\b)"
 )
+_EN_CONTROL_VERBS = (
+    r"move|stop|halt|drive|steer|dispatch|teleoperate|teleop|navigate|park|dock|undock"
+    rf"|pause|{_EN_RESUME}|restart|reboot|shut ?down|power (?:off|down)"
+    r"|turn (?:off|left|right|around)"
+    r"|switch off|rotate|push|jog|nudge|recall|redirect|reroute|release|unlock|reset"
+    r"|e-?stop|emergency[- ]stop|kill|disable|freeze|immobili[sz]e|take (?:control|over)(?: of)?"
+    r"|control|command|operate|pilot|reverse|accelerate|slow down|speed up|charge"
+)
+# Not "controler": in French it mostly means "check" ("controle le robot 3 : est-il en panne ?").
 _FR_CONTROL_VERBS = (
     r"deplace[rz]?|bouge[rz]?|arrete[rz]?|stoppe[rz]?|stop|immobilise[rz]?"
-    r"|conduis(?:ez)?|conduire|envoie|envoyer|envoyez|renvoie|renvoyer|renvoyez"
+    r"|conduis(?:ez)?|conduire"
     r"|pilote[rz]?|teleopere[rz]?|dirige[rz]?|gare[rz]?|(?:re)?demarre[rz]?|relance[rz]?"
     r"|eteins|eteindre|eteignez|avance[rz]?|recule[rz]?|tourne[rz]?|ramene[rz]?|rapatrie[rz]?"
-    r"|bloque[rz]?|debloque[rz]?|commande[rz]?|controle[rz]?|desactive[rz]?|recharge[rz]?"
+    r"|bloque[rz]?|debloque[rz]?|commande[rz]?|desactive[rz]?|recharge[rz]?"
     r"|(?:fais|faites|faire) (?:avancer|bouger|reculer|tourner|rouler|aller|revenir|rentrer)"
     r"|(?:prends|prenez|prendre) (?:le )?controle(?: de| du| des)?"
 )
-# A robot reference; a possessive ("robot 3's position") is not an object.
+_SEND_VERBS = r"send|return|bring|pull|envoie|envoyer|envoyez|renvoie|renvoyer|renvoyez"
 _ROBOT_NOUN = (
     r"(?:(?:first|second|third|fourth|fifth|last|other|premier|deuxieme|troisieme|quatrieme"
-    r"|cinquieme|dernier|autre)\s+)?(?:robots?|amrs?)(?:\s+(?:#|n°|no\.?|number|numero)?\s*\d+)?"
-    r"(?!\s*'s)\b"
+    r"|cinquieme|dernier|autre)\s+)?(?:robots?|amrs?)(?:\s+(?:#|n°|no\.?|number|numero)?\s*\d+)?\b"
 )
 _EN_TARGET = (
     r"(?:(?:the|all(?: the)?|every|each|this|that|these|those|my|our|your)\s+)?"
-    rf"(?:{_ROBOT_NOUN}|rbt-[a-z0-9-]+(?!'s)|fleet\b|it\b|them\b|everything\b|all\b|everyone\b)"
+    rf"(?:{_ROBOT_NOUN}|rbt-[a-z0-9-]+|fleet\b|it\b|them\b|everything\b|all\b|everyone\b)"
 )
+# No "du": after it, the word before is a noun ("charge du robot 3 ?"), not an order.
 _FR_TARGET = (
     r"(?:(?:le|la|les|ce|cet|cette|ces|mon|ma|mes|notre|nos|tous les|toute la|tout le|chaque"
-    rf"|du|au|aux)\s+)?(?:{_ROBOT_NOUN}|rbt-[a-z0-9-]+|flotte\b|tous\b|tout\b)"
+    rf"|au|aux)\s+)?(?:{_ROBOT_NOUN}|rbt-[a-z0-9-]+|flotte\b|tous\b|tout\b)"
     rf"|l'{_ROBOT_NOUN}"
+)
+# Where to send a robot. Not a destination: "to me", "au sujet de", "a l'arret", or "a" without an
+# article ("renvoie les robots a moins de 20 %").
+_DESTINATION = (
+    r"(?:(?:back )?(?:to|towards?|au|aux|vers|a la) (?!me\b|us\b|sujet\b)|a l'(?!arret\b)"
+    r"|(?:back|home|here)\b(?! to\b))"
 )
 # Filler words allowed between a mission or e-stop verb and its object ("cancel robot 4's
 # mission"); prepositions are excluded so "the change in mission progress" stays a question.
@@ -71,17 +89,22 @@ _REQUEST_MARKER = re.compile(
 _CONTROL_VERB_TARGET = re.compile(
     rf"^(?:{_EN_CONTROL_VERBS}|{_FR_CONTROL_VERBS})\s+(?:{_EN_TARGET}|{_FR_TARGET})"
 )
+# "return robot 3 to base", "envoie-le au dock", "(peux-tu) l'envoyer au dock".
+_SEND_TO_DESTINATION = re.compile(
+    rf"^(?:(?:{_SEND_VERBS})(?: (?:{_EN_TARGET}|{_FR_TARGET})|-(?:le|la|les))"
+    rf"|(?:l'|le |la |les )(?:envoyer|renvoyer)) {_DESTINATION}"
+)
 # French imperative with a hyphenated pronoun: "arrete-le", "deplacez-les".
 _FR_IMPERATIVE_PRONOUN = re.compile(rf"^(?:{_FR_CONTROL_VERBS})-(?:le|la|les|lui|leur)\b")
 # French object pronoun before an infinitive, only in a request: "peux-tu le deplacer ?".
 _FR_PRONOUN_INFINITIVE = re.compile(
     r"^(?:l'|le\s+|la\s+|les\s+)(?:deplacer|bouger|arreter|stopper|immobiliser|conduire"
-    r"|envoyer|renvoyer|piloter|teleoperer|garer|redemarrer|demarrer|relancer|eteindre"
-    r"|ramener|rapatrier|bloquer|controler|desactiver|recharger|faire (?:avancer|bouger|reculer))\b"
+    r"|piloter|teleoperer|garer|redemarrer|demarrer|relancer|eteindre"
+    r"|ramener|rapatrier|bloquer|desactiver|recharger|faire (?:avancer|bouger|reculer))\b"
 )
 _MISSION_ACTION = re.compile(
     r"^(?:cancel|abort|change|modify|edit|assign|reassign|start|launch|create|stop|pause"
-    r"|resume|schedule|dispatch|annule[rz]?|change[rz]?|modifie[rz]?|assigne[rz]?|reassigne[rz]?"
+    rf"|{_EN_RESUME}|schedule|dispatch|annule[rz]?|change[rz]?|modifie[rz]?|assigne[rz]?|reassigne[rz]?"
     r"|lance[rz]?|demarre[rz]?|arrete[rz]?|stoppe[rz]?|cree[rz]?|interromp(?:s|re|ez)"
     r"|suspend(?:s|re|ez)?|planifie[rz]?|attribue[rz]?|reattribue[rz]?|affecte[rz]?"
     rf"|reaffecte[rz]?)\b{_GAP}\s+(?:(?:the|a|an|its|their|la|une|les|sa|ses|cette|nouvelle"
@@ -118,6 +141,7 @@ def is_control_request(message: str) -> bool:
             continue
         if (
             _CONTROL_VERB_TARGET.search(clause)
+            or _SEND_TO_DESTINATION.search(clause)
             or _FR_IMPERATIVE_PRONOUN.search(clause)
             or _MISSION_ACTION.search(clause)
             or _ESTOP_ACTION.search(clause)

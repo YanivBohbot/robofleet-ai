@@ -27,7 +27,6 @@ from strands.interrupt import Interrupt
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     EventLoopException,
-    MaxTokensReachedException,
     ModelThrottledException,
     SnapshotException,
     StorageError,
@@ -159,7 +158,8 @@ def test_one_log_line_per_streamed_request() -> None:
     request_lines = [line for line in lines if line["msg"] == "chat stream request"]
     assert len(request_lines) == 1
     assert request_lines[0]["outcome"] == "answered"
-    assert request_lines[0]["tools_used"] == ["get_fleet_live_state", "get_robot_live_state"]
+    # `get_robot_live_state` failed (unknown robot): it gave no data.
+    assert request_lines[0]["tools_used"] == ["get_fleet_live_state"]
     assert request_lines[0]["correlation_id"] == CID
 
 
@@ -250,7 +250,6 @@ ERROR_CASES: list[Exception] = [
     EventLoopException(RuntimeError("loop")),
     StructuredOutputException("no answer"),
     ContextWindowOverflowException("too long"),
-    MaxTokensReachedException("max"),
     BotoCoreError(),
     ClientError({"Error": {"Code": "ValidationException", "Message": "m"}}, "ConverseStream"),
     RuntimeError("unexpected: a generic 500"),
