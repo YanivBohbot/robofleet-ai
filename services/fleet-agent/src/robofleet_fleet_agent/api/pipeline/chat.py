@@ -3,9 +3,8 @@
 The chat-specific steps of `pipeline/chat_pipeline.py` (3a, 3e, then f to i), called by
 `ChatPipeline.chat`. Step 3e is the deterministic control pre-check (`guardrails/refusal.py`).
 
-- Memory off: the client history is used, its control turns dropped. Memory on (ADR-0019): the
-  client history is ignored, the memory is keyed by the user id the backend gave,
-  and one user's runs take turns (a per-user lock).
+- The conversation comes from the user's memory (ADR-0019), keyed by the user id the backend gave;
+  one user's runs take turns (a per-user lock).
 - A maintenance proposal (ADR-0020) comes back as `needs_approval`; one still pending: 409.
 - The streaming route runs these same steps; it only adds `on_event`, `cancel_signal` and
   `on_tools` (the run's tool names, so progress never shows a tool the run was not given).
@@ -13,20 +12,16 @@ The chat-specific steps of `pipeline/chat_pipeline.py` (3a, 3e, then f to i), ca
 
 import threading
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import TYPE_CHECKING
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from strands.session import SnapshotSessionManager
 
 from ...agents.answer import AgentAnswer
 from ...agents.run_agent import StreamEventHandler, run_fleet_agent, run_tool_names
-from ...context.conversation import HistoryRole
 from ...guardrails.fixed_answers import refusal_answer
 from ...guardrails.preference_request import requested_preferences
-from ...guardrails.refusal import drop_control_turns, is_control_request
-from ...memory.conversation_memory import ConversationMemory
+from ...guardrails.refusal import is_control_request
 from ..contract.request_body import parse_body
 from ..contract.responses import ok_response, run_response
 from ..contract.schemas import ChatRequest, ChatResponse
@@ -49,8 +44,7 @@ async def answer(
     `on_event`, `cancel_signal`, `on_tools`: set by the streaming route only (module header)."""
     correlation_id, outcome = call.correlation_id, call.outcome
     outcome.stage = "body"
-    chat_request = await parse_body(request, ChatRequest)
-    message = chat_request.message
+    message = (await parse_body(request, ChatRequest)).message
 
     subject, role = await pipeline.access.authenticate(call.token, correlation_id, outcome)
 
@@ -61,28 +55,25 @@ async def answer(
     # Cost ceiling of the process; a pre-check refusal costs nothing and is not counted.
     model = pipeline.model_within_budget(outcome, log_missing=True)
 
-    history, session_manager, user_lock = _conversation(pipeline.memory, chat_request, subject)
-    outcome.memory = session_manager is not None
     fleet_request = pipeline.new_fleet_request(call, subject, role)
     fleet_request.preference_fields = requested_preferences(message)
     if on_tools is not None:
-        on_tools(run_tool_names(fleet_request, session_manager, pipeline.mcp_tools))
+        on_tools(run_tool_names(fleet_request, pipeline.mcp_tools))
 
     async def run() -> AgentAnswer:
         """One agent run on this question, within the deadline (`run_with_limits`)."""
         return await run_fleet_agent(
             model,
             message=message,
-            history=history,
             request=fleet_request,
             deadline_s=call.agent_time_left_s(),
-            session_manager=session_manager,
+            session_manager=pipeline.memory.session_manager(subject),
             mcp_tools=pipeline.mcp_tools,
             on_event=on_event,
             cancel_signal=cancel_signal,
         )
 
-    result = await pipeline.run_with_limits(run, user_lock, call)
+    result = await pipeline.run_with_limits(run, pipeline.memory.hold(subject), call)
     outcome.record_run(result)
     body = run_response(result, correlation_id)
     streamed = cancel_signal is not None
@@ -117,20 +108,3 @@ def _result_kind(result: AgentAnswer, *, streamed: bool = False) -> str:
     if result.complete:
         return "answered"
     return "incomplete"
-
-
-def _conversation(
-    memory: ConversationMemory | None, chat_request: ChatRequest, subject: str
-) -> tuple[
-    list[tuple[HistoryRole, str]],
-    SnapshotSessionManager | None,
-    AbstractAsyncContextManager[None],
-]:
-    """The history to send, the memory session (or None) and the per-user lock to hold."""
-    if memory is None:
-        # Client-supplied: a forged control request (or a forged "done" reply) never reaches
-        # the model.
-        history = drop_control_turns([(item.role, item.content) for item in chat_request.history])
-        return history, None, nullcontext()
-    # Memory on: the client history is ignored (it could be forged), whatever happens next.
-    return [], memory.session_manager(subject), memory.hold(subject)

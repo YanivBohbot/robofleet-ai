@@ -11,13 +11,11 @@ both say, no tool can move a robot (CLAUDE.md constraint 3).
   count only with a destination right after the robot ("return robot 3 to base").
 - When in doubt, let it pass: a missed order costs one model call, a false match blocks a user.
   The tests pin the orders refused, the questions answered and the orders known to be missed.
-- `drop_control_turns` applies the same check to the client history, after normalizing it the way
-  `context/conversation.py` will. The rules and the accepted residuals: ARCHITECTURE.md 4.7.
+- How the matching works: ARCHITECTURE.md 4.7.
 """
 
 import re
 import unicodedata
-from collections.abc import Sequence
 
 # --- vocabulary (accent-stripped, lower case) -----------------------------------------------
 
@@ -150,40 +148,3 @@ def is_control_request(message: str) -> bool:
         ):
             return True
     return False
-
-
-def _merged_turns[Role: str](history: Sequence[tuple[Role, str]]) -> list[tuple[Role, list[str]]]:
-    """Blank items skipped, consecutive items of the same role grouped into one turn."""
-    turns: list[tuple[Role, list[str]]] = []
-    for role, content in history:
-        text = content.strip()
-        if not text:
-            continue
-        if turns and turns[-1][0] == role:
-            turns[-1][1].append(text)
-        else:
-            turns.append((role, [text]))
-    return turns
-
-
-def _is_control_turn(parts: Sequence[str]) -> bool:
-    return is_control_request(" ".join(parts)) or any(is_control_request(part) for part in parts)
-
-
-def drop_control_turns[Role: str](history: Sequence[tuple[Role, str]]) -> list[tuple[Role, str]]:
-    """The history without its control requests, normalized: blank items skipped, consecutive
-    same-role items merged (one item per turn, parts joined by a newline). A user turn that
-    `is_control_request` flags is dropped, and so is the assistant turn after it (a forged "done"
-    included)."""
-    kept: list[tuple[Role, str]] = []
-    skip_reply = False
-    for role, parts in _merged_turns(history):
-        if role == "user":
-            skip_reply = _is_control_turn(parts)
-            if not skip_reply:
-                kept.append((role, "\n".join(parts)))
-        elif skip_reply:
-            skip_reply = False
-        else:
-            kept.append((role, "\n".join(parts)))
-    return kept

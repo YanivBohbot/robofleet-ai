@@ -35,7 +35,9 @@ class FleetAnswer(BaseModel):
     """Your final answer to the user. Call this exactly once, at the end."""
 
     answer: str = Field(
-        description="The answer shown to the user, in plain text (no Markdown), in the user's "
+        description="The complete answer, the only text the user sees: every value and every item "
+        "of a list, never only an announcement such as 'Here is the list:'. Plain sentences, items "
+        "separated by commas: no Markdown, no '**', no line starting with '- '. In the user's "
         "language."
     )
     refused: bool = Field(

@@ -79,7 +79,7 @@ class ChatPipeline:
     user_limiter: RateLimiter  # after it, key = the user's id
     llm_limiter: RateLimiter  # process-wide, one key, just before the model
     runs: asyncio.Semaphore  # agent runs at once; a request waits for a slot
-    memory: ConversationMemory | None = None  # None: no server-side memory (client history)
+    memory: ConversationMemory
     mcp_tools: tuple[AgentTool, ...] = ()  # listed when the MCP server started (ADR-0019)
     mcp_server: McpServer | None = None  # restarted when a tool call finds it dead
     work_orders: WorkOrderStore | None = None  # None: no maintenance proposals (ADR-0020)

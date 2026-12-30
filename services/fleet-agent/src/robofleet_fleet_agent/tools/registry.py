@@ -8,7 +8,7 @@ offers its `tool_name` and spec to the model.
 
 - `PROPOSAL_TOOL` (ADR-0020) may PROPOSE a work order, written only after a human approves it.
   The agent gets it only when the user can approve the proposal, later (`agents/run_agent.py`
-  `can_propose`: an approver role, memory on, work-order store set).
+  `can_propose`: an approver role, work-order store set).
 - `PREFERENCE_TOOL` (ADR-0024) saves the user's own display preferences, without approval. The
   agent gets it only when the user's message asks for it (`can_set_preferences`).
 - `allowed_tool_names` is the one place that adds the MCP tools listed at startup.

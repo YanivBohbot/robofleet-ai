@@ -23,7 +23,6 @@ data:
   FLEET_AGENT_AWS_REGION: {{ $app.awsRegion | quote }}
   # The conversation memory (ADR-0019) on the PersistentVolumeClaim: an absolute path, so it does
   # not depend on the working directory. Pending proposals (ADR-0020) live there too.
-  FLEET_AGENT_MEMORY_ENABLED: 'true'
   FLEET_AGENT_MEMORY_DIR: {{ $app.memory.mountPath | quote }}
   # No instance metadata service: without credentials boto3's chain would otherwise try it (a
   # network call to 169.254.169.254 from the pod) before it gives up. Credentials come only from

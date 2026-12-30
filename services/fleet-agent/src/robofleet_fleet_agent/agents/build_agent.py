@@ -1,4 +1,4 @@
-"""Build the Strands `Agent` of one request, fresh or restored from the user's memory.
+"""Build the Strands `Agent` of one request, restored from the user's memory.
 
 Called by `agents/run_agent.py` for each question or decision. Everything an agent is made of is
 assembled here (model, prompt, tools, hooks, middleware, context manager, structured output,
@@ -13,8 +13,8 @@ concurrent calls, so each request gets a NEW agent; only the model is shared. Wi
 - After the restore: the prompt is set again from code, a dangling question is dropped, a last
   tool result is closed by a short assistant message, and a snapshot that cannot be used is
   reset (the reasons: ARCHITECTURE.md 4.5).
-- With the memory on, a plugin adds context to each new question (`context/turn_context.py`), and
-  a middleware the saved display preferences to each call (`context/display_preferences.py`).
+- A plugin adds context to each new question (`context/turn_context.py`), and a middleware the
+  saved display preferences to each call (`context/display_preferences.py`).
 - `callback_handler=None`: the default handler would print the model's text to stdout.
 """
 
@@ -26,16 +26,12 @@ from strands import Agent
 from strands.middleware import ExecuteToolStage, InvokeModelStage
 from strands.models import Model
 from strands.session import SnapshotSessionManager
-from strands.types.content import Message, Messages
+from strands.types.content import Message
 from strands.types.exceptions import SnapshotException
 from strands.types.tools import AgentTool
 
 from ..config.json_logs import get_logger
-from ..context.conversation import (
-    MEMORY_RECENT_MESSAGES,
-    RECENT_MESSAGES,
-    build_context_manager,
-)
+from ..context.conversation import build_context_manager
 from ..context.display_preferences import add_display_preferences
 from ..context.turn_context import turn_context_injector
 from ..hooks.audit_log import AuditLog
@@ -74,10 +70,9 @@ def system_prompt(mcp_tools: Sequence[AgentTool], *, propose: bool, preferences:
 
 def build_fleet_agent(
     model: Model,
-    history: Messages,
-    *,
+    session_manager: SnapshotSessionManager,
     mcp_tools: Sequence[AgentTool] = (),
-    session_manager: SnapshotSessionManager | None = None,
+    *,
     propose: bool = False,
     preferences: bool = False,
 ) -> Agent:
@@ -86,21 +81,18 @@ def build_fleet_agent(
     allowed = allowed_tool_names(mcp_tools, propose=propose, preferences=preferences)
     agent = Agent(
         model=model,
-        messages=history,
         tools=[*ALL_TOOLS, *writing, *mcp_tools],
         system_prompt=system_prompt(mcp_tools, propose=propose, preferences=preferences),
         structured_output_model=FleetAnswer,
         callback_handler=None,
-        context_manager=build_context_manager(
-            RECENT_MESSAGES if session_manager is None else MEMORY_RECENT_MESSAGES
-        ),
+        context_manager=build_context_manager(),
         hooks=[
             ToolGuard(allowed, ANSWER_TOOL_NAME),
             AuditLog(allowed, ANSWER_TOOL_NAME),
             McpResultWrapper(mcp_names),
             ModelCallLog(),
         ],
-        plugins=[] if session_manager is None else [turn_context_injector()],
+        plugins=[turn_context_injector()],
         retry_strategy=model_retry_strategy(),
         name="fleet_assistant",
         agent_id=AGENT_ID,
@@ -113,8 +105,7 @@ def build_fleet_agent(
         BackendErrorMiddleware(own=allowed - mcp_names, retryable=ALLOWED_TOOL_NAMES),
     )
     agent.add_middleware(ExecuteToolStage, McpRestartMiddleware(mcp_names))
-    if session_manager is not None:
-        agent.add_middleware(InvokeModelStage.Input, add_display_preferences)
+    agent.add_middleware(InvokeModelStage.Input, add_display_preferences)
     return agent
 
 
@@ -147,9 +138,8 @@ async def build_remembering_agent(
     build = functools.partial(
         build_fleet_agent,
         model,
-        [],
-        mcp_tools=mcp_tools,
-        session_manager=session_manager,
+        session_manager,
+        mcp_tools,
         propose=propose,
         preferences=preferences,
     )
