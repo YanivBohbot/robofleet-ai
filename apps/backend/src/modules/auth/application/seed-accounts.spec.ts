@@ -58,17 +58,17 @@ describe('readSeedAccounts', () => {
       ['robotics-engineer@robofleet.local', 'ROBOTICS_ENGINEER'],
       ['maintenance-engineer@robofleet.local', 'MAINTENANCE_ENGINEER'],
       ['observer@robofleet.local', 'OBSERVER'],
-      ['simulator@robofleet.local', 'ADMIN'],
+      ['simulator@robofleet.local', 'SIMULATOR'],
     ]);
     expect(accounts[0]?.password).toBe('admin-password-123');
   });
 
-  it('gives the simulator ADMIN (POST /robots) under its own email and SEED_SIMULATOR_PASSWORD', () => {
+  it('gives the simulator its own narrow role, email and password variable', () => {
     const simulator = readSeedAccounts(GOOD).find((a) => a.email === 'simulator@robofleet.local');
 
     expect(simulator).toEqual({
       email: 'simulator@robofleet.local',
-      role: 'ADMIN',
+      role: 'SIMULATOR',
       password: 'simulator-password-123',
     });
   });
@@ -212,7 +212,7 @@ describe('readSeedAccounts with the published example passwords', () => {
 
     expect(accounts).toHaveLength(6);
     expect(accounts.find((a) => a.email === 'simulator@robofleet.local')).toMatchObject({
-      role: 'ADMIN',
+      role: 'SIMULATOR',
       password: 'dev-only-simulator-pw',
     });
   });
@@ -259,8 +259,18 @@ describe('seedUsers', () => {
       passwordHash: 'hashed(rotated-admin-pw)',
     });
     expect(repository.rows.get('simulator@robofleet.local')).toMatchObject({
-      role: 'ADMIN',
+      role: 'SIMULATOR',
       passwordHash: 'hashed(simulator-password-123)',
     });
+  });
+
+  it('narrows a simulator account that an older seed made ADMIN', async () => {
+    const repository = fakeRepository();
+    const email = 'simulator@robofleet.local';
+    const old = await repository.upsert({ email, role: 'ADMIN', passwordHash: 'old' });
+
+    await seedUsers(readSeedAccounts(GOOD), repository, hasher);
+
+    expect(repository.rows.get(email)).toMatchObject({ id: old.id, role: 'SIMULATOR' });
   });
 });

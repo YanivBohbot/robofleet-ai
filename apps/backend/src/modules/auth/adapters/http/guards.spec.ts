@@ -78,10 +78,13 @@ describe('RolesGuard', () => {
     );
   });
 
-  it('allows every role on @Roles(...ALL_ROLES)', () => {
+  it('allows every human role on @Roles(...ALL_ROLES), and not the simulator', () => {
     for (const role of ALL_ROLES) {
       expect(guard.canActivate(contextFor('any', as(role)).context)).toBe(true);
     }
+    expect(() => guard.canActivate(contextFor('any', as('SIMULATOR')).context)).toThrow(
+      ForbiddenException,
+    );
   });
 
   it('fails closed: a route without @Roles metadata is denied (403), even to ADMIN', () => {

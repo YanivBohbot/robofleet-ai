@@ -19,6 +19,9 @@
 //              at once even with the keys kept (--keep-live-state)
 //   4. start:  AI assistant (the Strands fleet agent, ADR-0017, on 8100), dashboard, simulator
 //
+// It warns when .env still has secrets published in .env.example (`node scripts/dev-secrets.mjs`
+// replaces them), and starts anyway.
+//
 // Each app writes its logs to .demo-logs/<name>.log; the console only shows status lines.
 // The telemetry worker is started again when it exits with an error (it does so on purpose when its
 // Kafka client is stuck, see its README): after 5 s, then twice as long each time, up to 60 s. Not
@@ -34,6 +37,8 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { publishedSecrets } from './published-secrets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOG_DIR = path.join(ROOT, '.demo-logs');
@@ -371,10 +376,23 @@ function resetLiveState() {
   log(`Live state reset (${deleted} keys deleted).`);
 }
 
+/** Only a warning: CI and a first run use a plain copy of .env.example. */
+function warnAboutPublishedSecrets() {
+  const read = (file) => readFileSync(path.join(ROOT, file), 'utf8');
+  const names = publishedSecrets(read('.env'), read('.env.example'));
+  if (names.length > 0) {
+    log(
+      `WARNING: .env still has values published in .env.example (${names.join(', ')}). ` +
+        'To replace them: node scripts/dev-secrets.mjs',
+    );
+  }
+}
+
 async function main() {
   if (!existsSync(path.join(ROOT, '.env'))) {
     fail('No .env at the repository root. Copy .env.example to .env and fill it in first.');
   }
+  warnAboutPublishedSecrets();
   for (const app of APPS) {
     if (!app.skip && app.port !== undefined && (await portInUse(app.port))) {
       fail(

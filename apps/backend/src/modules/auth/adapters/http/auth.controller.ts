@@ -63,7 +63,7 @@ export class AuthController {
    * from the token. Other services that authorize on the role ask here (the fleet agent's
    * maintenance approval, ADR-0020) because they cannot verify our tokens themselves.
    *
-   * Any authenticated role, OBSERVER included. Not rate-limited, like every authenticated route:
+   * Any human role, OBSERVER included. Not rate-limited, like every authenticated route:
    * the throttle protects password guessing, and a caller here already holds a valid token. A token
    * whose user was deleted gets the same 401 as an invalid token. Body: exactly `{ sub, role }`.
    */

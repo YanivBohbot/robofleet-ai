@@ -68,7 +68,8 @@ You need Node 24, pnpm, [uv](https://docs.astral.sh/uv/) and Docker Desktop. The
 
 ```bash
 pnpm install && uv sync   # dependencies and git hooks
-cp .env.example .env      # then set JWT_SECRET, the SEED_*_PASSWORD values and the FLEET_AGENT_DB_* values
+cp .env.example .env      # then set the FLEET_AGENT_DB_* values
+node scripts/dev-secrets.mjs   # random JWT_SECRET, login and simulator passwords instead of the published ones
 pnpm demo                 # starts the infrastructure, backend, worker, assistant, dashboard and simulator
 ```
 

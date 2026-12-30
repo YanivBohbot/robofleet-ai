@@ -1,7 +1,8 @@
-// Inventory of the public (unauthenticated) routes of the real AppModule. Every route actually
-// mounted on the HTTP server is called WITHOUT a token: a route that does not answer 401 is public.
-// The set must be exactly the three below (CLAUDE.md: JWT on every endpoint except health, plus
-// login). A new route that is @Public() by mistake, or that slips past the global guard, fails here.
+// Who gets past the guards, on every route actually mounted by the real AppModule:
+// - WITHOUT a token, only the three public routes below (CLAUDE.md: JWT on every endpoint except
+//   health, plus login). A new route that is @Public() by mistake fails here;
+// - with the simulator's token, those and POST /api/v1/robots, nothing else (ADR-0011);
+// - with a foreign Host (DNS rebinding), none.
 import { randomBytes } from 'node:crypto';
 
 import { HttpAdapterHost } from '@nestjs/core';
@@ -13,7 +14,11 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { PG_POOL } from '../src/infrastructure/postgres/postgres.module';
 import { REDIS_CLIENT } from '../src/infrastructure/redis/redis.module';
-import { USER_REPOSITORY } from '../src/modules/auth/application/ports';
+import {
+  ACCESS_TOKEN_SERVICE,
+  USER_REPOSITORY,
+  type AccessTokenService,
+} from '../src/modules/auth/application/ports';
 
 const EXPECTED_PUBLIC = ['GET /health/live', 'GET /health/ready', 'POST /api/v1/auth/login'];
 
@@ -32,7 +37,7 @@ function isMethod(value: string): value is Method {
   return METHODS.includes(value);
 }
 
-describe('public routes of the real AppModule', () => {
+describe('access to the routes of the real AppModule', () => {
   let app: NestExpressApplication;
 
   beforeAll(async () => {
@@ -106,5 +111,44 @@ describe('public routes of the real AppModule', () => {
     // Guard against a vacuous pass: the enumeration must have found the known routes.
     expect(routes.length).toBeGreaterThanOrEqual(EXPECTED_PUBLIC.length);
     expect(publicRoutes.sort()).toEqual([...EXPECTED_PUBLIC].sort());
+  });
+
+  it('refuses a foreign Host on every route, health and login included', async () => {
+    const accepted: string[] = [];
+    for (const { method, path } of mountedRoutes()) {
+      const res = await request(app.getHttpServer())
+        [method](path)
+        .set('Host', 'evil.example')
+        .send({});
+      if (res.status !== 403) {
+        accepted.push(`${method.toUpperCase()} ${path} ${String(res.status)}`);
+      }
+    }
+
+    expect(accepted).toEqual([]);
+  });
+
+  it('answers 403 to the SIMULATOR role on every authenticated route but POST /robots', async () => {
+    const { accessToken } = await app
+      .get<AccessTokenService>(ACCESS_TOKEN_SERVICE)
+      .issue({ id: '66666666-6666-4666-8666-666666666666', role: 'SIMULATOR' });
+    const allowed: string[] = [];
+    for (const { method, path } of mountedRoutes()) {
+      const res = await request(app.getHttpServer())
+        [method](path)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({});
+      if (res.status !== 403) {
+        allowed.push(`${method.toUpperCase()} ${path} ${String(res.status)}`);
+      }
+    }
+
+    expect(allowed.sort()).toEqual([
+      'GET /health/live 200',
+      'GET /health/ready 200',
+      // 400: past the guards, stopped by the validation of the empty body.
+      'POST /api/v1/auth/login 400',
+      'POST /api/v1/robots 400',
+    ]);
   });
 });

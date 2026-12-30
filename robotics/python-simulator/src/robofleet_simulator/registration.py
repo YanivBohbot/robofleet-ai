@@ -1,6 +1,6 @@
 """Robot registration with the backend at startup (P1-09, ADR-0011, openapi `registerRobot`).
 
-The simulator logs in once with its ADMIN service account, then registers each scenario robot with
+The simulator logs in once with its service account, then registers each scenario robot with
 `POST /api/v1/robots`. The backend makes registration idempotent by robot_id: 201 for a new robot,
 200 for an identical re-registration, 409 when the attributes differ. A restart therefore creates
 no duplicates, as long as the request body stays stable (see SIM_CAPABILITIES).

@@ -1,6 +1,8 @@
 // In-process HTTP tests of the real AppModule and HTTP setup (configureApp). PostgreSQL and Redis
 // are replaced by fakes, so this suite needs no Docker; test/*.int-spec.ts covers the real ones.
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { connect, type AddressInfo } from 'node:net';
 
 import { BadRequestException, Body, Controller, Get, Post } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -61,6 +63,7 @@ describe('backend HTTP (e2e, fake dependencies)', () => {
     process.env.REDIS_PASSWORD = 'test-only';
     process.env.LOG_LEVEL = 'info';
     process.env.JWT_SECRET = randomBytes(32).toString('hex');
+    process.env.BACKEND_ALLOWED_HOSTS = 'backend.robofleet.svc.cluster.local';
 
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -258,6 +261,74 @@ describe('backend HTTP (e2e, fake dependencies)', () => {
     it('does not advertise the framework', async () => {
       const res = await request(app.getHttpServer()).get('/api/v1/probe/ok').expect(200);
       expect(res.headers['x-powered-by']).toBeUndefined();
+    });
+  });
+
+  describe('requests from another site (Host and Sec-Fetch-Site)', () => {
+    const requestLines = () => logs.filter((l) => l.msg === 'request completed');
+
+    it.each([
+      ['a foreign Host', { Host: 'evil.example' }, 'This Host is not allowed.'],
+      [
+        'a cross-site page',
+        { 'Sec-Fetch-Site': 'cross-site' },
+        'Cross-site requests are not allowed.',
+      ],
+    ])('refuses %s with 403 problem details, logged once', async (_case, headers, detail) => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/probe/ok')
+        .set({ ...headers, 'x-correlation-id': 'foreign-1' })
+        .expect(403)
+        .expect('Content-Type', PROBLEM_JSON)
+        .expect('x-correlation-id', 'foreign-1');
+
+      expect(res.body).toEqual({
+        type: 'about:blank',
+        title: 'Forbidden',
+        status: 403,
+        detail,
+        instance: '/api/v1/probe/ok',
+        correlation_id: 'foreign-1',
+      });
+      expect(logs).toHaveLength(1);
+      expect(requestLines()).toMatchObject([
+        { correlation_id: 'foreign-1', res: { statusCode: 403 } },
+      ]);
+    });
+
+    it('refuses a foreign Host on a health probe too, and logs it', async () => {
+      await request(app.getHttpServer())
+        .get('/health/live')
+        .set('Host', 'evil.example')
+        .expect(403)
+        .expect('Content-Type', PROBLEM_JSON);
+
+      expect(requestLines()).toMatchObject([{ res: { statusCode: 403 } }]);
+    });
+
+    it('refuses a request without a Host (HTTP/1.0)', async () => {
+      const server = app.getHttpServer().listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const socket = connect((server.address() as AddressInfo).port, '127.0.0.1');
+      let answer = '';
+      socket.on('data', (chunk) => (answer += chunk.toString()));
+      socket.write('GET /health/live HTTP/1.0\r\n\r\n');
+      await once(socket, 'close');
+      server.close();
+      await once(server, 'close');
+
+      expect(answer).toMatch(/^HTTP\/1\.1 403 Forbidden/);
+    });
+
+    it('accepts a name of BACKEND_ALLOWED_HOSTS, and a same-origin page', async () => {
+      await request(app.getHttpServer())
+        .get('/api/v1/probe/ok')
+        .set('Host', 'backend.robofleet.svc.cluster.local.:3000')
+        .expect(200);
+      await request(app.getHttpServer())
+        .get('/api/v1/probe/ok')
+        .set('Sec-Fetch-Site', 'same-origin')
+        .expect(200);
     });
   });
 

@@ -1,5 +1,5 @@
-// Development seed: one user per role, plus the simulator's service account
-// simulator@robofleet.local (ADMIN) (`pnpm --filter @robofleet/backend db:seed`).
+// Development seed: one user per human role, plus the simulator's service account
+// simulator@robofleet.local (SIMULATOR) (`pnpm --filter @robofleet/backend db:seed`).
 // Composition root outside Nest: it wires the auth module's own adapters, so the auth module stays
 // the only writer of the `identity` schema. Passwords come from SEED_<ROLE>_PASSWORD and
 // SEED_SIMULATOR_PASSWORD; nothing is seeded unless all six are set (12+ characters), and the

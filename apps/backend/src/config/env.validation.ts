@@ -2,7 +2,7 @@
 // too, but this file must work on its own (unit tests, and main.ts validates before Nest starts).
 import 'reflect-metadata';
 
-import { plainToInstance } from 'class-transformer';
+import { Transform, plainToInstance } from 'class-transformer';
 import {
   IsEmail,
   IsIn,
@@ -10,6 +10,7 @@ import {
   IsNotEmpty,
   IsString,
   IsUrl,
+  Matches,
   Max,
   Min,
   MinLength,
@@ -27,6 +28,8 @@ export type NodeEnv = (typeof NODE_ENVS)[number];
 export const KNOWN_EXAMPLE_JWT_SECRETS: readonly string[] = [
   'dev-only-jwt-secret-do-not-use-elsewhere-0123456789abcdef',
 ];
+
+const HOST_NAME = /^[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?$/i;
 
 export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -51,6 +54,22 @@ export class EnvironmentVariables {
   @Min(1)
   @Max(65_535)
   BACKEND_PORT: number = 3000;
+
+  /**
+   * Comma-separated names, besides localhost and any IP address, that a request may carry in its
+   * Host header (src/common/http/request-source.ts). Kubernetes needs the Service's name here.
+   */
+  @Transform(({ value }: { value: unknown }) =>
+    String(value)
+      .split(',')
+      .map((name) => name.trim())
+      .filter((name) => name !== ''),
+  )
+  @Matches(HOST_NAME, {
+    each: true,
+    message: '$property must be a comma-separated list of host names, without scheme or port',
+  })
+  BACKEND_ALLOWED_HOSTS: string[] = [];
 
   @IsIn(LOG_LEVELS)
   LOG_LEVEL: LogLevel = 'info';

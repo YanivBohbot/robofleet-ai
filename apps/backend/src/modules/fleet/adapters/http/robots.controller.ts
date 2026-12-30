@@ -69,7 +69,7 @@ export class RobotsController {
    * (e.g. a global serializer or envelope added later) does NOT apply to this handler's body. Guards,
    * pipes and exception filters still run. Any such interceptor must be mirrored here by hand.
    */
-  @Roles('ADMIN')
+  @Roles('ADMIN', 'SIMULATOR')
   @Post()
   async register(@Body() body: RegisterRobotDto, @Res() response: unknown): Promise<void> {
     let result;

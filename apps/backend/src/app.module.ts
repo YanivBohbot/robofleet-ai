@@ -1,9 +1,16 @@
-import { Module, ValidationPipe, type DynamicModule } from '@nestjs/common';
+import {
+  Module,
+  ValidationPipe,
+  type DynamicModule,
+  type MiddlewareConsumer,
+  type NestModule,
+} from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_PIPE } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
 
+import { RequestSourceMiddleware } from './common/http/request-source.middleware';
 import { buildLoggerParams } from './common/logging/logger-params';
 import { ProblemDetailsFilter } from './common/problem-details/problem-details.filter';
 import { validationExceptionFactory } from './common/validation/validation-errors';
@@ -31,7 +38,11 @@ export interface AppModuleOptions {
  * unless it is @Public() (see src/common/auth/auth.decorators.ts).
  */
 @Module({})
-export class AppModule {
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestSourceMiddleware).forRoutes('{*path}');
+  }
+
   static forRoot(options: AppModuleOptions = {}): DynamicModule {
     return {
       module: AppModule,

@@ -1,8 +1,10 @@
 import { RequestMethod } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 
 import { API_PREFIX } from './common/http/api-prefix';
+import type { AppConfig } from './config/app-config';
 import { RobotChannelAdapter } from './modules/control/adapters/channel/robot-channel.adapter';
 import { ROBOT_CHANNEL_ACCESS, type RobotChannelAccess } from './modules/control/application/ports';
 
@@ -21,6 +23,10 @@ export function configureApp(app: NestExpressApplication): void {
     ],
   });
   app.useWebSocketAdapter(
-    new RobotChannelAdapter(app, app.get<RobotChannelAccess>(ROBOT_CHANNEL_ACCESS)),
+    new RobotChannelAdapter(
+      app,
+      app.get<RobotChannelAccess>(ROBOT_CHANNEL_ACCESS),
+      app.get<AppConfig>(ConfigService).get('BACKEND_ALLOWED_HOSTS', { infer: true }),
+    ),
   );
 }

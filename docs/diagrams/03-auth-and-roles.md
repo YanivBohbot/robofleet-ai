@@ -1,6 +1,6 @@
 # 03. Login, JWT and the five roles
 
-A user signs in with email and password on `POST /api/v1/auth/login`, a public route limited to 5 attempts per 60 s per client IP. The backend checks the password against an argon2id hash in `identity.users`. An unknown email and a wrong password give the same error. It answers with an access token (JWT, HS256, 15 minutes, subject and role) and the role. The dashboard keeps the session in React state only, then shows the tabs of that role. Those tabs are a convenience, not a security control: every API call carries the Bearer token through two global guards. `JwtAuthGuard` answers 401 for any token problem. `RolesGuard` answers 403 when the role is not allowed, and it denies any route that declares no roles (fail closed).
+The backend first refuses any request that comes from another site (a foreign `Host` or `Origin`, or a `Sec-Fetch-Site` that is neither `same-origin` nor `none`) with a 403; the picture does not show this step. A user signs in with email and password on `POST /api/v1/auth/login`, a public route limited to 5 attempts per 60 s per client IP. The backend checks the password against an argon2id hash in `identity.users`. An unknown email and a wrong password give the same error. It answers with an access token (JWT, HS256, 15 minutes, subject and role) and the role. The dashboard keeps the session in React state only, then shows the tabs of that role. Those tabs are a convenience, not a security control: every API call carries the Bearer token through two global guards. `JwtAuthGuard` answers 401 for any token problem. `RolesGuard` answers 403 when the role is not allowed, and it denies any route that declares no roles (fail closed).
 
 ![Login, JWT and role-based tabs](./03-auth-and-roles.svg)
 
@@ -31,8 +31,9 @@ flowchart TB
 | `MAINTENANCE_ENGINEER` | Maintenance (home), Overview | Every GET |
 | `ROBOTICS_ENGINEER` | Diagnostics (home), Overview | Every GET |
 | `OBSERVER` | Overview (home) | Every GET |
+| `SIMULATOR` (service account, not a person) | None | `POST /api/v1/robots` and the robot channel only |
 
-The GET routes are `GET /api/v1/robots`, `GET /api/v1/robots/{robot_id}`, `GET /api/v1/robots/live` and `GET /api/v1/robots/{robot_id}/live`. All of them declare `@Roles(...ALL_ROLES)`. Only `/health/live` and `/health/ready` and the login route are public. The seed creates one account per role (the role in lowercase with `_` turned into `-`, for example `fleet-operator@robofleet.local`) plus a simulator service account with the `ADMIN` role, used only to register robots.
+The GET routes are `GET /api/v1/robots`, `GET /api/v1/robots/{robot_id}`, `GET /api/v1/robots/live` and `GET /api/v1/robots/{robot_id}/live`. All of them declare `@Roles(...ALL_ROLES)`, the five human roles. Only `/health/live` and `/health/ready` and the login route are public. The seed creates one account per human role (the role in lowercase with `_` turned into `-`, for example `fleet-operator@robofleet.local`) plus the simulator's service account with the `SIMULATOR` role.
 
 ## Status
 
