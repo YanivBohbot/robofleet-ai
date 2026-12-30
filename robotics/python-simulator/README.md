@@ -20,7 +20,7 @@ Needs `pnpm infra:up` and the backend running (see the root CLAUDE.md). uv loads
 uv run --env-file .env robofleet-sim robotics/python-simulator/scenarios/warehouse-1.yaml --sink kafka
 ```
 
-1. The simulator logs in with its service account (ADMIN role, ADR-0011): **once** for the registration, then for the command channel, which keeps its token between connections.
+1. The simulator logs in with its service account (role `SIMULATOR`, which allows only the robot registration and the command channel, ADR-0011): **once** for the registration, then for the command channel, which keeps its token between connections.
 2. It registers each scenario robot with `POST /api/v1/robots`. A restart creates no duplicates: the backend answers 200 for an identical robot. A 409 (same serial, different attributes) stops the run.
 3. Only then does it create the producer, check that `robot.telemetry.v1` exists, and run. Events are keyed by `robot_id`, with the headers `event_type`, `schema_version` and `correlation_id`. The bytes are the same as in stdout mode run with the same `--boot-epoch`. Every Kafka-mode event carries `payload.boot_epoch`: the Unix time in ms at which the run started (or `--boot-epoch N`), so a restarted simulator updates the live state at once while its sequences start again at 0 (ADR-0018). The boot epoch also seeds the `event_id`s, so a new run never reuses an id of an earlier run (see Determinism). Stdout mode leaves the field out unless `--boot-epoch` is given, so its output stays reproducible.
 4. During the run it keeps the [command channel](#command-channel) open to the backend. Losing it never stops the run.
