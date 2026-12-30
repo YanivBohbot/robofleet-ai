@@ -24,23 +24,21 @@ from worker_fakes import (
     telemetry_event,
 )
 
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.consume_loop import TelemetryWorker
+from robofleet_telemetry_worker.external_systems import (
     ConsumedRecord,
     DeadLetter,
     DeadLetterClass,
-    Outcome,
     PartitionKey,
-    RecordProcessor,
     StoreFatalError,
     StoreRejectedError,
-    TelemetryWorker,
     WorkerFatalError,
-    WorkerOptions,
     WriteResult,
-    retry_delay,
 )
-from robofleet_telemetry_worker.domain import LiveUpdate
+from robofleet_telemetry_worker.live_state_update import LiveUpdate
 from robofleet_telemetry_worker.logs import configure_logging
+from robofleet_telemetry_worker.record_processor import Outcome, RecordProcessor
+from robofleet_telemetry_worker.worker_options import WorkerOptions, retry_delay
 
 FAST = WorkerOptions(
     commit_every_records=1000,

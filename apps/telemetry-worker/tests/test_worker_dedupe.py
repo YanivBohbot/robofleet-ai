@@ -26,17 +26,16 @@ from worker_fakes import (
     telemetry_event,
 )
 
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.consume_loop import TelemetryWorker
+from robofleet_telemetry_worker.external_systems import (
     ConsumedRecord,
-    Outcome,
     PartitionKey,
-    RecordProcessor,
-    TelemetryWorker,
     WorkerFatalError,
-    WorkerOptions,
 )
-from robofleet_telemetry_worker.domain import event_digest
+from robofleet_telemetry_worker.live_state_update import event_digest
 from robofleet_telemetry_worker.logs import configure_logging
+from robofleet_telemetry_worker.record_processor import Outcome, RecordProcessor
+from robofleet_telemetry_worker.worker_options import WorkerOptions
 
 FAST = WorkerOptions(
     commit_every_records=1000,

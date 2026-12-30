@@ -11,7 +11,7 @@ from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
 
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
-from robofleet_telemetry_worker.domain import (
+from robofleet_telemetry_worker.live_state_update import (
     NonFiniteNumberError,
     event_digest,
     format_number,

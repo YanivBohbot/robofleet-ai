@@ -9,7 +9,7 @@ REDIS_URL): the password is passed apart, so the URL can be logged.
 
 Client settings:
 - server selection, connect and socket timeouts of 5 s, like the Redis client, so one attempt is
-  bounded and the worker's retry budget (application.WorkerOptions) holds;
+  bounded and the worker's retry budget (worker_options.WorkerOptions) holds;
 - `retryWrites=False`, `retryReads=False`: the worker's bounded backoff is the only retry layer
   (a standalone mongod ignores retryable writes anyway; a replica set would not);
 - write concern `j: true`: a document counts as stored only once it is in the on-disk journal, so
@@ -47,8 +47,8 @@ from pymongo.errors import (
     PyMongoError,
 )
 
-from .application import DocumentFailure, StoreFatalError, StoreUnavailableError
-from .domain import HistoryDocument
+from .external_systems import DocumentFailure, StoreFatalError, StoreUnavailableError
+from .live_state_update import HistoryDocument
 
 TELEMETRY_DATABASE = "telemetry"
 SAMPLES_COLLECTION = "samples"

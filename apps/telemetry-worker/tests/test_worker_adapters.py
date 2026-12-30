@@ -25,7 +25,8 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.config import WorkerSettings, describe_errors
+from robofleet_telemetry_worker.external_systems import (
     CommitError,
     ConnectivityChange,
     ConnectivityResult,
@@ -35,14 +36,13 @@ from robofleet_telemetry_worker.application import (
     StoreUnavailableError,
     WriteResult,
 )
-from robofleet_telemetry_worker.config import WorkerSettings, describe_errors
-from robofleet_telemetry_worker.domain import LiveUpdate, event_digest
 from robofleet_telemetry_worker.health import HealthFile
 from robofleet_telemetry_worker.kafka_consumer import (
     KafkaConsumerError,
     KafkaTelemetryConsumer,
     consumer_config,
 )
+from robofleet_telemetry_worker.live_state_update import LiveUpdate, event_digest
 from robofleet_telemetry_worker.redis_store import (
     LAST_SEEN_KEY,
     RedisLiveStateStore,
@@ -50,7 +50,7 @@ from robofleet_telemetry_worker.redis_store import (
     robot_key,
     script_arguments,
 )
-from robofleet_telemetry_worker.shutdown import install_stop_handlers
+from robofleet_telemetry_worker.stop_signals import install_stop_handlers
 
 # --- Redis store -------------------------------------------------------------------------------
 

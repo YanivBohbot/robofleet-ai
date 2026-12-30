@@ -9,9 +9,9 @@ import pytest
 from robofleet_simulator import __main__ as cli
 from robofleet_simulator.__main__ import main
 from robofleet_simulator.engine import RunStats
-from robofleet_simulator.kafka_mode import KafkaRunReport
 from robofleet_simulator.kafka_sink import KafkaDeliveryError
 from robofleet_simulator.registration import RegisteredRobot, RobotConflictError
+from robofleet_simulator.run_with_kafka import KafkaRunReport
 
 SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "warehouse-1.yaml"
 PASSWORD = "test-only-simulator-pw"

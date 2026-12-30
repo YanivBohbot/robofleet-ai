@@ -26,7 +26,7 @@ from channel_fakes import (
     running,
 )
 
-from robofleet_simulator.driving import DrivingSession
+from robofleet_simulator.manual_driving import DrivingSession
 from robofleet_simulator.robot import Mode, Robot
 
 SESSION, OTHER_SESSION = (f"019b0000-0000-7000-8000-0000000000a{n}" for n in (1, 2))

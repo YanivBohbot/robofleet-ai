@@ -22,10 +22,10 @@ from robofleet_contracts.robot_channel.hello_v1_schema import RobotHelloV1
 from robofleet_contracts.robot_channel.mission_finished_v1_schema import RobotMissionFinishedV1
 from robofleet_simulator.command_channel import CommandChannel, channel_url
 from robofleet_simulator.engine import Simulation
+from robofleet_simulator.event_outputs import InMemorySink
 from robofleet_simulator.registration import AccessToken
 from robofleet_simulator.robot import Robot
 from robofleet_simulator.scenario import load_scenario
-from robofleet_simulator.sinks import InMemorySink
 
 SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "warehouse-1.yaml"
 ROBOT, OTHER_ROBOT = "rbt-sim-amr-0001", "rbt-sim-amr-0002"

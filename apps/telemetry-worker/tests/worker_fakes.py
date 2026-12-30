@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.external_systems import (
     AssignHandler,
     CommitError,
     ConnectivityChange,
@@ -30,7 +30,12 @@ from robofleet_telemetry_worker.application import (
     StoreUnavailableError,
     WriteResult,
 )
-from robofleet_telemetry_worker.domain import HistoryDocument, LiveUpdate, epoch_ms, event_digest
+from robofleet_telemetry_worker.live_state_update import (
+    HistoryDocument,
+    LiveUpdate,
+    epoch_ms,
+    event_digest,
+)
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "packages" / "event-contracts" / "examples"
 TOPIC = "robot.telemetry.v1"

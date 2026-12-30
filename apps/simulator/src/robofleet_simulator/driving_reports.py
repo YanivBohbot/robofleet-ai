@@ -1,15 +1,15 @@
 """What the command channel says about manual driving (ADR-0027): `driving_state` messages for the
 backend, and a log line when the watchdog halts a robot.
 
-It only reports. The robot stops by itself (safety.py), also when nobody listens.
+It only reports. The robot stops by itself (safety_controller.py), also when nobody listens.
 """
 
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from .driving import DrivingSession, DrivingState
 from .events import pose, velocity
 from .logs import get_logger
+from .manual_driving import DrivingSession, DrivingState
 from .robot import Robot
 
 STATE_PERIOD_MS = 100

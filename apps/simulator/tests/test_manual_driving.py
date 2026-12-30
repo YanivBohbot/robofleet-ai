@@ -9,9 +9,9 @@ from uuid import UUID
 import numpy as np
 import pytest
 
-from robofleet_simulator.driving import DrivingSession, DrivingState, EndReason
+from robofleet_simulator.manual_driving import DrivingSession, DrivingState, EndReason
 from robofleet_simulator.robot import LOW_BATTERY_PCT, Mode, Robot
-from robofleet_simulator.safety import Refusal
+from robofleet_simulator.safety_controller import Refusal
 from robofleet_simulator.scenario import Pose, RobotSpec
 
 DT_S = 0.05

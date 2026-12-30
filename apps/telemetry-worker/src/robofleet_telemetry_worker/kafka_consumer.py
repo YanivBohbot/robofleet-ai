@@ -2,7 +2,7 @@
 
 - Group `telemetry-ingest` (TELEMETRY_GROUP_ID), topic `robot.telemetry.v1`.
 - `enable.auto.commit=false`: offsets are committed explicitly, synchronously, and only for
-  records whose Redis write succeeded (application.TelemetryWorker). `auto.offset.reset=earliest`:
+  records whose Redis write succeeded (consume_loop.TelemetryWorker). `auto.offset.reset=earliest`:
   a new group starts from the oldest retained record (the live state is rebuildable from Kafka).
 - `consume(num_messages, timeout)` amortizes AIOConsumer's thread-pool hop over a batch. The short
   timeout keeps a stop request noticed within about `poll_timeout_s`. A call in flight is never
@@ -41,7 +41,8 @@ from confluent_kafka import OFFSET_INVALID, KafkaError, KafkaException, TopicPar
 from confluent_kafka.admin import AdminClient
 from confluent_kafka.aio import AIOConsumer
 
-from .application import (
+from .config import TELEMETRY_TOPIC
+from .external_systems import (
     AssignHandler,
     CommitError,
     ConsumedRecord,
@@ -49,7 +50,6 @@ from .application import (
     PartitionKey,
     RevokeHandler,
 )
-from .config import TELEMETRY_TOPIC
 from .logs import get_logger
 
 __all__ = [
@@ -63,7 +63,7 @@ __all__ = [
 
 # The longest one library call may take. After a stall, a commit that did recover took 30 s
 # (measured), and the group drops a silent member after 45 s (session.timeout.ms), so a call still
-# waiting at 60 s has nothing left to win. Part of the budget of application.WorkerOptions.
+# waiting at 60 s has nothing left to win. Part of the budget of worker_options.WorkerOptions.
 CALL_DEADLINE_S = 60.0
 # This long without a record, ask Kafka whether this client is still connected.
 IDLE_PROBE_AFTER_S = 60.0
@@ -86,7 +86,7 @@ def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> di
         "client.id": client_id,
         "enable.auto.commit": False,
         "auto.offset.reset": "earliest",
-        # Explicit, so the store-retry budget (application.WorkerOptions) can be checked against
+        # Explicit, so the store-retry budget (worker_options.WorkerOptions) can be checked against
         # it: the worker must call consume() again within this interval or it leaves the group.
         "max.poll.interval.ms": 300_000,
         # Bound the memory of the pre-fetch queue (librdkafka defaults: 64 MiB queued, 50 MiB per

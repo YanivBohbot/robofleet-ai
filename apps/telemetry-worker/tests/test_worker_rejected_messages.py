@@ -13,13 +13,13 @@ import pytest
 from confluent_kafka import KafkaError, KafkaException
 from worker_fakes import TOPIC, record
 
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.external_systems import (
     DeadLetter,
     DeadLetterClass,
     DeadLetterUnavailableError,
     WorkerFatalError,
 )
-from robofleet_telemetry_worker.dlq_producer import (
+from robofleet_telemetry_worker.rejected_messages import (
     DLQ_HEADERS,
     MAX_ERROR_MESSAGE_CHARS,
     MESSAGE_MAX_BYTES,

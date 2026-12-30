@@ -18,10 +18,10 @@ from referencing import Registry, Resource
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 from robofleet_simulator.engine import Simulation, run_correlation_id
+from robofleet_simulator.event_outputs import InMemorySink
 from robofleet_simulator.ids import unix_ms
 from robofleet_simulator.robot import Mode
 from robofleet_simulator.scenario import Scenario, load_scenario
-from robofleet_simulator.sinks import InMemorySink
 
 ROOT = Path(__file__).resolve().parents[3]
 SCENARIO = ROOT / "apps" / "simulator" / "scenarios" / "warehouse-1.yaml"

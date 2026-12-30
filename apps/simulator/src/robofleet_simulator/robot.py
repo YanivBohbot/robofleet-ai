@@ -1,6 +1,6 @@
 """One simulated robot: kinematics, waypoint following, missions, manual driving, battery and
-thermal models (ADR-0009). Every motion goes through its local safety controller (safety.py,
-ADR-0008).
+thermal models (ADR-0009). Every motion goes through its local safety controller
+(safety_controller.py, ADR-0008).
 
 Conventions (REP-103/105): SI units, pose (x_m, y_m, yaw_rad) in the `map` frame, yaw
 counter-clockwise in [-pi, pi], velocity in the body frame (base_link).
@@ -16,8 +16,8 @@ from uuid import UUID
 
 import numpy as np
 
-from .driving import DrivingSession, EndReason
-from .safety import MAX_LINEAR_MPS, Refusal, SafetyController
+from .manual_driving import DrivingSession, EndReason
+from .safety_controller import MAX_LINEAR_MPS, Refusal, SafetyController
 from .scenario import Point, RobotSpec
 
 # Controller gains (sim-amr-v1).

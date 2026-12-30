@@ -24,13 +24,13 @@ from pathlib import Path
 from . import __version__
 from .config import ConfigError, KafkaModeConfig
 from .engine import Simulation
+from .event_outputs import JsonLinesSink
 from .events import MAX_BOOT_EPOCH
-from .kafka_mode import run_kafka_mode
 from .kafka_sink import KafkaSinkError
 from .logs import configure_logging
 from .registration import RegistrationError
+from .run_with_kafka import run_kafka_mode
 from .scenario import load_scenario
-from .sinks import JsonLinesSink
 
 _PROG = "robofleet-sim"
 

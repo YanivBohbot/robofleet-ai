@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from robofleet_simulator import safety
-from robofleet_simulator.safety import (
+from robofleet_simulator import safety_controller
+from robofleet_simulator.safety_controller import (
     MAX_ANGULAR_RADPS,
     MAX_LINEAR_MPS,
     MAX_MANUAL_ANGULAR_RADPS,
@@ -173,7 +173,7 @@ def test_an_accepted_order_restarts_the_watchdog() -> None:
 
 def test_the_safety_module_imports_no_network_clock_or_file_code() -> None:
     # The stop must work without Kafka, the backend or the network (ADR-0008).
-    tree = ast.parse(Path(safety.__file__).read_text(encoding="utf-8"))
+    tree = ast.parse(Path(safety_controller.__file__).read_text(encoding="utf-8"))
     imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     imported |= {n.module or "." for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert imported <= {"math", "dataclasses", "enum"}

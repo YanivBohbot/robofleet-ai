@@ -18,12 +18,12 @@ from pymongo.errors import (
     ServerSelectionTimeoutError,
 )
 
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.config import WorkerSettings, describe_errors
+from robofleet_telemetry_worker.external_systems import (
     DocumentFailure,
     StoreFatalError,
     StoreUnavailableError,
 )
-from robofleet_telemetry_worker.config import WorkerSettings, describe_errors
 from robofleet_telemetry_worker.mongo_store import (
     PERMANENT_DOCUMENT_CODES,
     SAMPLES_COLLECTION,

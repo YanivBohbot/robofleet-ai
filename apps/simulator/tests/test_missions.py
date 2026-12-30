@@ -16,7 +16,7 @@ from robofleet_simulator.robot import (
     Mode,
     Robot,
 )
-from robofleet_simulator.safety import MAX_ANGULAR_RADPS, MAX_LINEAR_MPS, Refusal
+from robofleet_simulator.safety_controller import MAX_ANGULAR_RADPS, MAX_LINEAR_MPS, Refusal
 from robofleet_simulator.scenario import Pose, RobotSpec
 
 DT_S = 0.05
