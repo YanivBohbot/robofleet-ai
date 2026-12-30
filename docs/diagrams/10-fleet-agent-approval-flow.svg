@@ -1208,28 +1208,28 @@ opened. The complete license is preserved in
         </g>
         </g>
 
-        <g data-edge-from="api" data-edge-to="backend" data-edge-label="GET /robots?limit=1" data-edge-key="1" data-edge-id="token">
+        <g data-edge-from="api" data-edge-to="backend" data-edge-label="GET /auth/me" data-edge-key="1" data-edge-id="token">
           <path data-composition-edge-from="api" data-composition-edge-to="backend" data-composition-edge-id="token" data-composition-points="246.16666666666666,195;360.8333333333333,195" d="M 246.16666666666666 195 L 360.8333333333333 195" class="a-security" data-animate="edge" style="--step: 1;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
         <g>
-          <rect x="234.8" y="175" width="137.39999999999998" height="18" rx="3" class="c-mask"/>
-          <text x="303.5" y="185" class="t-edge-security" font-size="11" text-anchor="middle">GET /robots?limit=1</text>
+          <rect x="257.9" y="175" width="91.19999999999999" height="18" rx="3" class="c-mask"/>
+          <text x="303.5" y="185" class="t-edge-security" font-size="11" text-anchor="middle">GET /auth/me</text>
         </g>
         </g>
 
-        <g data-edge-from="backend" data-edge-to="api" data-edge-label="200: token accepted" data-edge-key="2" data-edge-id="token-ok">
+        <g data-edge-from="backend" data-edge-to="api" data-edge-label="200: user and role" data-edge-key="2" data-edge-id="token-ok">
           <path data-composition-edge-from="backend" data-composition-edge-to="api" data-composition-edge-id="token-ok" data-composition-points="360.8333333333333,223;246.16666666666666,223" d="M 360.8333333333333 223 L 246.16666666666666 223" class="a-default" data-animate="edge" style="--step: 2;" stroke-width="1.4" stroke-dasharray="3,5" marker-end="url(#arrowhead)"/>
         <g>
-          <rect x="234.8" y="203" width="137.39999999999998" height="18" rx="3" class="c-mask"/>
-          <text x="303.5" y="213" class="t-muted" font-size="11" text-anchor="middle">200: token accepted</text>
+          <rect x="238.1" y="203" width="130.8" height="18" rx="3" class="c-mask"/>
+          <text x="303.5" y="213" class="t-muted" font-size="11" text-anchor="middle">200: user and role</text>
         </g>
         <text x="258.16666666666663" y="241" class="t-muted" font-size="7">else 401 / 403 / 503</text>
         </g>
 
-        <g data-edge-from="api" data-edge-to="agent" data-edge-label="invoke_async(question)" data-edge-key="3" data-edge-id="invoke">
+        <g data-edge-from="api" data-edge-to="agent" data-edge-label="stream_async(question)" data-edge-key="3" data-edge-id="invoke">
           <path data-composition-edge-from="api" data-composition-edge-to="agent" data-composition-edge-id="invoke" data-composition-points="246.16666666666666,278;489.5,278" d="M 246.16666666666666 278 L 489.5 278" class="a-default" data-animate="edge" style="--step: 3;" stroke-width="1.4" marker-end="url(#arrowhead)"/>
         <g>
           <rect x="289.23333333333335" y="258" width="157.2" height="18" rx="3" class="c-mask"/>
-          <text x="367.83333333333337" y="268" class="t-muted" font-size="11" text-anchor="middle">invoke_async(question)</text>
+          <text x="367.83333333333337" y="268" class="t-muted" font-size="11" text-anchor="middle">stream_async(question)</text>
         </g>
         <text x="258.16666666666663" y="296" class="t-muted" font-size="7"><tspan x="258.16666666666663" dy="0">guardrail passed,</tspan><tspan x="258.16666666666663" dy="11">memory restored</tspan></text>
         </g>
@@ -1332,11 +1332,11 @@ opened. The complete license is preserved in
         </g>
         </g>
 
-        <g data-edge-from="api" data-edge-to="backend" data-edge-label="GET /auth/me" data-edge-key="16" data-edge-id="role">
+        <g data-edge-from="api" data-edge-to="backend" data-edge-label="GET /auth/me, again" data-edge-key="16" data-edge-id="role">
           <path data-composition-edge-from="api" data-composition-edge-to="backend" data-composition-edge-id="role" data-composition-points="246.16666666666666,785;360.8333333333333,785" d="M 246.16666666666666 785 L 360.8333333333333 785" class="a-security" data-animate="edge" style="--step: 12;" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
         <g>
-          <rect x="257.9" y="765" width="91.19999999999999" height="18" rx="3" class="c-mask"/>
-          <text x="303.5" y="775" class="t-edge-security" font-size="11" text-anchor="middle">GET /auth/me</text>
+          <rect x="234.8" y="765" width="137.39999999999998" height="18" rx="3" class="c-mask"/>
+          <text x="303.5" y="775" class="t-edge-security" font-size="11" text-anchor="middle">GET /auth/me, again</text>
         </g>
         </g>
 
@@ -1405,8 +1405,8 @@ opened. The complete license is preserved in
         </g>
 
         <!-- Participants -->
-        <g id="node-user" data-node-id="user" data-node-label="Dashboard" tabindex="0" role="button" aria-label="Focus Dashboard, operator, Sequence participant" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="operator" data-node-context="Sequence participant">
-          <title>Dashboard · operator · Sequence participant</title>
+        <g id="node-user" data-node-id="user" data-node-label="Dashboard" tabindex="0" role="button" aria-label="Focus Dashboard, maintenance engineer, Sequence participant" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="maintenance engineer" data-node-context="Sequence participant">
+          <title>Dashboard · maintenance engineer · Sequence participant</title>
           <rect x="62" y="72" width="97" height="60" rx="6" class="c-mask"/>
           <rect x="62" y="72" width="97" height="60" rx="6" class="c-frontend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(68 78) scale(0.6875)">
@@ -1416,7 +1416,7 @@ opened. The complete license is preserved in
             <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
           </g>
           <text data-node-label="" x="110.5" y="101" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Dashboard</text>
-          <text x="110.5" y="115" class="t-muted" font-size="7" text-anchor="middle">operator</text>
+          <text x="110.5" y="115" class="t-muted" font-size="7" text-anchor="middle">maintenance engineer</text>
         </g>
 
         <g id="node-api" data-node-id="api" data-node-label="Fleet-agent API" tabindex="0" role="button" aria-label="Focus Fleet-agent API, checks + guardrail, Sequence participant" aria-pressed="false" data-node-kind="security" data-node-sublabel="checks + guardrail" data-node-context="Sequence participant">

@@ -1071,14 +1071,14 @@ opened. The complete license is preserved in
           <rect x="253.17142857142855" y="235" width="97.8" height="18" rx="3" class="c-mask"/>
           <text x="302.07142857142856" y="245" class="t-edge-emphasis" font-size="11" text-anchor="middle">2. poll batch</text>
         </g>
-        <text x="258.2142857142857" y="273" class="t-muted" font-size="7"><tspan x="258.2142857142857" dy="0">contract-validated;</tspan><tspan x="258.2142857142857" dy="11">invalid ones skipped</tspan></text>
+        <text x="258.2142857142857" y="273" class="t-muted" font-size="7"><tspan x="258.2142857142857" dy="0">contract-validated;</tspan><tspan x="258.2142857142857" dy="11">invalid ones go to the</tspan><tspan x="258.2142857142857" dy="11">DLQ</tspan></text>
         </g>
 
-        <g data-edge-from="worker" data-edge-to="redis" data-edge-label="3. Lua: write only if sequence &gt; last_sequence" data-edge-key="2" data-edge-id="m3">
+        <g data-edge-from="worker" data-edge-to="redis" data-edge-label="3. Lua: write only if (boot, sequence) is newer" data-edge-key="2" data-edge-id="m3">
           <path data-composition-edge-from="worker" data-composition-edge-to="redis" data-composition-edge-id="m3" data-composition-points="371.92857142857144,340;483.6428571428571,340" d="M 371.92857142857144 340 L 483.6428571428571 340" class="a-emphasis" data-animate="edge" style="--step: 2;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <g>
-          <rect x="269.98571428571427" y="320" width="315.59999999999997" height="18" rx="3" class="c-mask"/>
-          <text x="427.7857142857142" y="330" class="t-edge-emphasis" font-size="11" text-anchor="middle">3. Lua: write only if sequence &gt; last_sequence</text>
+          <rect x="266.6857142857143" y="320" width="322.2" height="18" rx="3" class="c-mask"/>
+          <text x="427.78571428571433" y="330" class="t-edge-emphasis" font-size="11" text-anchor="middle">3. Lua: write only if (boot, sequence) is newer</text>
         </g>
         <text x="383.92857142857144" y="358" class="t-muted" font-size="7"><tspan x="383.92857142857144" dy="0">HSET</tspan><tspan x="383.92857142857144" dy="11">live:v1:robot:{id}</tspan></text>
         </g>
@@ -1091,11 +1091,11 @@ opened. The complete license is preserved in
         </g>
         </g>
 
-        <g data-edge-from="worker" data-edge-to="kafka" data-edge-label="5. commit offsets after the write" data-edge-key="4" data-edge-id="m5">
+        <g data-edge-from="worker" data-edge-to="kafka" data-edge-label="5. commit offsets after the writes" data-edge-key="4" data-edge-id="m5">
           <path data-composition-edge-from="worker" data-composition-edge-to="kafka" data-composition-edge-id="m5" data-composition-points="357.92857142857144,450;246.21428571428572,450" d="M 357.92857142857144 450 L 246.21428571428572 450" class="a-dashed" data-animate="edge" style="--step: 4;" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
         <g>
-          <rect x="187.17142857142858" y="430" width="229.79999999999998" height="18" rx="3" class="c-mask"/>
-          <text x="302.07142857142856" y="440" class="t-edge-dashed" font-size="11" text-anchor="middle">5. commit offsets after the write</text>
+          <rect x="183.87142857142857" y="430" width="236.39999999999998" height="18" rx="3" class="c-mask"/>
+          <text x="302.07142857142856" y="440" class="t-edge-dashed" font-size="11" text-anchor="middle">5. commit offsets after the writes</text>
         </g>
         <text x="258.2142857142857" y="468" class="t-muted" font-size="7"><tspan x="258.2142857142857" dy="0">every 100 records or 1</tspan><tspan x="258.2142857142857" dy="11">s</tspan></text>
         </g>

@@ -6,8 +6,6 @@ The dashboard has five roles. Every role gets the Overview tab (fleet KPIs, 2D/3
 
 Interactive viewer (download the HTML and open it in a browser; GitHub shows it as source): [04-use-cases.html](./04-use-cases.html)
 
-> The picture and the interactive viewer are older than the missions, the emergency stop (2026-12-28) and manual driving (2026-12-29). The Mermaid diagram and the table below are up to date.
-
 ```mermaid
 flowchart TB
   OBS["OBSERVER"] --> OV["Overview tab: KPIs, 2D/3D floor, table, alerts"]
@@ -26,7 +24,7 @@ flowchart TB
 
 ## What the assistant can answer
 
-The fleet agent has six read-only tools: `get_fleet_live_state`, `get_robot_live_state`, `list_registered_robots`, `get_maintenance_watchlist`, `get_maintenance_history` (fictional demo rows in its own `fleet_agent` schema) and `get_telemetry_trend` (a bounded window of the Kafka topic). The API tools call the backend with the caller's own token, so the backend's RBAC applies. Today every role may read every robot.
+The fleet agent has six read-only tools: `get_fleet_live_state`, `get_robot_live_state`, `list_registered_robots`, `get_maintenance_watchlist`, `get_maintenance_history` (fictional demo rows in its own `fleet_agent` schema) and `get_telemetry_trend` (a bounded window of the Kafka topic). Not drawn: three read-only MongoDB tools (incident notes), and two tools that write, a maintenance work order after a human approves (ADR-0020) and the user's own display preferences (ADR-0024). The API tools call the backend with the caller's own token, so the backend's RBAC applies. Today every role may read every robot.
 
 ## Status
 
@@ -35,7 +33,7 @@ The fleet agent has six read-only tools: `get_fleet_live_state`, `get_robot_live
 | Overview, Operations, Maintenance, Diagnostics, Registry tabs | Implemented |
 | Register a robot (ADMIN, `POST /api/v1/robots`) | Implemented |
 | AI assistant questions (all roles) | Implemented, and evaluated on the real stack ([fleet agent README](../../apps/ai-agent/README.md#eval)) |
-| Control a robot through the AI | Refused by design (deterministic pre-check, then the model's own refusal; every tool is read-only) |
+| Control a robot through the AI | Refused by design (deterministic pre-check, then the model's own refusal; no tool can move a robot) |
 | Send a robot to a point, cancel, emergency stop and reset (`FLEET_OPERATOR`, `ADMIN`) | Implemented (ADR-0026). Simulated safety only, never certified |
 | Drive a robot by hand (`FLEET_OPERATOR`, `ADMIN`) | Implemented (ADR-0027). Simulated safety only, never certified |
 
