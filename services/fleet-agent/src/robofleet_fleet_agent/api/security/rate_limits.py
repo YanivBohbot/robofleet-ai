@@ -1,8 +1,8 @@
 """In-memory sliding-window rate limits (one process; a restart resets them).
 
-The cost guard of the HTTP layer, four separate limiters: per token (step 2), pre-auth for all
-callers (3b), per user (3d) and the process-wide model budget (3g). A token is never a
-key, only its SHA-256. Why four, and the residual lockout risk: `ARCHITECTURE.md`, section 4.4.
+The cost guard of the HTTP layer, four separate limiters: per token, pre-auth for all callers,
+per user, and the process-wide model budget. A token is never a key, only its SHA-256. Why four,
+and the residual lockout risk: `ARCHITECTURE.md`, section 4.4.
 
 - Memory is bounded: idle keys are pruned, and past `MAX_KEYS` the oldest key is evicted.
 """

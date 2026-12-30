@@ -1,9 +1,9 @@
 """Guardrail 1: a deterministic FR/EN pre-check that refuses robot-control requests.
 
-The first thing the chat route runs on a question, BEFORE any model call (`api/pipeline/chat.py`):
-a clear control request ("stop robot 3", "arrête le robot 3") gets a fixed refusal, with no
-Bedrock call and no cost. The second layer is the model's `FleetAnswer.refused`; and whatever
-both say, no tool can move a robot (CLAUDE.md constraint 3).
+Runs on every question BEFORE any model call (`api/routes/question.py`): a clear control request
+("stop robot 3", "arrête le robot 3") gets a fixed refusal, with no Bedrock call and no cost.
+The second layer is the model's `FleetAnswer.refused`; and whatever both say, no tool
+can move a robot (CLAUDE.md constraint 3).
 
 - A clause is refused when it STARTS with a control verb and a robot target (position, not single
   words, so "why did robot 3 stop?" stays answerable).

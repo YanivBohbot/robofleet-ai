@@ -1,6 +1,6 @@
 """Run the fleet agent: answer one question, or resume a proposal with a human's decision.
 
-Called by `api/pipeline/chat.py` and `api/pipeline/approval.py` once the request passed every
+Called by `api/routes/question.py` and `api/routes/decision.py` once the request passed every
 check. The agent comes from `agents/build_agent.py`; the result is read by `agents/answer.py`.
 
 Strands concept: one run iterates `agent.stream_async(...)` to its end and reads the
@@ -182,23 +182,6 @@ async def _run(
     cancel_signal: threading.Event | None = None,
 ) -> AgentAnswer:
     """Run the agent within the deadline and turn its result into an `AgentAnswer`."""
-    result, expired = await _invoke(agent, prompt, request, deadline_s, on_event, cancel_signal)
-    if request.failure is not None:
-        raise request.failure
-    if result.stop_reason == "cancelled" and expired:
-        raise AgentDeadlineExceededError()
-    return answer_from_result(result, request.tools_used, language_of)
-
-
-async def _invoke(
-    agent: Agent,
-    prompt: AgentInput,
-    request: FleetRequest,
-    deadline_s: float,
-    on_event: StreamEventHandler | None,
-    cancel_signal: threading.Event | None,
-) -> tuple[AgentResult, bool]:
-    """The `stream_async` loop within the deadline: the result, and whether the time ran out."""
     with Deadline(deadline_s, cancel_signal) as deadline:
         # What `invoke_async` does inside (module header), plus the optional `on_event`.
         # strands 1.70.0 annotates `stream_async` as `AsyncIterator[Any]`, but it is an `async def`
@@ -226,4 +209,8 @@ async def _invoke(
             result = AgentResult(
                 "max_tokens", agent.messages[-1], agent.event_loop_metrics, state={}
             )
-    return result, deadline.expired
+    if request.failure is not None:
+        raise request.failure
+    if result.stop_reason == "cancelled" and deadline.expired:
+        raise AgentDeadlineExceededError()
+    return answer_from_result(result, request.tools_used, language_of)

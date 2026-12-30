@@ -1,8 +1,8 @@
 """HTTP errors as RFC 9457 problem details (`application/problem+json`).
 
 Every error the API returns goes through `problem_response`, so the shape is the same as the
-backend's. Any step raises a `Problem` (status, public detail, internal `outcome` label for the
-log line); `api/app.py` (`_serve` and the exception handlers) turns it into the response.
+backend's. Any check raises a `Problem` (status, public detail, and for the log line only the
+`outcome` label and `error_class`); `api/request_log.py` turns it into the response.
 
 - Error bodies never carry internal details: no exception text, no rejected input.
 - `extensions` adds RFC 9457 extension members, e.g. the pending `needs_approval` of a 409.
@@ -18,7 +18,7 @@ PROBLEM_CONTENT_TYPE = "application/problem+json"
 
 
 class Problem(Exception):
-    """An HTTP error a step raises: status, public detail, log outcome, headers, extras."""
+    """An HTTP error a check raises: status, public detail, what to log, headers, extras."""
 
     def __init__(
         self,
@@ -26,6 +26,7 @@ class Problem(Exception):
         detail: str,
         *,
         outcome: str,
+        error_class: str | None = None,
         headers: dict[str, str] | None = None,
         errors: list[dict[str, str]] | None = None,
         extensions: dict[str, Any] | None = None,
@@ -35,6 +36,7 @@ class Problem(Exception):
         self.status = status
         self.detail = detail
         self.outcome = outcome
+        self.error_class = error_class
         self.headers = headers or {}
         self.errors = errors
 

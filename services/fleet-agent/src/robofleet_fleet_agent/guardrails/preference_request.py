@@ -4,7 +4,7 @@
     "Is the battery life shorter?"                -> nothing
 
 Code answers this question, not the model, because `set_user_preference` writes without a human
-approval: a poisoned note could ask the model for it. `api/pipeline/chat.py` checks the CURRENT
+approval: a poisoned note could ask the model for it. `api/routes/question.py` checks the CURRENT
 message; the agent then gets the tool only for the fields found here.
 
 Same method as `refusal.py`: accents removed, the message cut into clauses, and a clause counts

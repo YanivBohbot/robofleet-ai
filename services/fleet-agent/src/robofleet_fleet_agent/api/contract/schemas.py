@@ -1,8 +1,8 @@
 """Request and response bodies of the chat routes (the dashboard's contract).
 
 `apps/frontend/src/assistant/chatApi.ts` is coded against them: `{message}` in,
-`{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused. Validated in
-step 3a (`contract/request_body.py`), built by `contract/responses.py`.
+`{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused. Validated by
+`contract/request_body.py`, built by `contract/responses.py`.
 
 - `history` is accepted, because the dashboard still sends it, and never read: the agent has its
   own memory (ADR-0019), and a client could forge it.

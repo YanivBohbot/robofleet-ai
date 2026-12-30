@@ -1,63 +1,27 @@
-"""What a chat request reports: the log record (`Outcome`) and the 200 bodies of both routes.
+"""The 200 bodies of the POST routes.
 
-The output side of `pipeline/chat_pipeline.py`. `api/app.py` writes the `Outcome` as its one log
-line per request (never the message, the answer or the token); `ok_response` fills it for a 200
-and builds the JSON body.
+`ok_response` also notes the answer in the request's log line (`api/request_log.py`).
 
 - A pending proposal is shown as its Strands `Interrupt` id and reason (`needs_approval`).
 - An applied decision comes only from the tool's own record (`decision_outcome`,
   `FleetRequest.decision`), never from the model's text (ADR-0020).
 """
 
-from dataclasses import dataclass, field
-
 from fastapi.responses import JSONResponse
 from strands.interrupt import Interrupt
 
 from ...agents.answer import AgentAnswer
 from ...context.request_context import FleetRequest
+from ..request_log import RequestLog
 from .schemas import ChatResponse, DecisionOutcome, NeedsApproval
 
 
-@dataclass
-class Outcome:
-    """What the request log line reports (never the message, the answer or the token)."""
-
-    status: int = 500
-    outcome: str = "error"
-    refused: bool | None = None
-    tools_used: list[str] = field(default_factory=list)
-    caller: str | None = None
-    error_class: str | None = None
-    stage: str = "auth"
-    slot_wait_ms: float | None = None
-    stop_reason: str | None = None
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cache_read_tokens: int | None = None
-    cache_write_tokens: int | None = None
-    decision: str | None = None  # approve or reject, on the approval route only
-
-    def record_run(self, result: AgentAnswer) -> None:
-        """The stop reason and token counts of a finished agent run."""
-        self.stop_reason = result.stop_reason
-        self.input_tokens = result.input_tokens
-        self.output_tokens = result.output_tokens
-        self.cache_read_tokens = result.cache_read_tokens
-        self.cache_write_tokens = result.cache_write_tokens
-
-
-def ok_response(
-    correlation_id: str, outcome: Outcome, body: ChatResponse, *, result: str
-) -> JSONResponse:
-    """Mark the `Outcome` as a 200 with `result`, and return the JSON body."""
-    outcome.status = 200
-    outcome.outcome = result
-    outcome.refused = body.refused
-    outcome.tools_used = body.tools_used
+def ok_response(log: RequestLog, body: ChatResponse, *, outcome: str) -> JSONResponse:
+    """The 200 answer. `outcome`: its label in the log line."""
+    log.record_answer(body, outcome)
     # `exclude_none`: `needs_approval` is left out of an ordinary answer (the old contract).
     return JSONResponse(
-        body.model_dump(exclude_none=True), headers={"X-Correlation-Id": correlation_id}
+        body.model_dump(exclude_none=True), headers={"X-Correlation-Id": log.correlation_id}
     )
 
 

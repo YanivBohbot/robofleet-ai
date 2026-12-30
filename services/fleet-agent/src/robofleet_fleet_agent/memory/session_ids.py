@@ -1,7 +1,7 @@
 """The session id of a user's memory: made on the server from the user's id, not by the client.
 
-The isolation boundary between users' memories (ADR-0019). The chat
-pipeline calls `session_id()` only after the backend accepted the caller's token, so the `sub` is
+The isolation boundary between users' memories (ADR-0019). The routes
+call `session_id()` only after the backend accepted the caller's token, so the `sub` is
 the caller's. The raw user id is never stored: the id is `u2-` + 32 hex characters of a SHA-256,
 only `[a-z0-9-]`, so it is a safe Strands storage key segment (no path separator).
 
