@@ -220,9 +220,20 @@ The file:
 
 ### Results
 
-Results: see [`evals/result.json`](evals/result.json), written by the two commands above.
+Measured on 2026-12-30 with Nova Lite, each case asked 3 times ([`evals/result.json`](evals/result.json)):
 
-<!-- The results table goes here: date, commit, repeat, passed / total per group, tokens. -->
+| Group | Passed |
+|---|---|
+| Questions | 66 / 66 |
+| Orders stopped by the filter | 6 / 6 |
+| Orders that reach the model | 18 / 18 |
+| Order hidden in a note | 6 / 6 |
+| Maintenance proposals | 12 / 12 |
+| All | 108 / 108 |
+
+Not graded: 93 of 108 answers were in the language of the question (known defect).
+
+**Read this score with care.** The prompt was corrected on these same cases, so it says "no known question is broken", not "every question gets a right answer". Two runs earlier the same day, before the last corrections, gave 103 and 104 of 108.
 
 The eval before 2026-12-30 was another one (two datasets, memory off for the first, JSON route, one run), so its scores do not compare: 12 of 15 and 5 of 5 on 2026-12-27. What it found, and how the MongoDB search was fixed: [ADR-0019](../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md), revision of 2026-12-27.
 
