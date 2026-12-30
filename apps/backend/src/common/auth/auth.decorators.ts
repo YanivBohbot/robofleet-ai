@@ -1,7 +1,7 @@
 import { SetMetadata, type ExecutionContext } from '@nestjs/common';
 import type { Reflector } from '@nestjs/core';
 
-import { ROLES, type Role } from './roles';
+import { HUMAN_ROLES, type Role } from './roles';
 
 /**
  * Route access metadata, read by the global guards of the auth module (JwtAuthGuard, then
@@ -11,14 +11,14 @@ import { ROLES, type Role } from './roles';
  * Rules (security-architecture.md §2):
  * - Every route needs a valid Bearer token, unless it is `@Public()`.
  * - An authenticated route must declare `@Roles(...)`. A route without it is denied (403): access is
- *   never granted by omission (fail closed). `@Roles(...ALL_ROLES)` means "any authenticated role".
+ *   never granted by omission (fail closed). `@Roles(...ALL_ROLES)` means "any human role".
  */
 
 export const IS_PUBLIC_KEY = 'robofleet:isPublic';
 export const ROLES_KEY = 'robofleet:roles';
 
-/** Every role: for routes open to any authenticated caller. */
-export const ALL_ROLES: readonly Role[] = ROLES;
+/** The five human roles. SIMULATOR is not one: a route must name it to let the simulator in. */
+export const ALL_ROLES: readonly Role[] = HUMAN_ROLES;
 
 /** No token and no role check. Health probes and login only. */
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);

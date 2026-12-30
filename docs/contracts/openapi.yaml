@@ -61,6 +61,7 @@ paths:
                   role: { $ref: '#/components/schemas/Role' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /api/v1/auth/me:
@@ -69,7 +70,7 @@ paths:
       operationId: getCurrentUser
       summary: The caller's user id and current role.
       description: |
-        Any authenticated role. The role is read from the user store at each call, not copied from the
+        Any human role. The role is read from the user store at each call, not copied from the
         token: it reflects a role change made after the token was issued. Other services that authorize
         on the role ask here (the fleet agent's maintenance approval, ADR-0020). A valid token whose user
         no longer exists gets 401. Sent with `Cache-Control: no-store`. Not rate-limited.
@@ -86,13 +87,14 @@ paths:
                   sub: { type: string, format: uuid, description: 'User id (the token''s `sub` claim).' }
                   role: { $ref: '#/components/schemas/Role' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /api/v1/robots:
     get:
       tags: [fleet]
       operationId: listRobots
       summary: List registered robots.
-      description: Any authenticated role.
+      description: Any human role.
       parameters:
         - { name: site_id, in: query, schema: { $ref: '#/components/schemas/SiteId' } }
         - { name: model, in: query, schema: { $ref: '#/components/schemas/RobotModel' } }
@@ -111,12 +113,13 @@ paths:
                   next_cursor: { type: [string, 'null'] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [fleet]
       operationId: registerRobot
       summary: Register a robot (idempotent by robot_id, derived from serial_number).
       description: |
-        Roles: ADMIN. The simulator (P1-09) will log in as an ADMIN service account (ADR-0011).
+        Roles: ADMIN and SIMULATOR (the simulator's service account, ADR-0011).
         `robot_id` = `rbt-` + lowercase `serial_number` (data-architecture.md, ROBOT).
         Re-registering with identical attributes returns 200 with the existing robot (same robot_id and
         registered_at). Any difference returns 409, including a serial that differs only by case.
@@ -150,7 +153,7 @@ paths:
       operationId: listLiveStates
       summary: Latest live state of every robot (initial snapshot for the dashboard).
       description: |
-        Any authenticated role. The fleet registry decides which robots exist: every registered robot
+        Any human role. The fleet registry decides which robots exist: every registered robot
         matching the filter is returned, ordered by robot_id, and a live hash of an unregistered robot
         never is. A registered robot without a usable live hash (none yet, or one that fails the
         `live.v1` contract) has `connectivity: UNKNOWN` and every other property null.
@@ -171,6 +174,7 @@ paths:
                   generated_at: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/v1/robots/{robot_id}:
@@ -179,7 +183,7 @@ paths:
     get:
       tags: [fleet]
       operationId: getRobot
-      description: Any authenticated role. A robot_id that does not match the pattern is a 400.
+      description: Any human role. A robot_id that does not match the pattern is a 400.
       responses:
         '200':
           description: Robot.
@@ -188,6 +192,7 @@ paths:
               schema: { $ref: '#/components/schemas/Robot' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/robots/{robot_id}/live:
@@ -197,7 +202,7 @@ paths:
       tags: [live-state]
       operationId: getRobotLiveState
       description: |
-        Any authenticated role. 404 when the robot is not registered (even if a live hash exists for
+        Any human role. 404 when the robot is not registered (even if a live hash exists for
         it). A registered robot without a usable live hash is `connectivity: UNKNOWN`. A robot_id that
         does not match the pattern is a 400.
       responses:
@@ -208,6 +213,7 @@ paths:
               schema: { $ref: '#/components/schemas/RobotLiveState' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -372,6 +378,7 @@ paths:
                         occurred_at: { type: string, format: date-time }
                         payload: { type: object }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/v1/missions:
@@ -379,7 +386,7 @@ paths:
       tags: [missions]
       operationId: listMissions
       summary: Missions, newest first.
-      description: Any authenticated role.
+      description: Any human role.
       parameters:
         - { name: robot_id, in: query, schema: { type: string, pattern: '^rbt-[a-z0-9-]{1,40}$' } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
@@ -395,6 +402,7 @@ paths:
                   items: { type: array, items: { $ref: '#/components/schemas/Mission' } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '503': { $ref: '#/components/responses/MissionUnavailable' }
     post:
       tags: [missions]
@@ -430,7 +438,7 @@ paths:
     get:
       tags: [missions]
       operationId: getMission
-      description: Any authenticated role. A mission_id that is not a UUID is a 400.
+      description: Any human role. A mission_id that is not a UUID is a 400.
       responses:
         '200':
           description: Mission.
@@ -439,6 +447,7 @@ paths:
               schema: { $ref: '#/components/schemas/Mission' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/MissionUnavailable' }
 
@@ -471,6 +480,7 @@ paths:
       security: []
       responses:
         '200': { description: Process is alive. }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /health/ready:
     get:
       tags: [health]
@@ -478,6 +488,7 @@ paths:
       security: []
       responses:
         '200': { description: Dependencies (Postgres, Redis, Kafka) reachable. }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '503': { description: Not ready. }
 
 components:
@@ -506,7 +517,10 @@ components:
   schemas:
     Role:
       type: string
-      enum: [ADMIN, FLEET_OPERATOR, ROBOTICS_ENGINEER, MAINTENANCE_ENGINEER, OBSERVER]
+      description: |
+        Five human roles, and SIMULATOR for the simulator's service account. SIMULATOR may only register
+        robots and open the robot channel: every other authenticated route answers it with 403 (ADR-0011).
+      enum: [ADMIN, FLEET_OPERATOR, ROBOTICS_ENGINEER, MAINTENANCE_ENGINEER, OBSERVER, SIMULATOR]
     Capability:
       type: string
       enum: [navigate, transport, inspect, monitor, charge_autonomously, manipulate]
@@ -720,7 +734,7 @@ components:
       description: Missing or invalid token.
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     Forbidden:
-      description: Role not allowed.
+      description: Role not allowed, or refused Host, Sec-Fetch-Site or Origin header (security-architecture.md §2).
       content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
     NotFound:
       description: Resource not found.

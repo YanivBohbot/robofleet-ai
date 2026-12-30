@@ -1,4 +1,4 @@
-import { ROLES, type Role } from '../../../common/auth/roles';
+import { HUMAN_ROLES, type Role } from '../../../common/auth/roles';
 import { normalizeEmail } from '../domain/user';
 import type { PasswordHasher, UserRepository } from './ports';
 
@@ -35,14 +35,12 @@ export interface SeedCandidate {
 }
 
 /**
- * Service accounts: machine clients, seeded next to the per-role accounts. Their email is explicit
- * because their role is not unique (`seedEmail(ADMIN)` is already `admin@robofleet.local`).
- * - The simulator (P1-09) logs in with this account and registers its robots with
- *   `POST /api/v1/robots`, which only ADMIN may call (ADR-0011: a service token for the simulator's
- *   robot registration). ADMIN is broader than registration needs; a narrower role is future work.
+ * Service accounts: machine clients, seeded next to the accounts of the human roles.
+ * - The simulator logs in with this account, registers its robots (`POST /api/v1/robots`) and opens
+ *   the robot channel (ADR-0026). Its role allows nothing else (ADR-0011).
  */
 export const SERVICE_ACCOUNTS: readonly SeedCandidate[] = [
-  { email: 'simulator@robofleet.local', role: 'ADMIN', variable: 'SEED_SIMULATOR_PASSWORD' },
+  { email: 'simulator@robofleet.local', role: 'SIMULATOR', variable: 'SEED_SIMULATOR_PASSWORD' },
 ];
 
 /** `FLEET_OPERATOR` → `fleet-operator@robofleet.local`. */
@@ -55,10 +53,10 @@ export function seedPasswordVariable(role: Role): string {
   return `SEED_${role}_PASSWORD`;
 }
 
-/** Every account the seed creates: one per role, then the service accounts. */
+/** Every account the seed creates: one per human role, then the service accounts. */
 export function seedCandidates(): SeedCandidate[] {
   return [
-    ...ROLES.map((role) => ({
+    ...HUMAN_ROLES.map((role) => ({
       email: seedEmail(role),
       role,
       variable: seedPasswordVariable(role),
@@ -117,8 +115,8 @@ function passwordProblem(
 
 /**
  * The accounts to seed:
- * - one development account per role (`<role>@robofleet.local`), password from `SEED_<ROLE>_PASSWORD`;
- * - then each service account of SERVICE_ACCOUNTS (today `simulator@robofleet.local`, ADMIN, password
+ * - one development account per human role (`<role>@robofleet.local`), password from `SEED_<ROLE>_PASSWORD`;
+ * - then each service account of SERVICE_ACCOUNTS (today `simulator@robofleet.local`, password
  *   from `SEED_SIMULATOR_PASSWORD`).
  * Every password is required (there is no code default) and is 12..256 characters. The published
  * `.env.example` values are refused unless `NODE_ENV` is explicitly `development` (an unset NODE_ENV

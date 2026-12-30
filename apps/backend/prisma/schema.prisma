@@ -24,6 +24,7 @@ enum Role {
   ROBOTICS_ENGINEER
   MAINTENANCE_ENGINEER
   OBSERVER
+  SIMULATOR
 
   @@schema("identity")
 }
