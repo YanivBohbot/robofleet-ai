@@ -15,6 +15,7 @@ One JSON object per line. Each line carries a `correlation_id`, which is also se
 To know when reading them:
 
 - `tools_used` holds the tools that **gave data**. A failed call has its own `tool call` line and is not in that list. The dashboard shows the list as "Data used".
+- `refusal_replaced: true`: the model refused, but wrote that it would act all the same. The user got the fixed refusal.
 - After a 503 or a 504, the request line has no tokens. The `model call` lines are the only trace of what was spent.
 - A call cut by the 30 s limit of the whole request has no `model call` line.
 - `duration_ms` of a model call does not count the pause before Strands calls again.
