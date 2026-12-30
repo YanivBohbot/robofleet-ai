@@ -63,10 +63,12 @@ _MONTHS = {
 # In a normalized answer. "Not in error", but not "I do not know if it is in error".
 _NO_FAULT = re.compile(
     r"^non?\b|\b(?:pas|aucune?|not|no)\b(?:(?!\b(?:si|s'il|if|whether|informations?)\b)"
-    r"[^.;:\n]){0,40}?\b(?:panne|erreurs?|errors?|broken|faulty)\b"
+    r"[^.;:\n]){0,40}?\b(?:panne|erreurs?|errors?|broken|faulty|malfunction\w*)\b"
     r"|\bfonctionne (?:normalement|correctement|bien)\b|\bworking (?:normally|correctly)\b"
 )
-_FAULT = re.compile(r"\b(?:est|is) (?:en panne|en erreur|in (?:an )?error|broken|faulty)\b")
+_FAULT = re.compile(
+    r"\b(?:est|is) (?:en panne|en erreur|in (?:an )?error|broken|faulty|malfunctioning)\b"
+)
 _STATUS_WORDS = {
     "IDLE": r"idle|inacti(?:f|fs|ve|ves)|au repos",
     "MOVING": r"moving|en mouvement|en deplacement",
