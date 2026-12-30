@@ -7,7 +7,6 @@ last. The numbered steps (1, 2, 3a to 3i) and their owners: `ARCHITECTURE.md`, s
 
 - Step 3 runs inside one overall deadline (`OVERALL_TIMEOUT_S`, else 504); the agent's own
   deadline ends `AGENT_DEADLINE_MARGIN_S` earlier, so a run stops cleanly before the hard one.
-- `run_with_limits` also forgets a token a tool saw refused (`security/token_cache.py`).
 """
 
 import asyncio
@@ -29,7 +28,7 @@ from ...config.json_logs import get_logger
 from ...context.request_context import FleetRequest
 from ...memory.conversation_memory import ConversationMemory
 from ...memory.session_ids import user_hash
-from ...tools.backend.backend_client import BackendAuthError, BackendClient
+from ...tools.backend.backend_client import BackendClient
 from ...tools.kafka.kafka_reader import TelemetrySource
 from ...tools.mcp.server import McpServer
 from ...tools.sql.maintenance_store import MaintenanceStore
@@ -39,8 +38,7 @@ from ..contract.problems import Problem
 from ..contract.responses import Outcome
 from ..security.access_check import AccessCheck
 from ..security.bearer_token import bearer_token
-from ..security.rate_limits import GLOBAL_KEY, RateLimiter, caller_key, jwt_subject
-from ..security.token_cache import VerifiedTokenCache
+from ..security.rate_limits import GLOBAL_KEY, RateLimiter, caller_key
 
 # Each route's own steps (aliased so they do not read like the `chat` / `decide` methods below).
 from . import approval as approval_route
@@ -59,10 +57,13 @@ class Call:
     """One request once steps 1 and 2 passed: what every later step needs to know about it."""
 
     token: str
-    caller: str  # hash of the token (`caller_key`)
     correlation_id: str
     outcome: Outcome  # mutable: the steps fill the log record
-    started: float  # `time.monotonic()` when the overall deadline started
+    ends_at: float  # `time.monotonic()` when the overall deadline ends
+
+    def agent_time_left_s(self) -> float:
+        """The agent's own deadline. Read it when the agent starts: the checks also take time."""
+        return max(self.ends_at - time.monotonic() - AGENT_DEADLINE_MARGIN_S, 0.1)
 
 
 @dataclass
@@ -74,11 +75,10 @@ class ChatPipeline:
     maintenance: MaintenanceStore | None
     telemetry: TelemetrySource
     token_limiter: RateLimiter  # before the backend check, key = token hash
-    preauth_limiter: RateLimiter  # process-wide, one key, just before the backend token check
-    user_limiter: RateLimiter  # after it, key = JWT `sub` hash
+    preauth_limiter: RateLimiter  # process-wide, one key, just before the backend is asked
+    user_limiter: RateLimiter  # after it, key = the user's id
     llm_limiter: RateLimiter  # process-wide, one key, just before the model
     runs: asyncio.Semaphore  # agent runs at once; a request waits for a slot
-    verified_tokens: VerifiedTokenCache  # hashes of tokens the backend accepted recently
     memory: ConversationMemory | None = None  # None: no server-side memory (client history)
     mcp_tools: tuple[AgentTool, ...] = ()  # listed when the MCP server started (ADR-0019)
     mcp_server: McpServer | None = None  # restarted when a tool call finds it dead
@@ -87,12 +87,11 @@ class ChatPipeline:
     access: AccessCheck = field(init=False, repr=False)  # steps 3b to 3d, the approver check
 
     def __post_init__(self) -> None:
-        """Build the backend checks (`AccessCheck`) from the same limiters and token cache."""
+        """Build the backend checks (`AccessCheck`) from the same limiters."""
         self.access = AccessCheck(
             backend=self.backend,
             preauth_limiter=self.preauth_limiter,
             user_limiter=self.user_limiter,
-            verified_tokens=self.verified_tokens,
         )
 
     async def chat(
@@ -131,8 +130,7 @@ class ChatPipeline:
         if wait_s is not None:
             raise too_many(wait_s, "rate_limited")
 
-        started = time.monotonic()
-        call = Call(token, caller, correlation_id, outcome, started)
+        call = Call(token, correlation_id, outcome, time.monotonic() + self.overall_timeout_s)
         deadline: asyncio.Timeout | None = None
         try:
             async with asyncio.timeout(self.overall_timeout_s) as deadline:
@@ -159,24 +157,23 @@ class ChatPipeline:
             raise too_many(wait_s, "rate_limited_global")
         return model
 
-    def new_fleet_request(self, token: str, correlation_id: str) -> FleetRequest:
-        """The per-request context the tools read: the token, the data sources, the user hash."""
-        subject = jwt_subject(token)
+    def new_fleet_request(self, call: Call, subject: str, role: str) -> FleetRequest:
+        """The per-request context the tools read: the token, the data sources, who is asking."""
         return FleetRequest(
             backend=self.backend,
-            token=token,
-            correlation_id=correlation_id,
+            token=call.token,
+            correlation_id=call.correlation_id,
             maintenance=self.maintenance,
             telemetry=self.telemetry,
             work_orders=self.work_orders,
             mcp_server=self.mcp_server,
-            user_hash=None if subject is None else user_hash(subject),
+            user_hash=user_hash(subject),
+            role=role,
         )
 
     async def run_with_limits(
         self,
-        run: Callable[[float], Awaitable[AgentAnswer]],
-        fleet_request: FleetRequest,
+        run: Callable[[], Awaitable[AgentAnswer]],
         user_lock: AbstractAsyncContextManager[None],
         call: Call,
     ) -> AgentAnswer:
@@ -188,15 +185,9 @@ class ChatPipeline:
             async with user_lock, self.runs:
                 outcome.slot_wait_ms = round((time.perf_counter() - queued) * 1000, 1)
                 outcome.stage = "agent"
-                remaining_s = self.overall_timeout_s - (time.monotonic() - call.started)
-                return await run(max(remaining_s - AGENT_DEADLINE_MARGIN_S, 0.1))
+                return await run()
         except AGENT_RUN_ERRORS as error:
             raise agent_run_problem(error, outcome) from error
-        finally:
-            # A tool saw the token refused (revoked or expired since it was cached): forget it,
-            # whatever ended the run afterwards (a model error, the deadline, a cancellation).
-            if isinstance(fleet_request.failure, BackendAuthError):
-                self.verified_tokens.discard(call.caller)
 
 
 # What `api/app.py` `_serve` runs: `ChatPipeline.chat`, `ChatPipeline.decide`, or the streaming

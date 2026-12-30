@@ -3,7 +3,7 @@
 Used when the answer must NOT come from the model, so it is always
 the same, safe text: the pre-check refusal (`guardrails/refusal.py`) and the answer given when a
 per-request limit stopped the agent (`resilience/limits.py`), and the answer given with a
-maintenance proposal that waits for a human (ADR-0020). Ported from the old service.
+maintenance proposal that waits for the user's decision (ADR-0020). Ported from the old service.
 """
 
 import re
@@ -75,12 +75,12 @@ def incomplete_answer(message: str) -> str:
 
 APPROVAL_NEEDED_ANSWERS = {
     "en": (
-        "I propose a maintenance work order (below). Nothing is created yet: a maintenance "
-        "engineer or an administrator must approve it."
+        "I propose a maintenance work order (below). Nothing is created yet: you decide, "
+        "approve it or reject it."
     ),
     "fr": (
-        "Je propose un ordre de maintenance (ci-dessous). Rien n'est encore créé : un ingénieur "
-        "de maintenance ou un administrateur doit l'approuver."
+        "Je propose un ordre de maintenance (ci-dessous). Rien n'est encore créé : c'est à vous "
+        "de décider, approuvez-le ou rejetez-le."
     ),
 }
 
