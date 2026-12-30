@@ -26,13 +26,9 @@ from fleet_agent_fakes import (
 from robofleet_fleet_agent.agents.answer import AgentAnswer
 from robofleet_fleet_agent.agents.run_agent import resume_fleet_agent
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
-from robofleet_fleet_agent.api.pipeline import approval
-from robofleet_fleet_agent.api.pipeline.chat_pipeline import (
-    AGENT_DEADLINE_MARGIN_S,
-    OVERALL_TIMEOUT_S,
-    ChatPipeline,
-)
-from robofleet_fleet_agent.api.security.access_check import AccessCheck
+from robofleet_fleet_agent.api.resources import Resources
+from robofleet_fleet_agent.api.routes import decision
+from robofleet_fleet_agent.api.routes.shared_steps import AGENT_DEADLINE_MARGIN_S, OVERALL_TIMEOUT_S
 from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.tools.sql.propose_maintenance import CANNOT_PROPOSE_NOTE, PROPOSE_NOTE
 from robofleet_fleet_agent.tools.state.user_preference import PREFERENCE_NOTE
@@ -202,13 +198,13 @@ def test_a_refused_role_never_unlocks_the_write(
 ) -> None:
     # `may_approve` is the tool's own lock, next to the 403: only a successful role check opens it.
     requests: list[FleetRequest] = []
-    build = ChatPipeline.new_fleet_request
+    build = Resources.new_fleet_request
 
     def keep(*args: Any) -> FleetRequest:
         requests.append(build(*args))
         return requests[-1]
 
-    monkeypatch.setattr(ChatPipeline, "new_fleet_request", keep)
+    monkeypatch.setattr(Resources, "new_fleet_request", keep)
     backend = FakeBackend(tokens=(ALICE,), role="ADMIN")
     model = ScriptedModel(propose())
     with agent_client(
@@ -234,8 +230,8 @@ def test_a_slow_role_check_is_taken_off_the_agent_s_time(
         given.append(options["deadline_s"])
         return await resume_fleet_agent(*args, **options)
 
-    monkeypatch.setattr(AccessCheck, "check_approver", slow_check)
-    monkeypatch.setattr(approval, "resume_fleet_agent", resume)
+    monkeypatch.setattr(decision, "check_approver", slow_check)
+    monkeypatch.setattr(decision, "resume_fleet_agent", resume)
     model = ScriptedModel(propose(), [final_answer("Done.")])
     backend = FakeBackend(tokens=(ALICE,), role="ADMIN")
     with agent_client(

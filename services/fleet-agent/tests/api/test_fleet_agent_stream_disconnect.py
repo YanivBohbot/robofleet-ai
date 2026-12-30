@@ -32,7 +32,7 @@ from strands.storage import LocalFileStorage
 from strands.types.exceptions import ModelThrottledException
 
 from robofleet_fleet_agent.api.app import CHAT_PATH, CHAT_STREAM_PATH
-from robofleet_fleet_agent.api.pipeline.chat_pipeline import ChatPipeline
+from robofleet_fleet_agent.api.resources import Resources
 from robofleet_fleet_agent.config.json_logs import configure_logging
 
 ALICE = fake_jwt("alice")
@@ -121,10 +121,10 @@ def test_a_disconnect_cancels_the_run_and_frees_the_user_and_the_slot(
         async with app.router.lifespan_context(app):
             sent = await leave_early(app, spec_version)
             # `app(...)` returned: the response waited for the run's task to end.
-            pipeline: ChatPipeline = app.state.pipeline
-            assert pipeline.memory is not None
-            user_locked = pipeline.memory.hold("alice").locked()
-            slot_taken = pipeline.runs.locked()
+            resources: Resources = app.state.resources
+            assert resources.memory is not None
+            user_locked = resources.memory.hold("alice").locked()
+            slot_taken = resources.runs.locked()
             stream_writes = len(writes)
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -220,10 +220,10 @@ def test_every_exit_path_frees_the_user_and_the_slot(path: str, tmp_path: Path) 
         response = client.post(
             CHAT_STREAM_PATH, content=QUESTION, headers={"Authorization": f"Bearer {ALICE}"}
         )
-        pipeline: ChatPipeline = client.app.state.pipeline  # type: ignore[attr-defined]
-        assert pipeline.memory is not None
-        assert not pipeline.memory.hold("alice").locked()
-        assert not pipeline.runs.locked()
+        resources: Resources = client.app.state.resources  # type: ignore[attr-defined]
+        assert resources.memory is not None
+        assert not resources.memory.hold("alice").locked()
+        assert not resources.runs.locked()
     assert response.status_code == 200
     lines = [json.loads(line) for line in logs.getvalue().splitlines()]
     assert len([line for line in lines if line["msg"] == "chat stream request"]) == 1
@@ -289,9 +289,9 @@ def test_a_route_cancelled_before_the_stream_opens_still_frees_everything(
 
     async def scenario() -> tuple[bool, bool, int]:
         async with app.router.lifespan_context(app):
-            pipeline: ChatPipeline = app.state.pipeline
-            assert pipeline.memory is not None
-            user_lock = pipeline.memory.hold("alice")
+            resources: Resources = app.state.resources
+            assert resources.memory is not None
+            user_lock = resources.memory.hold("alice")
             await user_lock.acquire()  # another request of Alice's: this one waits (pre-stream)
             route = asyncio.create_task(app(scope("2.3"), receive, send))
             await asyncio.sleep(0.2)
@@ -301,7 +301,7 @@ def test_a_route_cancelled_before_the_stream_opens_still_frees_everything(
                 await route
             user_lock.release()
             await asyncio.wait(set(app.state.stream_tasks), timeout=5)
-            return user_lock.locked(), pipeline.runs.locked(), len(app.state.stream_tasks)
+            return user_lock.locked(), resources.runs.locked(), len(app.state.stream_tasks)
 
     user_locked, slot_taken, still_running = asyncio.run(scenario())
     assert (user_locked, slot_taken, still_running) == (False, False, 0)

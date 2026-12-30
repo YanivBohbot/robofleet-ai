@@ -33,7 +33,8 @@ from strands.storage import LocalFileStorage
 from robofleet_fleet_agent.agents.build_agent import build_remembering_agent
 from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
 from robofleet_fleet_agent.api.app import CHAT_STREAM_PATH
-from robofleet_fleet_agent.api.pipeline.chat_stream import LiveRun, drain_streams
+from robofleet_fleet_agent.api.routes.live_run import LiveRun
+from robofleet_fleet_agent.api.routes.streamed_question import drain_streams
 from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
 from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
@@ -67,7 +68,7 @@ async def remembered_run(
     on_event: Any = None,
     cancel_signal: threading.Event | None = None,
 ) -> None:
-    """One agent run for Alice with her memory on, as the chat pipeline would make it."""
+    """One agent run for Alice with her memory on, as the question route would make it."""
     backend = FakeBackend(tokens=(ALICE,))
     async with create_http_client("http://127.0.0.1:3000", backend.transport) as http:
         request = FleetRequest(

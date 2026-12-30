@@ -37,8 +37,7 @@ from robofleet_fleet_agent.agents.approval_state import ApprovalPendingError
 from robofleet_fleet_agent.agents.run_agent import AgentDeadlineExceededError
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
 from robofleet_fleet_agent.api.contract.error_mapping import AGENT_RUN_ERRORS
-from robofleet_fleet_agent.api.pipeline import chat as chat_route
-from robofleet_fleet_agent.api.pipeline import chat_stream
+from robofleet_fleet_agent.api.routes import question, streamed_question
 from robofleet_fleet_agent.guardrails.fixed_answers import INCOMPLETE_ANSWERS
 from robofleet_fleet_agent.tools.backend.backend_client import (
     BackendAuthError,
@@ -143,7 +142,7 @@ def test_the_deadline_gives_a_504_final_event() -> None:
 
 
 def test_a_ping_is_sent_while_the_agent_works(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chat_stream, "PING_INTERVAL_S", 0.05)
+    monkeypatch.setattr(streamed_question, "PING_INTERVAL_S", 0.05)
     model = ScriptedModel([final_answer("ok")], delay_s=0.4)
     with agent_client(FakeBackend(), model) as client:
         _, pings = parse(post(client, CHAT_STREAM_PATH).text)
@@ -274,7 +273,7 @@ def _failing_run(error: Exception) -> Callable[..., Any]:
 def test_each_error_after_the_stream_opened_is_the_json_routes_problem(
     error: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(chat_route, "run_fleet_agent", _failing_run(error))
+    monkeypatch.setattr(question, "run_fleet_agent", _failing_run(error))
     with agent_client(FakeBackend(), ScriptedModel()) as client:
         chat = post(client, CHAT_PATH)
         stream = post(client, CHAT_STREAM_PATH)
@@ -297,7 +296,7 @@ def test_the_overall_deadline_after_the_stream_opened_is_504(
             on_event({"init_event_loop": True})
         await asyncio.sleep(5)
 
-    monkeypatch.setattr(chat_route, "run_fleet_agent", slow_run)
+    monkeypatch.setattr(question, "run_fleet_agent", slow_run)
     with agent_client(FakeBackend(), ScriptedModel(), overall_timeout_s=0.3) as client:
         chat = post(client, CHAT_PATH)
         events, _ = parse(post(client, CHAT_STREAM_PATH).text)
