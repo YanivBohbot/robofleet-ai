@@ -1,8 +1,8 @@
 # 07. Fleet agent: how it is built, folder by folder
 
-> **Status: Implemented** (step A1, `services/fleet-agent`, built on `strands-agents` 1.69.0, commit `d205db3`; now on 1.70.0, PR #66). The items in the "Proposed" section below are not built.
+> **Status: Implemented** (step A1, `services/fleet-agent`; `strands-agents` 1.70.0). The items in the "Proposed" section below are not built.
 >
-> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show it.
+> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show the cache and the old folder names. The folders of today, in one page: [ARCHITECTURE.md](../../services/fleet-agent/ARCHITECTURE.md).
 
 The fleet agent is one Python service with one folder per concern. `api/` owns the HTTP contract and the order of the checks. `safety/` refuses control requests without the model. `agent/` assembles a new Strands `Agent` for each request from the parts in the shaded box: the system prompt, the Bedrock model, the hooks, the conversation and request context, and the limits and retries. The six tools are all read-only. (Since then, two tools that write were added, not drawn here: `propose_maintenance`, after a human approves, ADR-0020, and `set_user_preference`, the user's own display, ADR-0024.) They live in three folders, one per kind of data source: the backend REST API, the agent's own PostgreSQL schema, and the telemetry Kafka topic.
 
@@ -15,14 +15,14 @@ Interactive version (dark/light theme, source links on every box): [07-agent-com
 ```mermaid
 flowchart TD
     dash["Dashboard chat: chatApi.ts, caller token"]
-    evals["evals/: 13 cases, deterministic graders"]
+    evals["evals/: real questions, deterministic graders"]
     main["main.py: tracing refusal, uvicorn 127.0.0.1"]
     config["config/: FLEET_AGENT_* settings, JSON logs"]
-    api["api/: FastAPI app, pipeline/ step order, security/ access and limits, contract/"]
+    api["api/: FastAPI app, routes/ one recipe each, security/ access and limits, contract/"]
     guard["safety/: control pre-check, fixed answers"]
 
     subgraph agentbox["Strands Agent assembled per request - agent/run_agent.py"]
-        agents["agent/: Agent.invoke_async, structured_output_model=FleetAnswer"]
+        agents["agent/: Agent.stream_async, structured_output_model=FleetAnswer"]
         prompts["agent/instructions.md: system_prompt"]
         models["agent/model.py: BedrockModel, model="]
         hooks["safety/tool_guard.py, monitoring/tool_calls.py: ToolGuard, AuditLog, hooks="]
@@ -67,7 +67,7 @@ flowchart TD
 | `config/` | `FLEET_AGENT_*` settings (pydantic-settings), the setup commands' settings, URL checks, the tracing refusal, JSON log format | none | `settings.py`, `setup_settings.py`, `connection_urls.py`, `store_roles.py`, `tracing_guard.py`, `json_logs.py` |
 | `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, problem details | Strands exceptions mapped to HTTP | `app.py`, `routes/question.py`, `security/access_check.py`, `security/rate_limits.py` |
 | `safety/` | Deterministic FR/EN refusal of control requests, fixed answers | none (runs before the model) | `refusal.py`, `fixed_answers.py`, `preference_request.py` |
-| `agent/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `invoke_async`, `structured_output_model`, `callback_handler=None` | `build_agent.py`, `run_agent.py`, `answer.py` |
+| `agent/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `stream_async`, `structured_output_model`, `callback_handler=None` | `build_agent.py`, `run_agent.py`, `answer.py` |
 | `agent/` (the instructions) | System prompt as a Markdown file, header comment stripped | `system_prompt` | `instructions.md`, `instructions.py` |
 | `agent/` (the model) | The shared Bedrock model (Nova Lite, temperature 0.1, 800 output tokens) | `BedrockModel` | `model.py` |
 | `safety/`, `monitoring/` (the hooks) | Allow-list and tool budget before each tool call; one audit line after it; one log line per model call (since 2026-12-25, not drawn above) | `HookProvider`, `BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent`, `BeforeModelCallEvent`, `AfterModelCallEvent` | `safety/tool_guard.py`, `monitoring/tool_calls.py`, `monitoring/model_calls.py` |
@@ -80,7 +80,7 @@ flowchart TD
 | `database_setup/postgres/` | `robofleet-fleet-agent-db`: migration, seed and the read-only role. The only writer of the `fleet_agent` schema | none | `apply.py`, `reader_role.py`, `migrations/`, `seed/` |
 | `evals/` | Calls the running agent over HTTP like the dashboard and grades the answers without an LLM judge | none | `runner.py`, `graders.py`, `evals/fleet_eval.jsonl` |
 
-Each Strands API in this table was checked in the installed package `strands-agents` 1.69.0: `strands/agent/agent.py` (`Agent`, `invoke_async(invocation_state, limits, cancel_signal)`, `structured_output_model`), `strands/hooks/events.py` (`BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent`), `strands/types/agent.py` (`Limits`), `strands/event_loop/_retry.py` (`ModelRetryStrategy`), and `strands/types/tools.py` (`invocation_state`). Checked in 1.70.0: `ContextManager` and `Offload` (`strands/context_manager/`), the middleware row (`strands/middleware/stages.py`), the model-call events (`strands/hooks/events.py`), `agent.state` (`strands/types/json_dict.py`) and `ContextInjector` (`strands/vended_plugins/context_injector/plugin.py`).
+Each Strands API in this table was checked in the installed package `strands-agents` 1.70.0: `strands/agent/agent.py` (`Agent`, `stream_async(invocation_state, limits, cancel_signal)`, `structured_output_model`), `strands/hooks/events.py` (`BeforeToolCallEvent.cancel_tool`, `AfterToolCallEvent`), `strands/types/agent.py` (`Limits`), `strands/retry/model_retry_strategy.py` (`ModelRetryStrategy`), and `strands/types/tools.py` (`invocation_state`), `ContextManager` and `Offload` (`strands/context_manager/`), the middleware row (`strands/middleware/stages.py`), the model-call events (`strands/hooks/events.py`), `agent.state` (`strands/types/json_dict.py`) and `ContextInjector` (`strands/vended_plugins/context_injector/plugin.py`).
 
 ## Source of truth
 
@@ -102,9 +102,7 @@ Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths update
 
 ## Status notes
 
-- **Implemented:** every box and arrow above (step A1, 2026-12-13).
-- **Not used on purpose in A1** (ADR-0017, ARCHITECTURE.md): `strands-agents-tools` (archived; it ships write-capable tools), MCP clients, session managers, multi-agent patterns (Graph, Swarm) and Bedrock Guardrails.
-- **Proposed, not built** (none of these folders exists yet):
-  - step A2: MCP tools (`tools/incident_notes/`) and persistent memory (`memory/`);
-  - step B: a maintenance copilot that proposes actions, with explicit human approval; an LLM never controls a robot;
-  - deployment to Amazon Bedrock AgentCore, which ADR-0017 lists as "possible later (Phase 8)".
+- **Implemented:** every box and arrow above.
+- **Implemented since, not drawn:** the MongoDB tools (`tools/incident_notes/`), the memory of each user (`memory/`), the maintenance proposal with a human approval (`tools/maintenance/propose_maintenance.py`), the display preferences (`tools/preferences/`), the live progress route.
+- **Not used, on purpose:** see [strands-concepts.md](../../services/fleet-agent/docs/strands-concepts.md#not-used-on-purpose).
+- **Proposed:** deployment to Amazon Bedrock AgentCore, which ADR-0017 lists as "possible later (Phase 8)".

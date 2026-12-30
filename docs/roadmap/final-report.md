@@ -8,7 +8,7 @@
 
 ## 1. What runs
 
-`pnpm demo` starts the whole system with one command ([README](../../README.md#getting-started)):
+`pnpm demo` starts the whole system with one command ([README](../../README.md#run-it-locally)):
 
 ```mermaid
 flowchart LR
@@ -29,7 +29,7 @@ flowchart LR
 | Telemetry worker | Consumes Kafka and keeps the latest state per robot in Redis. A Lua sequence guard drops stale events, and offsets are committed after the write | [services/telemetry-worker](../../services/telemetry-worker/README.md) |
 | Backend | NestJS modular monolith: config, JSON logs with correlation id, health checks, login with JWT and roles, robot registry, live robot state | [apps/backend](../../apps/backend/README.md) |
 | Dashboard | Login, fleet table, warehouse map with headings, robot detail, assistant chat | [apps/frontend](../../apps/frontend/README.md) |
-| AI fleet assistant | One agent with 3 GET-only tools. It refuses robot control and treats tool data as untrusted | [services/ai-assistant](../../services/ai-assistant/README.md) |
+| AI fleet assistant | One agent with 3 GET-only tools. It refuses robot control and treats tool data as untrusted | `services/ai-assistant` (removed on 2026-12-14, see the update above) |
 | Delivery | 16 PRs, each merged only with a green `ci-ok`: lint, types, unit, contract and Testcontainers tests, dependency audit, CodeQL | [.github/workflows](../../.github/workflows/ci.yml) |
 
 ## 2. Measured results

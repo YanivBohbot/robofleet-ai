@@ -3,7 +3,7 @@
 - **Status:** Proposed (2026-12-25). Acceptance is the owner's.
 - **Date:** 2026-12-25
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** `services/fleet-agent`, on branch `feat/user-preferences`, with unit tests. Security review and a live check with Nova Lite done on 2026-12-25 (8 questions: 6 right, 2 imperfect; details in `services/fleet-agent/ARCHITECTURE.md`, section 4.15).
+- **Implementation:** `services/fleet-agent`, on branch `feat/user-preferences`, with unit tests. Security review and a live check with Nova Lite done on 2026-12-25: 8 questions, 6 right, 2 imperfect. "Remets les réponses normales" reset the length but not the language (corrected since in the tool's code, with a test). "Tes réponses sont trop longues", which the check misses on purpose, was answered with values copied from the answer before. How it works: [memory](../../../services/fleet-agent/docs/memory.md#the-display-preferences).
 - **Related:** [ADR-0017](0017-strands-agents-on-bedrock.md) (the agent), [ADR-0019](0019-mcp-tool-sources-and-session-memory.md) (the memory), [ADR-0020](0020-maintenance-proposals-human-approval.md) (the other tool that writes)
 
 ## Context and problem

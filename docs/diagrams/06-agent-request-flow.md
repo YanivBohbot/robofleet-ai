@@ -26,7 +26,7 @@ flowchart TD
     s10["10. Global model budget"]
     s11["11. The user's own memory: the client history is never read"]
     s12["12. Wait for an agent slot, 4 at once"]
-    s13["13. New Strands Agent: token in invocation_state, 8 turns, 40k tokens"]
+    s13["13. New Strands Agent: token in invocation_state, 8 turns, 90k tokens"]
     s14["14. Bedrock model call: Nova Lite"]
     s15["15. ToolGuard hook: allow-list and 6-call budget"]
     s16["16. Read-only tool: SQL and Kafka tools ask GET /robots/id first"]
@@ -119,5 +119,6 @@ Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths update
 
 ## Status notes
 
-- **Implemented:** every step drawn here (step A1, 2026-12-13). Unit and integration tests pass according to the service README. The eval ran against the full local stack on 2026-12-27; the results are in that README.
-- **Proposed, not drawn:** MCP tools and persistent memory (step A2), a maintenance copilot whose proposals need human approval (step B), and deployment to Amazon Bedrock AgentCore. None of them is in this request path.
+- **Implemented:** every step of the Mermaid version. The results of the eval are in the [service README](../../services/fleet-agent/README.md#eval).
+- **Implemented, not drawn:** the tools of the MongoDB server, the maintenance proposal and its approval ([diagram 10](10-fleet-agent-approval-flow.svg)), the live progress route, which goes through the same steps.
+- **Proposed:** deployment to Amazon Bedrock AgentCore.

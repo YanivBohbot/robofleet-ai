@@ -42,7 +42,7 @@ flowchart LR
 |---|---|
 | Simulator, Kafka topic, telemetry worker, Redis `live:v1` | Implemented |
 | Backend auth, registry, live state; React dashboard (1 s polling, 2D/3D floor) | Implemented |
-| Fleet agent (Strands, Bedrock Nova Lite, 6 read-only tools) | Implemented. Per its README, the live smoke test against the real stack and the eval have not been run yet |
+| Fleet agent (Strands, Bedrock Nova Lite, 6 read-only tools) | Implemented, and evaluated on the real stack ([README](../../services/fleet-agent/README.md#eval)). Not drawn: the incident notes in MongoDB, and the two tools that write (an approved work order, the user's display preferences) |
 | Direct command channel, missions, emergency stop latch and speed limit in the simulator (ADR-0026) | Implemented |
 | Manual driving from the dashboard, with a 300 ms watchdog in the simulator (ADR-0027) | Implemented |
 | Control leases in PostgreSQL (ADR-0008) | Proposed. Today the backend keeps the driver in memory |
