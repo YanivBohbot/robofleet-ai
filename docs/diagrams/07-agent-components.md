@@ -1,6 +1,8 @@
 # 07. Fleet agent: how it is built, folder by folder
 
 > **Status: Implemented** (step A1, `services/fleet-agent`, built on `strands-agents` 1.69.0, commit `d205db3`; now on 1.70.0, PR #66). The items in the "Proposed" section below are not built.
+>
+> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show it.
 
 The fleet agent is one Python service with one folder per concern. `api/` owns the HTTP contract and the order of the checks. `guardrails/` refuses control requests without the model. `agents/` assembles a new Strands `Agent` for each request from the parts in the shaded box: the system prompt, the Bedrock model, the hooks, the conversation and request context, and the limits and retries. The six tools are all read-only. (Since then, two tools that write were added, not drawn here: `propose_maintenance`, after a human approves, ADR-0020, and `set_user_preference`, the user's own display, ADR-0024.) They live in three folders, one per kind of data source: the backend REST API, the agent's own PostgreSQL schema, and the telemetry Kafka topic.
 
@@ -16,7 +18,7 @@ flowchart TD
     evals["evals/: 13 cases, deterministic graders"]
     main["main.py: tracing refusal, uvicorn 127.0.0.1"]
     config["config/: FLEET_AGENT_* settings, JSON logs"]
-    api["api/: FastAPI app, pipeline/ step order, security/ limits and token cache, contract/"]
+    api["api/: FastAPI app, pipeline/ step order, security/ access and limits, contract/"]
     guard["guardrails/: control pre-check, fixed answers"]
 
     subgraph agentbox["Strands Agent assembled per request - agents/run_agent.py"]
@@ -63,7 +65,7 @@ flowchart TD
 |---|---|---|---|
 | `main.py` | Entry point: JSON logs, refuse to start if a tracing export variable is set, uvicorn on 127.0.0.1 | Telemetry: the spans go nowhere, `OTEL_SDK_DISABLED=true` | `main.py` |
 | `config/` | `FLEET_AGENT_*` settings (pydantic-settings), the setup commands' settings, URL checks, the tracing refusal, JSON log format | none | `settings.py`, `setup_settings.py`, `connection_urls.py`, `store_roles.py`, `tracing_guard.py`, `json_logs.py` |
-| `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, token cache, problem details | Strands exceptions mapped to HTTP | `app.py`, `pipeline/chat_pipeline.py`, `security/rate_limits.py`, `security/token_cache.py` |
+| `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, problem details | Strands exceptions mapped to HTTP | `app.py`, `pipeline/chat_pipeline.py`, `security/access_check.py`, `security/rate_limits.py` |
 | `guardrails/` | Deterministic FR/EN refusal of control requests, fixed answers | none (runs before the model) | `refusal.py`, `fixed_answers.py`, `preference_request.py` |
 | `agents/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `invoke_async`, `structured_output_model`, `callback_handler=None` | `build_agent.py`, `run_agent.py`, `answer.py` |
 | `prompts/` | System prompt as a Markdown file, header comment stripped | `system_prompt` | `fleet_assistant.md`, `loader.py` |

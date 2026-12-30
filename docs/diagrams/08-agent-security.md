@@ -1,6 +1,8 @@
 # 08. Fleet agent: security layers and what each blocks
 
 > **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). Simulation-only project: these are software protections of a demo service, not certified safety functions.
+>
+> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show it.
 
 The fleet agent assumes that everything around the model is untrusted: the caller, the conversation history the client sends back, and the data its tools read. It is protected by 14 layers. Each layer is a check in code, not a sentence in the prompt. The path of a question crosses layers 1 to 11. Layers 12 to 14 apply to the whole process. Even if every layer failed, no tool can move a robot, because there is no write tool.
 
@@ -15,7 +17,7 @@ flowchart TD
     caller["Caller: any token holder"]
     l1["1. Loopback bind - blocks remote callers"]
     l2["2. Input validation - blocks malformed input"]
-    l3["3. Rate limits + token cache - blocks cost abuse and floods"]
+    l3["3. Rate limits - blocks cost abuse and floods"]
     l4["4. Control refusal - blocks robot control before the model"]
     l5["5. Unverified history - blocks forged turns"]
     bedrock["Amazon Bedrock: Nova Lite"]
@@ -58,7 +60,7 @@ flowchart TD
 |---|---|---|---|
 | 1 | Loopback bind | Callers from the network | uvicorn binds `127.0.0.1` only (`main.py`); plain-http backend URLs are refused unless they are loopback |
 | 2 | Input validation | Malformed or oversized input | Bearer token shape (b64token, 4096 chars max); body 64 KiB max; `message` 1 to 1000 chars; `history` 10 items of 4000 chars max; unknown fields refused |
-| 3 | Rate limits + token cache | Cost abuse, floods of invented tokens | Per token (10/min), pre-auth shared bucket (120/min), per user from the JWT `sub` (10/min), global model budget (60/min), 4 concurrent runs. The cache holds SHA-256 hashes only, TTL 60 s (0 to 300), never past the JWT `exp` |
+| 3 | Rate limits | Cost abuse, floods of invented tokens | Per token (10/min), pre-auth shared bucket (120/min), per user (10/min), global model budget (60/min), 4 concurrent runs. |
 | 4 | Control refusal | Requests to move, stop or teleoperate a robot, or to change a mission | Deterministic FR/EN rules before any model call; a fixed refusal with `refused=true` |
 | 5 | Unverified history | Forged assistant turns, fake `tool_data` tags, control requests hidden in history | `drop_control_turns` after normalizing; `<` `>` escaped; earlier assistant turns wrapped in `unverified_history` |
 | 6 | ToolGuard + Limits | Invented tools, runaway loops | `BeforeToolCallEvent.cancel_tool` for any name outside the allow-list; 6 tool calls, 8 turns, 40 000 tokens, 800 output tokens per call, a deadline |
@@ -76,18 +78,15 @@ The diagram draws only the backend call of layer 8. The four API tools of layer 
 ## Residual risks (accepted in ADR-0017)
 
 1. `fleet_agent_reader` keeps PUBLIC's default `CONNECT` and `TEMPORARY` on the shared dev database; a production database would revoke them.
-2. A token revoked within the cache TTL can still reach the model for up to TTL seconds if the run calls no backend tool.
-3. The token cache delays a pre-auth lockout, but does not prevent it. A local process flooding invented tokens can still cause 429s, mitigated by the loopback-only bind.
-4. A user demoted within the TTL keeps reaching the model for up to TTL seconds. Every tool call still gets the backend's 403, so no data leaks.
-5. The cache's discard markers are bounded (4,096). An extreme burst of discards during one token check could forget the oldest one.
-6. A control request split between roles ("Shall I stop robot 3?" / "yes"), or across user turns, is not caught by the history guardrail. It is left to the prompt and to the read-only tools.
+2. A local process flooding invented tokens uses up the shared pre-auth limit and causes 429s for everybody, mitigated by the loopback-only bind.
+3. A control request split between roles ("Shall I stop robot 3?" / "yes"), or across user turns, is not caught by the history guardrail. It is left to the prompt and to the read-only tools.
 
 ## Source of truth
 
 Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
 
 - [`main.py`](../../services/fleet-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/tracing_guard.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/tracing_guard.py), [`config/json_logs.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/json_logs.py)
-- [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/pipeline/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat_pipeline.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/security/token_cache.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/token_cache.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py), [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py)
+- [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/pipeline/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat_pipeline.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py), [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py)
 - [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py), [`context/conversation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/conversation.py), [`context/request_context.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/request_context.py), [`context/tool_data.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/tool_data.py)
 - [`hooks/tool_guard.py`](../../services/fleet-agent/src/robofleet_fleet_agent/hooks/tool_guard.py), [`hooks/audit_log.py`](../../services/fleet-agent/src/robofleet_fleet_agent/hooks/audit_log.py), [`resilience/limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/resilience/limits.py)
 - [`tools/registry.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/registry.py), [`tools/backend/backend_client.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/backend_client.py), [`tools/backend/robot_access.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`tools/backend/records.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/records.py)
