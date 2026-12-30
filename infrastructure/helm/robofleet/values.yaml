@@ -263,7 +263,7 @@ apps:
     # commit can add up to 60 s (then the worker exits): about 287 s with the 5 s between beats.
     # That is over 240 s, but the kubelet needs 3 failures in a row, 30 s apart. A liveness
     # round runs only after an iteration shorter than 1 s and lasts at most about 7 s, so it never
-    # adds to that (apps/telemetry-worker application.WorkerOptions). Liveness and its 3
+    # adds to that (apps/telemetry-worker worker_options.WorkerOptions). Liveness and its 3
     # failures must allow more than that, or the kubelet kills the worker in the middle of a
     # recovery; readiness can be strict.
     healthMaxAgeSeconds:

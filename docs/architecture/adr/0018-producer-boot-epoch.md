@@ -42,7 +42,7 @@ Two details of this repository matter:
 
    The key types are still checked before any write.
 6. **Epoch source in the simulator.** The Unix time in **milliseconds at which the Kafka-mode run starts**:
-   - It is read once, at the edge (`kafka_mode.run_kafka_mode`), and injected into `Simulation` and `EventFactory`. It is producer identity, like `producer.instance_id`, not simulation state, so the rule "no wall clock in the simulation logic" holds.
+   - It is read once, at the edge (`run_with_kafka.run_kafka_mode`), and injected into `Simulation` and `EventFactory`. It is producer identity, like `producer.instance_id`, not simulation state, so the rule "no wall clock in the simulation logic" holds.
    - `--boot-epoch N` overrides it, for example to replay a run on purpose.
    - Stdout runs and `Simulation(...)` without the argument leave the field out, so a run stays a pure function of the scenario and the golden hash stays reproducible.
    - The producer declares `schema_version` `"1.1"` in every case.

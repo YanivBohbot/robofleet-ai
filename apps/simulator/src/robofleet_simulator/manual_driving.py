@@ -1,13 +1,13 @@
 """One manual driving session of a robot (ADR-0027): which orders it accepts, and its state.
 
-Like safety.py, it does no I/O and reads no clock.
+Like safety_controller.py, it does no I/O and reads no clock.
 """
 
 from dataclasses import dataclass, field
 from enum import StrEnum
 from uuid import UUID
 
-from .safety import Watchdog
+from .safety_controller import Watchdog
 
 
 class DrivingState(StrEnum):

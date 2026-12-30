@@ -22,16 +22,13 @@ from worker_fakes import (
 )
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
-from robofleet_telemetry_worker.application import (
-    ConsumedRecord,
-    LivenessMonitor,
-    RecordProcessor,
-    StoreFatalError,
-    TelemetryWorker,
-    WorkerOptions,
-)
-from robofleet_telemetry_worker.liveness import LivenessSettings, LivenessTracker
+from robofleet_telemetry_worker.consume_loop import TelemetryWorker
+from robofleet_telemetry_worker.external_systems import ConsumedRecord, StoreFatalError
 from robofleet_telemetry_worker.logs import configure_logging
+from robofleet_telemetry_worker.record_processor import RecordProcessor
+from robofleet_telemetry_worker.robot_offline_monitor import LivenessMonitor
+from robofleet_telemetry_worker.robot_offline_rules import LivenessSettings, LivenessTracker
+from robofleet_telemetry_worker.worker_options import WorkerOptions
 
 EPOCH = datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC)  # the simulator's scenario epoch
 OPTIONS = WorkerOptions(

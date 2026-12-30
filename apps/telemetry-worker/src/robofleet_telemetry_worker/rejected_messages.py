@@ -59,7 +59,7 @@ from typing import Any, Protocol
 
 from confluent_kafka import KafkaError, KafkaException, Producer
 
-from .application import DeadLetter, Header, WorkerFatalError
+from .external_systems import DeadLetter, Header, WorkerFatalError
 from .logs import get_logger
 
 DEFAULT_DLQ_TOPIC = "dlq.telemetry-ingest"

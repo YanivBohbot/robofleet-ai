@@ -25,18 +25,16 @@ from worker_fakes import (
 )
 
 from robofleet_telemetry_worker import __main__ as entry
-from robofleet_telemetry_worker.application import (
-    CommitError,
-    RecordProcessor,
-    TelemetryWorker,
-    WorkerOptions,
-)
 from robofleet_telemetry_worker.config import WorkerSettings
+from robofleet_telemetry_worker.consume_loop import TelemetryWorker
+from robofleet_telemetry_worker.external_systems import CommitError
 from robofleet_telemetry_worker.kafka_consumer import (
     KafkaConsumerError,
     KafkaTelemetryConsumer,
     consumer_config,
 )
+from robofleet_telemetry_worker.record_processor import RecordProcessor
+from robofleet_telemetry_worker.worker_options import WorkerOptions
 
 PARTITION = TopicPartition(TOPIC, 0)
 KEY = (TOPIC, 0)

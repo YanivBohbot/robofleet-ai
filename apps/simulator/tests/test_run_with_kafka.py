@@ -16,9 +16,9 @@ from websockets.asyncio.server import ServerConnection, serve
 from robofleet_simulator.command_channel import open_connection
 from robofleet_simulator.config import ConfigError, KafkaModeConfig
 from robofleet_simulator.engine import run_correlation_id
-from robofleet_simulator.kafka_mode import KafkaRunReport, run_kafka_mode
 from robofleet_simulator.kafka_sink import KafkaSinkError
 from robofleet_simulator.registration import ApiCredentials, RegistrationError, RetryPolicy
+from robofleet_simulator.run_with_kafka import KafkaRunReport, run_kafka_mode
 from robofleet_simulator.scenario import Scenario, load_scenario
 
 SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "warehouse-1.yaml"

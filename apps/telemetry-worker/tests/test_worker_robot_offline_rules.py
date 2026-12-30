@@ -5,7 +5,7 @@ floats passed in), no I/O."""
 import pytest
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
-from robofleet_telemetry_worker.liveness import (
+from robofleet_telemetry_worker.robot_offline_rules import (
     LivenessSettings,
     LivenessTracker,
     Transition,

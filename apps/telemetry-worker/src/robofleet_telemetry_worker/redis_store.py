@@ -39,7 +39,7 @@ strings, which uses strcoll). That stays exact for any integer, where Lua number
 precision past 2^53.
 
 The mark is scoped to the robot (`dedupe:v1:{robot_id}:{event_id}`, the event_id lower-cased) and
-holds the event's digest (`domain.event_digest`), not `1`: a producer that reuses another robot's
+holds the event's digest (`event_digest`), not `1`: a producer that reuses another robot's
 event_id gets another key, and one that reuses an id of the same robot with other content is a
 collision (processed), not a duplicate (security review S1 of H3). First writer wins (NX).
 
@@ -100,7 +100,7 @@ from redis.exceptions import (
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
 
-from .application import (
+from .external_systems import (
     ConnectivityChange,
     ConnectivityResult,
     MarkKey,
@@ -109,7 +109,7 @@ from .application import (
     StoreUnavailableError,
     WriteResult,
 )
-from .domain import LiveUpdate, epoch_ms, event_digest, format_timestamp
+from .live_state_update import LiveUpdate, epoch_ms, event_digest, format_timestamp
 
 ROBOT_KEY_PREFIX = "live:v1:robot:"
 LAST_SEEN_KEY = "live:v1:last_seen"

@@ -44,48 +44,47 @@ from worker_fakes import EXAMPLES, heartbeat_event, telemetry_event
 
 from robofleet_contracts.common_v1_schema import ConnectivityState
 from robofleet_simulator.engine import Simulation
+from robofleet_simulator.event_outputs import InMemorySink
 from robofleet_simulator.scenario import load_scenario
-from robofleet_simulator.sinks import InMemorySink
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker.consume_loop import TelemetryWorker
+from robofleet_telemetry_worker.external_systems import (
     ConnectivityChange,
     ConnectivityResult,
     DocumentFailure,
-    LivenessMonitor,
-    Outcome,
-    RecordProcessor,
     StoreRejectedError,
     StoreUnavailableError,
-    TelemetryWorker,
     WorkerFatalError,
-    WorkerOptions,
     WriteResult,
 )
-from robofleet_telemetry_worker.dlq_producer import (
-    DEFAULT_DLQ_TOPIC,
-    DLQ_HEADERS,
-    KafkaDeadLetterProducer,
-    producer_config,
-)
-from robofleet_telemetry_worker.domain import LiveUpdate, epoch_ms, event_digest
 from robofleet_telemetry_worker.kafka_consumer import (
     TELEMETRY_TOPIC,
     KafkaTelemetryConsumer,
     consumer_config,
     kafka_answers,
 )
-from robofleet_telemetry_worker.liveness import LivenessSettings, LivenessTracker
+from robofleet_telemetry_worker.live_state_update import LiveUpdate, epoch_ms, event_digest
 from robofleet_telemetry_worker.mongo_setup import DEFAULT_HISTORY_TTL_S, apply_all
 from robofleet_telemetry_worker.mongo_store import (
     PERMANENT_DOCUMENT_CODES,
     MongoHistoryStore,
     create_mongo_client,
 )
+from robofleet_telemetry_worker.record_processor import Outcome, RecordProcessor
 from robofleet_telemetry_worker.redis_store import (
     DEFAULT_DEDUPE_TTL_S,
     LAST_SEEN_KEY,
     RedisLiveStateStore,
     create_redis_client,
 )
+from robofleet_telemetry_worker.rejected_messages import (
+    DEFAULT_DLQ_TOPIC,
+    DLQ_HEADERS,
+    KafkaDeadLetterProducer,
+    producer_config,
+)
+from robofleet_telemetry_worker.robot_offline_monitor import LivenessMonitor
+from robofleet_telemetry_worker.robot_offline_rules import LivenessSettings, LivenessTracker
+from robofleet_telemetry_worker.worker_options import WorkerOptions
 
 pytestmark = pytest.mark.integration
 

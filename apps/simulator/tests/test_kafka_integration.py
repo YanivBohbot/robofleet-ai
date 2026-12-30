@@ -28,6 +28,7 @@ from testcontainers.core.container import DockerContainer
 from robofleet_contracts.events.robot_heartbeat_received_v1_schema import RobotHeartbeatReceived
 from robofleet_contracts.events.robot_telemetry_received_v1_schema import RobotTelemetryReceived
 from robofleet_simulator.engine import Simulation
+from robofleet_simulator.event_outputs import InMemorySink
 from robofleet_simulator.kafka_sink import (
     TELEMETRY_TOPIC,
     KafkaSink,
@@ -35,7 +36,6 @@ from robofleet_simulator.kafka_sink import (
     producer_config,
 )
 from robofleet_simulator.scenario import load_scenario
-from robofleet_simulator.sinks import InMemorySink
 
 pytestmark = pytest.mark.integration
 

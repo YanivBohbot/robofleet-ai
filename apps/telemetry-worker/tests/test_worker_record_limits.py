@@ -14,13 +14,13 @@ import bson
 import pytest
 from worker_fakes import FakeStore, fixed_now, record, telemetry_event
 
-from robofleet_telemetry_worker import application
-from robofleet_telemetry_worker.application import (
+from robofleet_telemetry_worker import record_processor
+from robofleet_telemetry_worker.logs import configure_logging
+from robofleet_telemetry_worker.record_processor import (
     DEFAULT_MAX_RECORD_BYTES,
     Outcome,
     RecordProcessor,
 )
-from robofleet_telemetry_worker.logs import configure_logging
 
 HUGE_INTEGER = b"1000000000000000000000000000000"  # 1e30, far beyond a 64-bit integer
 
@@ -61,7 +61,7 @@ def test_a_record_above_the_cap_is_rejected_before_json_parsing(
     def no_parsing(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("parsed a record above the size cap")
 
-    monkeypatch.setattr("robofleet_telemetry_worker.application.json.loads", no_parsing)
+    monkeypatch.setattr("robofleet_telemetry_worker.record_processor.json.loads", no_parsing)
     assert _prepare(b"{" + b" " * 70_000 + b"}").outcome is Outcome.INVALID
 
 
@@ -167,7 +167,7 @@ def test_a_document_bson_cannot_encode_is_invalid_and_logged_by_class_only(
     # lone surrogate; the sequence is checked): this is the safety net if one ever gets through.
     stream = io.StringIO()
     configure_logging(stream, level=logging.DEBUG)
-    monkeypatch.setattr(application, "history_document", lambda _event, _now: document)
+    monkeypatch.setattr(record_processor, "history_document", lambda _event, _now: document)
 
     prepared = _prepare(telemetry_event())
 
@@ -180,7 +180,7 @@ def test_an_encoded_document_above_the_cap_is_invalid(monkeypatch: pytest.Monkey
     stream = io.StringIO()
     configure_logging(stream, level=logging.DEBUG)
     big = {"x": "a" * 5000}
-    monkeypatch.setattr(application, "history_document", lambda _event, _now: big)
+    monkeypatch.setattr(record_processor, "history_document", lambda _event, _now: big)
 
     prepared = _prepare(telemetry_event(), max_record_bytes=4096)
 

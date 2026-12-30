@@ -14,11 +14,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from .clock import SimClock
+from .event_outputs import TelemetrySink
 from .events import EventFactory, serialize
 from .ids import unix_ms, uuid7
 from .robot import Robot
 from .scenario import NetworkDrop, Scenario, Sensor, SensorFault
-from .sinks import TelemetrySink
 
 # SeedSequence spawn keys: one stream for physics/noise, one for ids, per robot.
 _PHYSICS, _IDS = 0, 1

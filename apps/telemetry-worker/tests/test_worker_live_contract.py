@@ -13,7 +13,7 @@ from referencing import Registry, Resource
 from worker_fakes import EXAMPLES, FakeStore, fixed_now, record
 
 from robofleet_contracts.read_models.live_v1_schema import LiveRobotStateV1
-from robofleet_telemetry_worker.application import Outcome, RecordProcessor
+from robofleet_telemetry_worker.record_processor import Outcome, RecordProcessor
 
 SCHEMAS = EXAMPLES.parent / "schemas"
 
