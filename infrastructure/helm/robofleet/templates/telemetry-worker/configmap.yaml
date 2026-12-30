@@ -1,7 +1,7 @@
 {{- if and .Values.apps.enabled .Values.apps.telemetryWorker.enabled }}
 {{- $app := .Values.apps.telemetryWorker }}
 {{- $c := .Values.connections }}
-# Step K4. The telemetry worker's non-secret settings (services/telemetry-worker/README.md), read
+# Step K4. The telemetry worker's non-secret settings (apps/telemetry-worker/README.md), read
 # with `envFrom`. Its secrets, REDIS_PASSWORD and (Phase 2 step H2) TELEMETRY_MONGO_WRITER_PASSWORD,
 # come from the Secret in the Deployment.
 apiVersion: v1

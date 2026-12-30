@@ -1,7 +1,7 @@
 {{- if and .Values.apps.enabled .Values.apps.frontend.enabled }}
 {{- $app := .Values.apps.frontend }}
-# Step K5. The dashboard: the Vite build served by unprivileged nginx (apps/frontend/Dockerfile and
-# apps/frontend/nginx/default.conf): fingerprinted /assets/ cached for a year, any other unknown
+# Step K5. The dashboard: the Vite build served by unprivileged nginx (apps/dashboard/Dockerfile and
+# apps/dashboard/nginx/default.conf): fingerprinted /assets/ cached for a year, any other unknown
 # path answers index.html (single-page-app fallback). No settings and no secrets: the browser calls
 # same-origin /api and /assistant, which the Gateway routes to the backend and the fleet agent.
 apiVersion: apps/v1

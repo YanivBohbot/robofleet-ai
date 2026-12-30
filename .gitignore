@@ -5,7 +5,7 @@ build/
 coverage/
 .turbo/
 *.tsbuildinfo
-# Playwright output (apps/frontend e2e)
+# Playwright output (apps/dashboard e2e)
 test-results/
 playwright-report/
 

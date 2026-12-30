@@ -30,9 +30,9 @@ package = false
 [tool.uv.workspace]
 members = [
   "packages/event-contracts",
-  "robotics/python-simulator",
-  "services/fleet-agent",
-  "services/telemetry-worker",
+  "apps/simulator",
+  "apps/ai-agent",
+  "apps/telemetry-worker",
 ]
 
 [tool.uv.sources]
@@ -79,12 +79,12 @@ warn_unreachable = true
 files = [
   "packages/event-contracts/tests/python",
   "packages/event-contracts/gen/python",
-  "robotics/python-simulator/src",
-  "robotics/python-simulator/tests",
-  "services/fleet-agent/src",
-  "services/fleet-agent/tests",
-  "services/telemetry-worker/src",
-  "services/telemetry-worker/tests",
+  "apps/simulator/src",
+  "apps/simulator/tests",
+  "apps/ai-agent/src",
+  "apps/ai-agent/tests",
+  "apps/telemetry-worker/src",
+  "apps/telemetry-worker/tests",
 ]
 
 # aiokafka and boto3/botocore ship no type information (no py.typed); stub packages would be new
@@ -103,9 +103,9 @@ disable_error_code = ["assignment"]
 [tool.pytest.ini_options]
 testpaths = [
   "packages/event-contracts/tests/python",
-  "robotics/python-simulator/tests",
-  "services/fleet-agent/tests",
-  "services/telemetry-worker/tests",
+  "apps/simulator/tests",
+  "apps/ai-agent/tests",
+  "apps/telemetry-worker/tests",
 ]
 # Integration tests need Docker (Testcontainers) or start real child processes, so the default run
 # (and `pnpm verify`) skips them. Run them with `uv run pytest -m integration`: a later -m on the

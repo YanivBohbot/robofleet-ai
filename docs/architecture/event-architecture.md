@@ -73,7 +73,7 @@ Example: [`examples/valid/robot.telemetry.received.json`](../../packages/event-c
 
 ## 5. Failures, retries and the DLQ
 
-> **Status: Implemented for the telemetry worker** (Phase 2 step H4, 2026-12-22; `dlq.telemetry-ingest`, [worker README](../../services/telemetry-worker/README.md)). **Changed from the first design (decision D4, ADR-0006 amendment):** retries exhausted on an outage **halt** the worker (exit 1, nothing committed past the failure) instead of going to the DLQ. The DLQ is only for errors caused by the record. Pause/resume, retry topics and the replay CLI (H8) are still Proposed.
+> **Status: Implemented for the telemetry worker** (Phase 2 step H4, 2026-12-22; `dlq.telemetry-ingest`, [worker README](../../apps/telemetry-worker/README.md)). **Changed from the first design (decision D4, ADR-0006 amendment):** retries exhausted on an outage **halt** the worker (exit 1, nothing committed past the failure) instead of going to the DLQ. The DLQ is only for errors caused by the record. Pause/resume, retry topics and the replay CLI (H8) are still Proposed.
 
 ```mermaid
 flowchart TD

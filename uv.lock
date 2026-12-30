@@ -1143,9 +1143,9 @@ dev = [
     { name = "mypy", specifier = "==2.5.0" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "robofleet-event-contracts", editable = "packages/event-contracts" },
-    { name = "robofleet-fleet-agent", editable = "services/fleet-agent" },
-    { name = "robofleet-simulator", editable = "robotics/python-simulator" },
-    { name = "robofleet-telemetry-worker", editable = "services/telemetry-worker" },
+    { name = "robofleet-fleet-agent", editable = "apps/ai-agent" },
+    { name = "robofleet-simulator", editable = "apps/simulator" },
+    { name = "robofleet-telemetry-worker", editable = "apps/telemetry-worker" },
     { name = "ruff", specifier = "==0.17.8" },
     { name = "testcontainers", extras = ["mongodb"], specifier = "==4.15.0" },
     { name = "types-jsonschema", specifier = "==4.26.0.20261006" },
@@ -1166,7 +1166,7 @@ requires-dist = [{ name = "pydantic", specifier = "==2.14.4" }]
 [[package]]
 name = "robofleet-fleet-agent"
 version = "0.1.0"
-source = { editable = "services/fleet-agent" }
+source = { editable = "apps/ai-agent" }
 dependencies = [
     { name = "aiokafka" },
     { name = "anyio" },
@@ -1201,7 +1201,7 @@ requires-dist = [
 [[package]]
 name = "robofleet-simulator"
 version = "0.1.0"
-source = { editable = "robotics/python-simulator" }
+source = { editable = "apps/simulator" }
 dependencies = [
     { name = "confluent-kafka" },
     { name = "httpx" },
@@ -1226,7 +1226,7 @@ requires-dist = [
 [[package]]
 name = "robofleet-telemetry-worker"
 version = "0.1.0"
-source = { editable = "services/telemetry-worker" }
+source = { editable = "apps/telemetry-worker" }
 dependencies = [
     { name = "confluent-kafka" },
     { name = "pydantic" },

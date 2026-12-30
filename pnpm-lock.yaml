@@ -218,6 +218,12 @@ importers:
         specifier: 8.76.0
         version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3)
 
+  apps/ai-agent/mcp-servers/mongodb:
+    dependencies:
+      mongodb-mcp-server:
+        specifier: 3.6.0
+        version: 3.6.0(@aws-sdk/credential-providers@3.1189.0)(@modelcontextprotocol/server@2.5.0)(@types/node@24.19.5)(gcp-metadata@7.0.1(supports-color@8.1.1))(mongodb-client-encryption@7.2.2)(mongodb-log-writer@3.0.9)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(socks@2.8.11)(supports-color@8.1.1)
+
   apps/backend:
     dependencies:
       '@nestjs/common':
@@ -324,7 +330,7 @@ importers:
         specifier: 8.23.0
         version: 8.23.0
 
-  apps/frontend:
+  apps/dashboard:
     dependencies:
       '@react-three/drei':
         specifier: 10.7.9
@@ -393,12 +399,6 @@ importers:
       ts-jest:
         specifier: 29.4.15
         version: 29.4.15(@babel/core@7.29.17(supports-color@8.1.1))(@jest/transform@30.5.2(supports-color@8.1.1))(@jest/types@30.5.1)(babel-jest@30.5.2(@babel/core@7.29.17(supports-color@8.1.1))(supports-color@8.1.1))(jest-util@30.5.1)(jest@30.5.2(@types/node@24.19.5)(supports-color@8.1.1))(typescript@6.0.3)
-
-  services/fleet-agent/mcp-servers/mongodb:
-    dependencies:
-      mongodb-mcp-server:
-        specifier: 3.6.0
-        version: 3.6.0(@aws-sdk/credential-providers@3.1189.0)(@modelcontextprotocol/server@2.5.0)(@types/node@24.19.5)(gcp-metadata@7.0.1(supports-color@8.1.1))(mongodb-client-encryption@7.2.2)(mongodb-log-writer@3.0.9)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(socks@2.8.11)(supports-color@8.1.1)
 
 packages:
 

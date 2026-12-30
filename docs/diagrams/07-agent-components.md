@@ -1,8 +1,8 @@
 # 07. Fleet agent: how it is built, folder by folder
 
-> **Status: Implemented** (step A1, `services/fleet-agent`; `strands-agents` 1.70.0). The items in the "Proposed" section below are not built.
+> **Status: Implemented** (step A1, `apps/ai-agent`; `strands-agents` 1.70.0). The items in the "Proposed" section below are not built.
 >
-> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show the cache and the old folder names. The folders of today, in one page: [ARCHITECTURE.md](../../services/fleet-agent/ARCHITECTURE.md).
+> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)). The text and the Mermaid version are up to date; the picture and the interactive version still show the cache and the old folder names. The folders of today, in one page: [ARCHITECTURE.md](../../apps/ai-agent/ARCHITECTURE.md).
 
 The fleet agent is one Python service with one folder per concern. `api/` owns the HTTP contract and the order of the checks. `safety/` refuses control requests without the model. `agent/` assembles a new Strands `Agent` for each request from the parts in the shaded box: the system prompt, the Bedrock model, the hooks, the conversation and request context, and the limits and retries. The six tools are all read-only. (Since then, two tools that write were added, not drawn here: `propose_maintenance`, after a human approves, ADR-0020, and `set_user_preference`, the user's own display, ADR-0024.) They live in three folders, one per kind of data source: the backend REST API, the agent's own PostgreSQL schema, and the telemetry Kafka topic.
 
@@ -86,23 +86,23 @@ Each Strands API in this table was checked in the installed package `strands-age
 
 Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganizations of 2026-12-16 and 2026-12-30):
 
-- [`main.py`](../../services/fleet-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/json_logs.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/json_logs.py)
-- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py), [`api/routes/question.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/question.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py)
-- [`safety/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/safety/refusal.py), [`safety/fixed_answers.py`](../../services/fleet-agent/src/robofleet_fleet_agent/safety/fixed_answers.py)
-- [`agent/run_agent.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/run_agent.py), [`agent/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/answer.py)
-- [`agent/instructions.md`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/instructions.md), [`agent/instructions.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/instructions.py), [`agent/model.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/model.py)
-- [`safety/tool_guard.py`](../../services/fleet-agent/src/robofleet_fleet_agent/safety/tool_guard.py), [`monitoring/tool_calls.py`](../../services/fleet-agent/src/robofleet_fleet_agent/monitoring/tool_calls.py)
-- [`tools/fleet_request.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/fleet_request.py), [`memory/conversation_memory.py`](../../services/fleet-agent/src/robofleet_fleet_agent/memory/conversation_memory.py), [`tools/tool_data.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/tool_data.py)
-- [`agent/limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/limits.py), [`agent/model.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/model.py)
-- [`tools/registry.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/registry.py), [`tools/backend/`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/), [`tools/maintenance/`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/maintenance/), [`tools/telemetry/`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/telemetry/)
-- [`database_setup/postgres/apply.py`](../../services/fleet-agent/src/robofleet_fleet_agent/database_setup/postgres/apply.py), [`database_setup/postgres/reader_role.py`](../../services/fleet-agent/src/robofleet_fleet_agent/database_setup/postgres/reader_role.py), [`database_setup/postgres/migrations/0001_maintenance_event.sql`](../../services/fleet-agent/src/robofleet_fleet_agent/database_setup/postgres/migrations/0001_maintenance_event.sql)
-- [`evals/runner.py`](../../services/fleet-agent/src/robofleet_fleet_agent/evals/runner.py), [`evals/graders.py`](../../services/fleet-agent/src/robofleet_fleet_agent/evals/graders.py), [`evals/fleet_eval.jsonl`](../../services/fleet-agent/evals/fleet_eval.jsonl)
-- [`apps/frontend/src/assistant/chatApi.ts`](../../apps/frontend/src/assistant/chatApi.ts)
-- [`services/fleet-agent/README.md`](../../services/fleet-agent/README.md), [`services/fleet-agent/ARCHITECTURE.md`](../../services/fleet-agent/ARCHITECTURE.md), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)
+- [`main.py`](../../apps/ai-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/json_logs.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/json_logs.py)
+- [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py), [`api/routes/question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/question.py), [`api/contract/schemas.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/schemas.py)
+- [`safety/refusal.py`](../../apps/ai-agent/src/robofleet_fleet_agent/safety/refusal.py), [`safety/fixed_answers.py`](../../apps/ai-agent/src/robofleet_fleet_agent/safety/fixed_answers.py)
+- [`agent/run_agent.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/run_agent.py), [`agent/answer.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/answer.py)
+- [`agent/instructions.md`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/instructions.md), [`agent/instructions.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/instructions.py), [`agent/model.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/model.py)
+- [`safety/tool_guard.py`](../../apps/ai-agent/src/robofleet_fleet_agent/safety/tool_guard.py), [`monitoring/tool_calls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/monitoring/tool_calls.py)
+- [`tools/fleet_request.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/fleet_request.py), [`memory/conversation_memory.py`](../../apps/ai-agent/src/robofleet_fleet_agent/memory/conversation_memory.py), [`tools/tool_data.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/tool_data.py)
+- [`agent/limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/limits.py), [`agent/model.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/model.py)
+- [`tools/registry.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/registry.py), [`tools/backend/`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/backend/), [`tools/maintenance/`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/maintenance/), [`tools/telemetry/`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/telemetry/)
+- [`database_setup/postgres/apply.py`](../../apps/ai-agent/src/robofleet_fleet_agent/database_setup/postgres/apply.py), [`database_setup/postgres/reader_role.py`](../../apps/ai-agent/src/robofleet_fleet_agent/database_setup/postgres/reader_role.py), [`database_setup/postgres/migrations/0001_maintenance_event.sql`](../../apps/ai-agent/src/robofleet_fleet_agent/database_setup/postgres/migrations/0001_maintenance_event.sql)
+- [`evals/runner.py`](../../apps/ai-agent/src/robofleet_fleet_agent/evals/runner.py), [`evals/graders.py`](../../apps/ai-agent/src/robofleet_fleet_agent/evals/graders.py), [`evals/fleet_eval.jsonl`](../../apps/ai-agent/evals/fleet_eval.jsonl)
+- [`apps/dashboard/src/assistant/chatApi.ts`](../../apps/dashboard/src/assistant/chatApi.ts)
+- [`apps/ai-agent/README.md`](../../apps/ai-agent/README.md), [`apps/ai-agent/ARCHITECTURE.md`](../../apps/ai-agent/ARCHITECTURE.md), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)
 
 ## Status notes
 
 - **Implemented:** every box and arrow above.
 - **Implemented since, not drawn:** the MongoDB tools (`tools/incident_notes/`), the memory of each user (`memory/`), the maintenance proposal with a human approval (`tools/maintenance/propose_maintenance.py`), the display preferences (`tools/preferences/`), the live progress route.
-- **Not used, on purpose:** see [strands-concepts.md](../../services/fleet-agent/docs/strands-concepts.md#not-used-on-purpose).
+- **Not used, on purpose:** see [strands-concepts.md](../../apps/ai-agent/docs/strands-concepts.md#not-used-on-purpose).
 - **Proposed:** deployment to Amazon Bedrock AgentCore, which ADR-0017 lists as "possible later (Phase 8)".

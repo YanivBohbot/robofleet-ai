@@ -120,7 +120,7 @@ For each phase: what it would add to the project, and how it would plug into wha
 ### Phase 7, the rest: more agents and RAG
 
 - **What it adds:** a retrieval layer (RAG) over the fleet documentation, and possibly specialist agents behind the current one (Strands agents-as-tools).
-  - Already built: MCP, memory, proposals with human approval (ADR-0019, ADR-0020), and an eval runner (first full results: 2026-12-27, `services/fleet-agent/README.md`; the live approval by a seeded maintenance engineer is still open in ADR-0020).
+  - Already built: MCP, memory, proposals with human approval (ADR-0019, ADR-0020), and an eval runner (first full results: 2026-12-27, `apps/ai-agent/README.md`; the live approval by a seeded maintenance engineer is still open in ADR-0020).
 - **How to integrate:** a new read-only tool in the fleet agent, backed by a vector store.
   - **In Kubernetes:** one more StatefulSet if the vector store is self-hosted, and one more allowed destination in the agent's NetworkPolicy.
 

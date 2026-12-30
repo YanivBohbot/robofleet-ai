@@ -2,7 +2,7 @@ import type { Role } from '../../../../common/auth/roles';
 
 /**
  * GET /api/v1/auth/me 200 body (openapi `getCurrentUser`). Exactly these two fields: the fleet agent
- * (`caller_role` in services/fleet-agent) parses `sub` and `role` and fails closed on anything else.
+ * (`caller_role` in apps/ai-agent) parses `sub` and `role` and fails closed on anything else.
  * Built field by field in the controller, never by spreading a `User` (no email, no password hash).
  */
 export interface MeResponse {

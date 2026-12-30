@@ -30,7 +30,7 @@ Kafka stays out of the motion-control loop. Every event in this phase is an obse
 
 ## 2. What exists today (checked in the code, 2026-12-17)
 
-The telemetry worker (`services/telemetry-worker`) already does more than its Phase 1 label says. Phase 2 builds on it rather than rewriting it.
+The telemetry worker (`apps/telemetry-worker`) already does more than its Phase 1 label says. Phase 2 builds on it rather than rewriting it.
 
 | Already there | Where | What Phase 2 changes |
 |---|---|---|
@@ -42,9 +42,9 @@ The telemetry worker (`services/telemetry-worker`) already does more than its Ph
 | Graceful stop on SIGTERM: commit, close, exit 0 | `shutdown.py` | Must flush the Mongo batch first, inside the 30 s grace period |
 | `live:v1:last_seen` ZSET (heartbeat event time in ms, per robot) | `redis_store.py` | The liveness monitor reads it |
 | Lifecycle schemas `robot.connected`, `robot.disconnected`, `robot.status.changed` + fixtures | `packages/event-contracts` | Used as is; no schema change is planned for them |
-| `ConnectivityState` enum `UNKNOWN, ONLINE, STALE, OFFLINE`; the dashboard already shows OFFLINE as critical and STALE as warning | `common.v1.schema.json`, `apps/frontend/src/fleet/health.ts` | Nothing: the monitor only has to write the value |
+| `ConnectivityState` enum `UNKNOWN, ONLINE, STALE, OFFLINE`; the dashboard already shows OFFLINE as critical and STALE as warning | `common.v1.schema.json`, `apps/dashboard/src/fleet/health.ts` | Nothing: the monitor only has to write the value |
 | MongoDB 8.0.40 in compose (profile `infra`) and as a StatefulSet in the chart, used only by the fleet agent (db `fleet_agent`) | `compose.yaml`, `templates/mongo/` | Adds a second database, `telemetry`, with its own writer user |
-| `pymongo==4.20.3` is already in `uv.lock` (the fleet agent uses it) | `services/fleet-agent/pyproject.toml` | The worker would depend on it too |
+| `pymongo==4.20.3` is already in `uv.lock` (the fleet agent uses it) | `apps/ai-agent/pyproject.toml` | The worker would depend on it too |
 
 **What does not exist:** no `robot.lifecycle.v1` or DLQ topic, no Kafka producer in the worker, no Kafka client at all in the backend, no `robot_lifecycle_events` table.
 
@@ -98,7 +98,7 @@ flowchart LR
   - a new Secret key `telemetry-mongo-writer-password` in `scripts/k8s-secrets.mjs`;
   - NetworkPolicy: MongoDB ingress from that Job (`jobs.yaml`, `stores.yaml`).
 - **Acceptance:** a Testcontainers test (`mongo:8.0.40`, the image the fleet agent tests already use) runs the command twice. The second run changes nothing. The collection options show the time-series, the TTL and the index. `telemetry_writer` can insert into `telemetry.samples` and **cannot** read `fleet_agent`. `helm upgrade` runs the Job and it completes.
-- **Files:** `services/telemetry-worker/src/robofleet_telemetry_worker/mongo_setup.py` (new), `pyproject.toml` (script + `pymongo`), tests, `.env.example`, `infrastructure/compose/compose.yaml` (comment), `infrastructure/helm/robofleet/templates/jobs/telemetry-mongo-db.yaml` (new), `values.yaml`, `templates/networkpolicies/{jobs,stores}.yaml`, `scripts/k8s-secrets.mjs`, `docs/architecture/data-architecture.md`, the worker README, `infrastructure/helm/README.md`.
+- **Files:** `apps/telemetry-worker/src/robofleet_telemetry_worker/mongo_setup.py` (new), `pyproject.toml` (script + `pymongo`), tests, `.env.example`, `infrastructure/compose/compose.yaml` (comment), `infrastructure/helm/robofleet/templates/jobs/telemetry-mongo-db.yaml` (new), `values.yaml`, `templates/networkpolicies/{jobs,stores}.yaml`, `scripts/k8s-secrets.mjs`, `docs/architecture/data-architecture.md`, the worker README, `infrastructure/helm/README.md`.
 - **Trade-off:** one MongoDB server shared by two owners saves about 768 MB of RAM against a second StatefulSet. Isolation is by database and user, not by process. A noisy telemetry writer can slow the fleet agent's reads. That is acceptable on a laptop and noted for Phase 8.
 - **What it teaches:** time-series collections (buckets, `metaField`, `granularity`), TTL, least-privilege database users, idempotent setup as a Helm hook.
 
@@ -405,7 +405,7 @@ No other new dependency is planned. `uuid.uuid5` (H6) is in the standard library
 
 | Area | New | Changed |
 |---|---|---|
-| `services/telemetry-worker` | `mongo_setup.py`, `mongo_store.py`, `dlq_producer.py`, `liveness.py`, `lifecycle_producer.py` (or merged with the DLQ producer), `dlq_replay.py`, their tests | `application.py`, `redis_store.py`, `kafka_consumer.py`, `config.py`, `__main__.py`, `pyproject.toml`, README |
+| `apps/telemetry-worker` | `mongo_setup.py`, `mongo_store.py`, `dlq_producer.py`, `liveness.py`, `lifecycle_producer.py` (or merged with the DLQ producer), `dlq_replay.py`, their tests | `application.py`, `redis_store.py`, `kafka_consumer.py`, `config.py`, `__main__.py`, `pyproject.toml`, README |
 | `apps/backend` | `infrastructure/kafka/*`, lifecycle consumer, repository, controller, DTOs, Prisma migration, tests | `package.json`, `schema.prisma`, `fleet` module, README |
 | `infrastructure/compose` | — | `compose.yaml` (`kafka-init` topics, `mongo` comment), `smoke.sh` |
 | `infrastructure/helm/robofleet` | `templates/jobs/telemetry-mongo-db.yaml` | `values.yaml` (topics, worker and backend settings), worker and backend ConfigMaps, worker Deployment (`Recreate`, secret), NetworkPolicies (`apps`, `stores`, `jobs`), `scripts/k8s-secrets.mjs`, Helm README |

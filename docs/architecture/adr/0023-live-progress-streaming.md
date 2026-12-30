@@ -4,7 +4,7 @@
 - **Date:** 2026-12-24
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:**
-  - **Implemented (merged 2026-12-24, PR #72); the dashboard uses it, and falls back to the JSON route.** That covers `POST /assistant/v1/chat/stream` in `services/fleet-agent` (`api/routes/streamed_question.py`, `api/contract/stream_events.py`, the run in `agent/`) and the dashboard client in `apps/frontend/src/assistant/`, with unit tests.
+  - **Implemented (merged 2026-12-24, PR #72); the dashboard uses it, and falls back to the JSON route.** That covers `POST /assistant/v1/chat/stream` in `apps/ai-agent` (`api/routes/streamed_question.py`, `api/contract/stream_events.py`, the run in `agent/`) and the dashboard client in `apps/dashboard/src/assistant/`, with unit tests.
   - **Pending:** a timed check through the Vite proxy, `nginx -T` and a timed check through NGINX Gateway Fabric in kind, and the live Bedrock check (about 3 questions, owner approval).
 - **Related:** [ADR-0017](0017-strands-agents-on-bedrock.md) (the agent), [ADR-0019](0019-mcp-tool-sources-and-session-memory.md) (memory and the per-user lock), [ADR-0020](0020-maintenance-proposals-human-approval.md) (proposals and the approval route), [ADR-0021](0021-local-kubernetes-deployment.md) (the Gateway and its timeouts), [ADR-0010](0010-realtime-websocket-fanout.md) (WebSocket reserved for the fleet fan-out)
 

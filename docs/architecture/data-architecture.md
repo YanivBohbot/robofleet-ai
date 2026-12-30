@@ -79,7 +79,7 @@ erDiagram
 
 **ROBOT (implemented, P1-07):**
 - **`robot_id` is derived from the serial:** `robot_id = 'rbt-' + lower(serial_number)`, so `SIM-AMR-0001` gets `rbt-sim-amr-0001`.
-  - Reason: the simulator scenario (`robotics/python-simulator/scenarios/warehouse-1.yaml`) and its golden determinism hash already use `rbt-sim-amr-000N` for serial `SIM-AMR-000N`. The registry must produce the same id.
+  - Reason: the simulator scenario (`apps/simulator/scenarios/warehouse-1.yaml`) and its golden determinism hash already use `rbt-sim-amr-000N` for serial `SIM-AMR-000N`. The registry must produce the same id.
   - Consequence: `serial_number` is limited to `^[A-Za-z0-9-]{1,40}$` (openapi `RegisterRobotRequest`), so every derived id matches `^rbt-[a-z0-9-]{1,40}$`.
   - Two serials that differ only by case derive the same `robot_id`. The second registration is a 409, because the stored serial is compared exactly.
 - **Registration is idempotent by `robot_id`.** The same attributes give 200 with the stored robot. Different attributes give 409. Capabilities are compared as a set. A concurrent duplicate insert hits the primary key or the unique serial; the backend re-reads and compares, and never answers 500.
@@ -90,7 +90,7 @@ erDiagram
 
 ### MongoDB time-series (Phase 2)
 
-**The store is implemented (step H1, 2026-12-17)** by the worker's one-off setup command `robofleet-telemetry-worker-db` (`services/telemetry-worker/src/robofleet_telemetry_worker/mongo_setup.py`), run as a MongoDB administrator: by hand against compose, as the Helm hook Job `telemetry-mongo-db` (weight 40) in the cluster. The running worker never needs admin rights. What it creates, idempotently:
+**The store is implemented (step H1, 2026-12-17)** by the worker's one-off setup command `robofleet-telemetry-worker-db` (`apps/telemetry-worker/src/robofleet_telemetry_worker/mongo_setup.py`), run as a MongoDB administrator: by hand against compose, as the Helm hook Job `telemetry-mongo-db` (weight 40) in the cluster. The running worker never needs admin rights. What it creates, idempotently:
 
 ```js
 // database `telemetry` (same mongod as `fleet_agent`: two databases, two owners)
@@ -134,7 +134,7 @@ Verified against the MongoDB manual (time-series automatic removal, `collMod`, s
 
 The key prefix carries a version (`v1`). A breaking change writes `v2` keys in parallel until all readers have migrated.
 
-**Writer (Implemented in P1-10, [`services/telemetry-worker`](../../services/telemetry-worker/README.md)).** Each update is one Lua script. It checks the key types first, so a wrong type fails before any write. Then, only when the incoming pair `(boot_epoch, sequence)` is greater than the stored `(last_boot_epoch, last_sequence)` (compared lexicographically, each part byte by byte as a decimal string; a missing epoch is `0`), it updates `live:v1:last_seen` and runs `HSET` (`last_sequence` and `last_boot_epoch` come from the compared values themselves), then `HDEL`, all atomically. A newer boot epoch (the producer restarted, its sequence is back at 0) wins at once; an older one (a replay from before the restart) is refused ([ADR-0018](adr/0018-producer-boot-epoch.md), implemented 2026-12-14). The rules:
+**Writer (Implemented in P1-10, [`apps/telemetry-worker`](../../apps/telemetry-worker/README.md)).** Each update is one Lua script. It checks the key types first, so a wrong type fails before any write. Then, only when the incoming pair `(boot_epoch, sequence)` is greater than the stored `(last_boot_epoch, last_sequence)` (compared lexicographically, each part byte by byte as a decimal string; a missing epoch is `0`), it updates `live:v1:last_seen` and runs `HSET` (`last_sequence` and `last_boot_epoch` come from the compared values themselves), then `HDEL`, all atomically. A newer boot epoch (the producer restarted, its sequence is back at 0) wins at once; an older one (a replay from before the restart) is refused ([ADR-0018](adr/0018-producer-boot-epoch.md), implemented 2026-12-14). The rules:
 
 - a `null` event value deletes the field;
 - a field the event leaves out keeps its value (a heartbeat never erases the pose);

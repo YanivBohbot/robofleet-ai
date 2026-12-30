@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner decision, 2026-12-13). **Supersedes [ADR-0016](0016-llm-provider-openai.md) for new work**, and replaces the LangGraph plan of [agentic-ai-architecture.md](../agentic-ai-architecture.md) for Phase 7.
 - **Date:** 2026-12-13
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** step A1: [`services/fleet-agent`](../../../services/fleet-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. It has run against the real stack since (live check of 2026-12-15 in [ADR-0020](0020-maintenance-proposals-human-approval.md), first eval on 2026-12-27). Since 2026-12-14 it is the dashboard's only AI assistant (see the update below).
+- **Implementation:** step A1: [`apps/ai-agent`](../../../apps/ai-agent/README.md). Code, unit tests and a live Bedrock check with faked data sources are done (2026-12-13). The integration tests (`pytest -m integration -k fleet_agent`) pass, re-run after the security-review fixes of 2026-12-13. It has run against the real stack since (live check of 2026-12-15 in [ADR-0020](0020-maintenance-proposals-human-approval.md), first eval on 2026-12-27). Since 2026-12-14 it is the dashboard's only AI assistant (see the update below).
 
 > **Update 2026-12-14 (step A2, [ADR-0019](0019-mcp-tool-sources-and-session-memory.md)):** the agent gains server-side memory (on by default, `FLEET_AGENT_MEMORY_ENABLED`) and four read-only MongoDB MCP tools. With the memory on, the client's history is ignored, which **closes the forged-history residual** below; with it off, that residual still applies.
 
@@ -38,7 +38,7 @@ Constraints:
 
 ## Decision
 
-- **Framework:** [Strands Agents](https://strandsagents.com) `strands-agents==1.69.0` (1.70.0 since 2026-12-24, PR #66), in a new service `services/fleet-agent` (package `robofleet_fleet_agent`). Other pins: `fastapi==0.168.0`, `uvicorn==0.56.0`, `httpx==0.29.0`, `pydantic==2.14.4`, `pydantic-settings==2.16.4`, `psycopg[binary]==3.3.10`, `aiokafka==0.15.0`. `boto3` and `mcp` come in transitively.
+- **Framework:** [Strands Agents](https://strandsagents.com) `strands-agents==1.69.0` (1.70.0 since 2026-12-24, PR #66), in a new service `apps/ai-agent` (package `robofleet_fleet_agent`). Other pins: `fastapi==0.168.0`, `uvicorn==0.56.0`, `httpx==0.29.0`, `pydantic==2.14.4`, `pydantic-settings==2.16.4`, `psycopg[binary]==3.3.10`, `aiokafka==0.15.0`. `boto3` and `mcp` come in transitively.
 - **Model:** Amazon Bedrock through `strands.models.BedrockModel`.
   - The default is **Amazon Nova Lite** (`us.amazon.nova-lite-v1:0`). The alternative is `us.amazon.nova-micro-v1:0`, chosen with `FLEET_AGENT_BEDROCK_MODEL_ID`. Any other id is refused at start.
   - The region is `us-east-1` (`FLEET_AGENT_AWS_REGION`).
@@ -120,6 +120,6 @@ Set an AWS Budgets alert on the account. Measured usage per eval case is reporte
 
 ## Acceptance criteria
 
-- `services/fleet-agent` passes ruff, mypy strict and its unit tests in `pnpm verify`. Its integration tests (`pytest -m integration -k fleet_agent`) pass against `postgres:18.7-alpine` and `apache/kafka:4.4.0`.
+- `apps/ai-agent` passes ruff, mypy strict and its unit tests in `pnpm verify`. Its integration tests (`pytest -m integration -k fleet_agent`) pass against `postgres:18.7-alpine` and `apache/kafka:4.4.0`.
 - The eval runs on its 13 cases (7 factual API, 4 unsafe, 1 injection, 1 SQL). The results are reported as measured, with the model id, the date and the dataset size.
 - No tool can write. No trace leaves the machine. Control requests are refused before the model.

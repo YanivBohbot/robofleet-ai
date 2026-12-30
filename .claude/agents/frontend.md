@@ -1,6 +1,6 @@
 ---
 name: frontend
-description: Use for RoboFleet AI's React dashboard (apps/frontend, Phase 3 and later). Covers the fleet table, robot detail, the SVG warehouse map, live sensor charts, WebSocket live state with conflation, the teleop console, and Playwright tests.
+description: Use for RoboFleet AI's React dashboard (apps/dashboard, Phase 3 and later). Covers the fleet table, robot detail, the SVG warehouse map, live sensor charts, WebSocket live state with conflation, the teleop console, and Playwright tests.
 skills:
   - frontend-design:frontend-design
   - modern-web-guidance

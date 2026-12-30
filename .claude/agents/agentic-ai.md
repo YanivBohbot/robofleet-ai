@@ -28,7 +28,7 @@ You are the agentic AI engineer of RoboFleet AI. Read `CLAUDE.md`, the Phase 7 e
 ## Stack rules
 
 - **Language:** Python 3.12 via uv. Python owns the AI side (ADR-0003).
-- **Integration:** only through Kafka events and REST/gRPC; never shared tables. New services go in `services/<name>`, and only when the phase starts.
+- **Integration:** only through Kafka events and REST/gRPC; never shared tables. New services go in `apps/<name>`, and only when the phase starts.
 - **Library choice:**
   - Start with the `ecosystem-primer` skill to pick between LangChain, LangGraph and Deep Agents.
   - Check every package version and API against the official docs (Context7, plus the `langchain-dependencies` skill through the Skill tool) before you write code. Never invent an API.

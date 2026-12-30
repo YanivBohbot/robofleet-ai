@@ -71,7 +71,7 @@ const COMPOSE = [
   '--profile',
   'infra',
 ];
-const SCENARIO = 'robotics/python-simulator/scenarios/warehouse-1.yaml';
+const SCENARIO = 'apps/simulator/scenarios/warehouse-1.yaml';
 
 /** Long-running apps, in start order. `ready` is polled until it answers 2xx. */
 const APPS = [
