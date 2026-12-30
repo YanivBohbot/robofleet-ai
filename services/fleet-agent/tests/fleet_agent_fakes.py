@@ -33,7 +33,8 @@ import time
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any, TypeVar, cast
+from tempfile import TemporaryDirectory
+from typing import Any, TextIO, TypeVar, cast
 from urllib.parse import parse_qs
 
 import httpx
@@ -52,6 +53,7 @@ from robofleet_fleet_agent.api.app import create_app
 from robofleet_fleet_agent.config.json_logs import configure_logging, correlation_id_var
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
 from robofleet_fleet_agent.context.request_context import FleetRequest
+from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
 from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
 from robofleet_fleet_agent.tools.kafka.kafka_reader import (
     TelemetrySample,
@@ -502,7 +504,7 @@ def make_settings(
     global_llm: int = 60,
     max_concurrent: int = 4,
     preauth: int = 120,
-    memory_dir: str | None = None,
+    memory_dir: str = ".unused-test-memory",
 ) -> FleetAgentSettings:
     # Every value explicit, so the developer's environment (or .env) cannot leak into the tests.
     return FleetAgentSettings(
@@ -516,8 +518,7 @@ def make_settings(
         max_concurrent_runs=max_concurrent,
         database_url=None,
         kafka_bootstrap_servers="127.0.0.1:9092",
-        memory_enabled=memory_dir is not None,  # off unless a test gives a (temporary) directory
-        memory_dir=memory_dir or ".unused-test-memory",
+        memory_dir=memory_dir,
         mongo_mcp_url=None,
     )
 
@@ -534,7 +535,7 @@ def make_app(
     preauth: int = 120,
     overall_timeout_s: float = 30.0,
     clock: Callable[[], float] = time.monotonic,
-    memory_dir: str | None = None,
+    memory_dir: str,
     mcp_client: "FakeMcpClient | None" = None,
     work_orders: FakeWorkOrderStore | None = None,
 ) -> FastAPI:
@@ -563,11 +564,18 @@ def agent_client(
     backend: FakeBackend,
     model: Model | None,
     *,
-    log_stream: io.StringIO | None = None,
+    log_stream: TextIO | None = None,
     **options: Any,
 ) -> Iterator[TestClient]:
+    """The app behind a test client. Without a `memory_dir`, the memory lives as long as it does."""
     configure_logging(stream=log_stream if log_stream is not None else io.StringIO())
-    with TestClient(make_app(backend, model, **options), raise_server_exceptions=False) as client:
+    with (
+        TemporaryDirectory(ignore_cleanup_errors=True) as directory,
+        TestClient(
+            make_app(backend, model, **{"memory_dir": directory, **options}),
+            raise_server_exceptions=False,
+        ) as client,
+    ):
         yield client
 
 
@@ -729,7 +737,6 @@ def run_agent(
     backend: FakeBackend | None = None,
     *,
     message: str = "Which robot has the lowest battery?",
-    history: list[tuple[Any, str]] | None = None,
     maintenance: FakeMaintenanceStore | None = None,
     telemetry: FakeTelemetrySource | None = None,
     without_maintenance: bool = False,
@@ -752,14 +759,15 @@ def run_agent(
                 telemetry=telemetry if telemetry is not None else FakeTelemetrySource(),
                 mcp_server=mcp_server,
             )
-            answer = await run_fleet_agent(
-                model,
-                message=message,
-                history=history or [],
-                request=request,
-                deadline_s=deadline_s,
-                mcp_tools=mcp_tools,
-            )
+            with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+                answer = await run_fleet_agent(
+                    model,
+                    message=message,
+                    request=request,
+                    deadline_s=deadline_s,
+                    session_manager=ConversationMemory(directory).session_manager("tester"),
+                    mcp_tools=mcp_tools,
+                )
             return answer, request
 
     return asyncio.run(scenario())

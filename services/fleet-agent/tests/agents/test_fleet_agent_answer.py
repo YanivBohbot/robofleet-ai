@@ -21,7 +21,7 @@ def test_an_answer_is_kept_as_written() -> None:
 
 
 def test_the_schema_sent_to_the_model_has_no_new_constraint() -> None:
-    # Recorded before the validator was added: the input schema the model reads must not change.
+    # Written out: a change of what the model reads here must be a choice, checked by the eval.
     model = ScriptedModel([final_answer("ok")])
     run_agent(model)
     [spec] = [spec for spec in model.calls[0]["tool_specs"] if spec["name"] == "FleetAnswer"]
@@ -31,8 +31,10 @@ def test_the_schema_sent_to_the_model_has_no_new_constraint() -> None:
         "description": "Your final answer to the user. Call this exactly once, at the end.",
         "properties": {
             "answer": {
-                "description": "The answer shown to the user, in plain text (no Markdown), in "
-                "the user's language.",
+                "description": "The complete answer, the only text the user sees: every value "
+                "and every item of a list, never only an announcement such as 'Here is the "
+                "list:'. Plain sentences, items separated by commas: no Markdown, no '**', no "
+                "line starting with '- '. In the user's language.",
                 "title": "Answer",
                 "type": "string",
             },

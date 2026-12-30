@@ -314,7 +314,6 @@ def test_a_deadline_before_the_tool_starts_leaves_the_proposal_pending(
             first = await run_fleet_agent(
                 model,
                 message="Robot 5 runs hot?",
-                history=[],
                 request=request(),
                 deadline_s=10,
                 session_manager=manager,

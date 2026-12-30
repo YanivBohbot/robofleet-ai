@@ -44,10 +44,9 @@ def chat(client: Any, message: str) -> Any:
     return response.json()
 
 
-def ask_all(memory: Path | None, model: ScriptedModel, *questions: str, **options: Any) -> None:
-    directory = None if memory is None else str(memory)
+def ask_all(memory: Path, model: ScriptedModel, *questions: str, **options: Any) -> None:
     backend = FakeBackend(tokens=(ALICE,))
-    with agent_client(backend, model, memory_dir=directory, **options) as client:
+    with agent_client(backend, model, memory_dir=str(memory), **options) as client:
         for question in questions:
             chat(client, question)
 
@@ -256,12 +255,6 @@ def test_a_decision_gets_no_context_and_the_next_question_knows_it(
         f"decision: {ROBOT_5}, approved, work order created, at 20"
         in (last_message(model.calls[-1])[1])
     )
-
-
-def test_nothing_is_added_when_the_memory_is_off() -> None:
-    model = ScriptedModel(live(ROBOT_5), DONE, DONE)
-    ask_all(None, model, "How is robot 5?", "And its battery?")
-    assert [notes_and_hints(call) for call in model.calls] == [(0, 0)] * 3
 
 
 def test_only_validated_values_are_rendered(tmp_path: Path) -> None:
