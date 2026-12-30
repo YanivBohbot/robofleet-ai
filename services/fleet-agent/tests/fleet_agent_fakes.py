@@ -92,6 +92,11 @@ def final_answer(answer: str, *, refused: bool = False) -> Block:
     return tool_call("FleetAnswer", {"answer": answer, "refused": refused})
 
 
+# Last in a response: the model reached its output-token limit there, so a tool call before it has
+# only the first half of its JSON.
+CUT_AT_TOKEN_LIMIT: Block = {"cut": True}
+
+
 class ScriptedModel(Model):
     """Replays one scripted response (a list of blocks) per model call."""
 
@@ -156,9 +161,11 @@ class ScriptedModel(Model):
                 raise self.error
             if not self.responses:
                 raise AssertionError("the scripted model has no response left")
-            blocks = self.responses.pop(0)
+            response = self.responses.pop(0)
         finally:
             self.in_flight -= 1
+        is_cut = CUT_AT_TOKEN_LIMIT in response
+        blocks = [block for block in response if block != CUT_AT_TOKEN_LIMIT]
         yield {"messageStart": {"role": "assistant"}}
         has_tool = False
         for number, block in enumerate(blocks):
@@ -172,12 +179,15 @@ class ScriptedModel(Model):
                     }
                 }
                 arguments = json.dumps(call["input"])
+                if is_cut:
+                    arguments = arguments[: len(arguments) // 2]
                 yield {"contentBlockDelta": {"delta": {"toolUse": {"input": arguments}}}}
             else:
                 yield {"contentBlockStart": {"start": {}}}
                 yield {"contentBlockDelta": {"delta": {"text": block["text"]}}}
             yield {"contentBlockStop": {}}
-        yield {"messageStop": {"stopReason": "tool_use" if has_tool else "end_turn"}}
+        stop_reason = "max_tokens" if is_cut else "tool_use" if has_tool else "end_turn"
+        yield {"messageStop": {"stopReason": stop_reason}}
         input_tokens, output_tokens = self.usage
         yield {
             "metadata": {

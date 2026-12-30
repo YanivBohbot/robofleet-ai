@@ -463,6 +463,7 @@ def test_a_decision_can_be_made_again_when_the_restore_never_happened(
         ("approve", True, False, "approved_not_saved"),
         ("reject", False, False, "rejected"),
         ("approve", False, True, "approved_after_error"),
+        ("approve", True, True, "approved_not_saved_after_error"),
         ("reject", False, True, "rejected_after_error"),
     ],
 )
@@ -479,5 +480,7 @@ def test_the_request_log_names_the_applied_decision(
         proposal = alice.propose()
         if model_fails:
             model.error = EndpointConnectionError(endpoint_url="https://bedrock")
-        assert alice.decide(proposal, decision).status_code == 200
+        response = alice.decide(proposal, decision)
+    assert response.status_code == 200
+    assert response.json()["tools_used"] == ([] if store_down else ["propose_maintenance"])
     assert [line["outcome"] for line in request_log(logs)] == [label]

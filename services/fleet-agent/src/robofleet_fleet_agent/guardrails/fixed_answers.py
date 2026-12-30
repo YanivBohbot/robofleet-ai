@@ -89,7 +89,7 @@ def approval_needed_answer(message: str) -> str:
     return APPROVAL_NEEDED_ANSWERS[detect_language(message)]
 
 
-# Used when the run failed AFTER the decision was applied (ADR-0020): the decision stands, so the
+# Used when the run did not finish AFTER the decision was applied (ADR-0020): it stands, so the
 # approve route still answers 200 with `decision_outcome`, and this text instead of the model's.
 DECISION_ANSWERS = {
     ("en", True): "The maintenance work order is approved and recorded.",
