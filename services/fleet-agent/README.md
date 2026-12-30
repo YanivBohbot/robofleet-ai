@@ -81,7 +81,7 @@ curl -sN -X POST http://127.0.0.1:8100/assistant/v1/chat/stream \
 docker build -f services/fleet-agent/Dockerfile -t robofleet/fleet-agent:dev .   # from the repository root
 ```
 
-One image for the three commands: `robofleet-fleet-agent` (default), `robofleet-fleet-agent-db` and `robofleet-fleet-agent-mongo-db`. It runs as uid 10001 and ships the Node.js binary and the pinned `mongodb-mcp-server`, at the path `tools/mcp/mongodb.py` computes from the source tree (`/app/services/fleet-agent/mcp-servers/mongodb/node_modules/...`). `FLEET_AGENT_MEMORY_DIR` defaults to `/var/lib/fleet-agent/memory` in the image (writable by uid 10001; a volume in the cluster). Outside a Kubernetes pod the agent binds 127.0.0.1 and accepts only loopback plain-HTTP URLs, so in a plain `docker run` container `/health` answers from inside it only (`docker exec <container> python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8100/health').read())"`).
+One image for the three commands: `robofleet-fleet-agent` (default), `robofleet-fleet-agent-db` and `robofleet-fleet-agent-mongo-db`. It runs as uid 10001 and ships the Node.js binary and the pinned `mongodb-mcp-server`, at the path `tools/incident_notes/mongodb.py` computes from the source tree (`/app/services/fleet-agent/mcp-servers/mongodb/node_modules/...`). `FLEET_AGENT_MEMORY_DIR` defaults to `/var/lib/fleet-agent/memory` in the image (writable by uid 10001; a volume in the cluster). Outside a Kubernetes pod the agent binds 127.0.0.1 and accepts only loopback plain-HTTP URLs, so in a plain `docker run` container `/health` answers from inside it only (`docker exec <container> python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8100/health').read())"`).
 
 ### In-cluster mode (Kubernetes step K6, ADR-0021)
 
@@ -141,7 +141,7 @@ AWS credentials never go in `.env`. A bad value stops the start with exit code 2
 
 The maintenance table lives in the agent's **own schema** `fleet_agent` (single writer per store, constraint 4). In dev it shares the compose PostgreSQL instance, **not its user**:
 
-- `robofleet-fleet-agent-db` connects as the schema owner (`FLEET_AGENT_DB_ADMIN_URL`), applies the migration and seed, and creates or updates the login role **`fleet_agent_reader`** (`postgres_setup/reader_role.py`): no superuser or other attribute, `USAGE` on schema `fleet_agent`, `SELECT` on `fleet_agent.maintenance_event`, nothing else, and `default_transaction_read_only=on` as its default. The password is hashed (SCRAM-SHA-256) on the client, so the SQL text never carries it.
+- `robofleet-fleet-agent-db` connects as the schema owner (`FLEET_AGENT_DB_ADMIN_URL`), applies the migration and seed, and creates or updates the login role **`fleet_agent_reader`** (`database_setup/postgres/reader_role.py`): no superuser or other attribute, `USAGE` on schema `fleet_agent`, `SELECT` on `fleet_agent.maintenance_event`, nothing else, and `default_transaction_read_only=on` as its default. The password is hashed (SCRAM-SHA-256) on the client, so the SQL text never carries it.
 - The service connects as that role (`FLEET_AGENT_DATABASE_URL`; the settings refuse any other user, checked as libpq reads the URL, so `?user=robofleet` cannot override it). Before each query the store also checks `SELECT current_user, rolsuper` on the live connection and reads nothing unless it is `fleet_agent_reader` and not a superuser. It cannot write (even after `SET default_transaction_read_only = off`, it has no INSERT/UPDATE/DELETE privilege), cannot create tables, and cannot read the backend's `identity` or `fleet` schemas. The integration tests prove each of these.
 - The query is one fixed parameterized `SELECT` with a 2 s statement timeout, and `robot_id` is validated before any query.
 
@@ -199,13 +199,13 @@ POST /assistant/v1/chat/approve   {"interrupt_id": "<from needs_approval>", "dec
 ## Memory
 
 The agent remembers each user's conversation on the server (ADR-0019), with the pattern of the Strands docs ("Session Management") as it is: `SnapshotSessionManager(session_id, storage=LocalFileStorage(FLEET_AGENT_MEMORY_DIR))` given to the `Agent`, plus a `ContextManager` that keeps the 20 most recent messages. Strands restores the user's last snapshot when the agent is built and saves it after each answer.
-- The session id is a hash of the user id the backend gives for the token (`memory/session_ids.py`): the client never chooses it, so a user cannot read another user's memory.
+- The session id is a hash of the user id the backend gives for the token (`memory/conversation_memory.py`): the client never chooses it, so a user cannot read another user's memory.
 - The request may still carry a `history` field (the dashboard sends it): it is never read, so a client cannot forge earlier turns.
 - What a question re-sends is bounded: the user's very first message and the 20 most recent ones (about 3 questions with their tool calls and results), 23 messages at most in a long run. Older messages are removed before each model call, so they can also disappear during a question.
-- Old answers are not current facts: once something is remembered, each new question goes to the model with a note, `CURRENT_FACTS_NOTE` (`context/turn_context.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16). Since 2026-12-25 the official `ContextInjector` plugin adds it, and Nova sees it on the first model call of the question only. `r01`/`r02` passed live on 2026-12-27 ([Eval](#eval)).
+- Old answers are not current facts: once something is remembered, each new question goes to the model with a note, `CURRENT_FACTS_NOTE` (`agent/turn_context.py`), asking for new tool calls. Without it, Nova Lite answered a repeated live-state question by copying its remembered answer (eval cases `r01`/`r02`, 2026-12-16). Since 2026-12-25 the official `ContextInjector` plugin adds it, and Nova sees it on the first model call of the question only. `r01`/`r02` passed live on 2026-12-27 ([Eval](#eval)).
 - Kept steps: the system prompt is set again from code after the restore (the snapshot stores it too), an unanswered question left by a failed run is dropped, a short assistant message is added after a last tool result (ARCHITECTURE.md, section 4.5), and an unreadable snapshot is deleted (warning logged) so the user starts afresh.
 - One lock per user: the Strands docs say the built-in managers "take no distributed lock" and two live agents on one session "overwrite each other's turns".
-- The agent also has a state, `FleetState` (`context/agent_state.py`): the last 3 robots looked up, the last site, the last maintenance watchlist, the window of the last trend, the last decision on a proposal, and the display preferences. Only our tools write it. This memory saves it with the messages, and the model gets a short summary next to each new question, as hints: "and its battery?" then has a robot to refer to. Details: [ARCHITECTURE.md](ARCHITECTURE.md), sections 4.13 and 4.14.
+- The agent also has a state, `FleetState` (`memory/agent_state.py`): the last 3 robots looked up, the last site, the last maintenance watchlist, the window of the last trend, the last decision on a proposal, and the display preferences. Only our tools write it. This memory saves it with the messages, and the model gets a short summary next to each new question, as hints: "and its battery?" then has a robot to refer to. Details: [ARCHITECTURE.md](ARCHITECTURE.md), sections 4.13 and 4.14.
 - **Display preferences** ([ADR-0024](../../docs/architecture/adr/0024-user-display-preferences.md)): "réponds plus court à partir de maintenant" or "answer in English from now on" is saved and applied to every later answer; "remets les réponses normales" resets it. The length (`short`, `normal`, `detailed`) and the language (`auto`, `fr`, `en`) of the answers, nothing else. A phrase the check does not know is not saved. The fixed answers (refusals, limits) keep the language of the message. Details: [ARCHITECTURE.md](ARCHITECTURE.md), section 4.15. **Pending: a live check.**
 - The files are plain JSON on the local disk, never purged automatically. To forget everyone, delete the directory. To forget one user, delete both `session/u2-<hash>` and, if it exists, `session/u-<hash>` (the same hash, from before 2026-12-25). There is no "forget me" endpoint and no conversation id: one conversation per user.
 - **Upgrade of 2026-12-25:** every user starts again once, with an empty conversation, state, display preferences and no pending proposal. The old `session/u-...` folders are no longer read. They stay on the disk so that you can go back to the previous version (its old pending proposals can then be approved again); delete them by hand when you no longer need that. In Kubernetes they are on the agent's memory volume.
@@ -217,11 +217,11 @@ With `FLEET_AGENT_MONGO_MCP_URL` set, the app starts the official [MongoDB MCP s
 - `count`: the cheapest answer to "how many";
 - `collection-schema`: the field types (from the validator). The fields to filter on and their allowed values come from us: the prompt note and `describe_filter_fields`.
 
-**Why so little code** (`tools/mcp/mongodb.py`, `hooks/mcp_result_wrapper.py`): least privilege is enforced where it cannot be bypassed, not re-implemented in Python.
+**Why so little code** (`tools/incident_notes/mongodb.py`, `tools/incident_notes/mcp_result_wrapper.py`): least privilege is enforced where it cannot be bypassed, not re-implemented in Python.
 - MongoDB: the user `fleet_agent_mcp_reader` has only the role `read` on the `fleet_agent` database (no writes, so even an aggregation with `$out` or `$merge` would be refused; no other database), and `mongod` runs with `--noscripting`.
 - The server: read-only mode; every other tool disabled; server-side JavaScript off; a 3 s timeout; at most 20 documents or 64 KiB per query; telemetry off; logs to the null device. The child gets only these variables, never our secrets.
 - Strands, as documented: `MCPClient` + `stdio_client`, `tool_filters={"allowed": [the three names]}`, `prefix="mongo"`. The session is opened in the FastAPI lifespan and closed at shutdown.
-- Our code: one hook that wraps every MCP result as `<tool_data>` (escaped, capped, untrusted note), the tool guard's allow-list, and `describe_filter_fields`, which names the fields a search may filter on. The rest is for a server that dies, which Strands does not handle over stdio: `tools/mcp/server.py` (its life), `tools/mcp/stdio_transport.py` (a start that can be aborted) and `middleware/mcp_restart.py`.
+- Our code: one hook that wraps every MCP result as `<tool_data>` (escaped, capped, untrusted note), the tool guard's allow-list, and `describe_filter_fields`, which names the fields a search may filter on. The rest is for a server that dies, which Strands does not handle over stdio: `tools/incident_notes/mcp_server.py` (its life), `tools/incident_notes/stdio_transport.py` (a start that can be aborted) and `tools/incident_notes/mcp_restart.py`.
 
 **If the server dies**, the next `mongo_` call restarts it (about 2 s) and runs again; the log has one `mcp server restart` line. A server that keeps dying is restarted at most once every 30 s; in between, the model is told that the source is unavailable and answers with its other tools. Details: [ARCHITECTURE.md](ARCHITECTURE.md), section 4.12.
 
@@ -303,54 +303,60 @@ Unit tests drive the real Strands `Agent` with a scripted `Model` subclass (`tes
 
 ```
 src/robofleet_fleet_agent/
-  main.py                  entry point: logging, tracing refusal, settings, uvicorn on 127.0.0.1 (0.0.0.0 in-cluster)
-  config/                  settings.py (FLEET_AGENT_*), setup_settings.py (the two setup commands),
-                           connection_urls.py (URL checks), store_roles.py, tracing_guard.py,
-                           json_logs.py (JSON lines + correlation_id)
-  api/                     __init__.py (the folder map), app.py (the routes, the error handlers),
-                           resources.py (the long-lived objects), request_log.py (one log line
-                           per request, errors to HTTP answers)
+  main.py                  starts the service: logging, tracing refusal, settings, uvicorn on
+                           127.0.0.1 (0.0.0.0 in-cluster)
+  api/                     receives the question, sends the answer: app.py (the routes, the error
+                           handlers), resources.py (the long-lived objects, built at startup)
     routes/                question.py (POST /chat), streamed_question.py (POST /chat/stream, SSE)
                            and live_run.py (its link with the run), decision.py
-                           (POST /chat/approve), shared_steps.py (deadline, budget, slot)
+                           (POST /chat/approve), shared_steps.py (errors to HTTP answers and the
+                           log line, deadline, budget, slot)
     security/              access_check (token, who asks and their role, from the backend),
                            bearer_token (token shape), rate_limits
-    contract/              schemas, request_body (413/422), responses (200 bodies), problems (RFC 9457), error_mapping (exceptions -> HTTP),
-                           stream_events (the allow-listed SSE events)
-  guardrails/              refusal.py (pre-model control-request check), fixed_answers.py,
-                           preference_request.py (does the message ask to change the display?)
-  agents/                  build_agent.py (assembles the Strands Agent), run_agent.py (runs
-                           it: a question or a decision), answer.py
-                           (FleetAnswer, a result read as an answer), approval_state.py
-                           (pending proposals, through the public snapshot API)
-  models/                  bedrock.py (BedrockModel, credentials check)
-  prompts/                 fleet_assistant.md (system prompt), loader.py
-  tools/                   registry.py (the allow-list), validation.py
+    contract/              schemas, request_body (413/422), responses (200 bodies), problems
+                           (RFC 9457), error_mapping (exceptions -> HTTP), stream_events (the
+                           allow-listed SSE events)
+  agent/                   builds and runs the agent: build_agent.py (assembles the Strands Agent),
+                           run_agent.py (runs it: a question or a decision), answer.py
+                           (FleetAnswer, a result read as an answer), pending_proposals.py
+                           (through the public snapshot API), instructions.md (the system prompt)
+                           and instructions.py (it, plus the notes of the tools), model.py
+                           (BedrockModel, retries, credentials check), limits.py (turns, tokens,
+                           deadline), turn_context.py (the note and the hints added to a new
+                           question, ContextInjector), display_preferences.py (the saved
+                           preferences, in the system prompt)
+  tools/                   what the agent can do. For every subject: registry.py (the allow-list),
+                           fleet_request.py (the caller's token and the data sources of one
+                           request), data_sources.py (what each source offers, how it fails),
+                           tool_data.py (<tool_data> wrapping), failed_calls.py (middleware around
+                           a tool call: maps backend errors, one retry). A hook can also change a
+                           result or ask for a retry, but its retry fires the Before/After hooks
+                           again; middleware retries inside one hook pair
     backend/               fleet_live, robot_registry, fleet_health, backend_client, records,
                            robot_access (caller check of the SQL and Kafka tools)
-    sql/                   maintenance_history (tool), maintenance_store (fixed query),
+    telemetry/             telemetry_trends (tool), kafka_reader, trend_math
+    maintenance/           maintenance_history (tool), maintenance_store (fixed query),
                            propose_maintenance (interrupt tool), work_order_store (INSERT only)
-    kafka/                 telemetry_trends (tool), kafka_reader, trend_math
-    state/                 user_preference (tool: the user's own display preferences)
-    mcp/                   mongodb.py (the official MongoDB MCP server's configuration), server.py
-                           (its life: start, health check, restart, stop), stdio_transport.py
-  context/                 display_preferences.py (the saved preferences, in the system prompt),
-                           tool_data.py (<tool_data> wrapping), conversation.py, request_context.py,
-                           agent_state.py (FleetState, kept in agent.state), turn_context.py (the note
-                           and the hints added to a new question, ContextInjector)
-  hooks/                   tool_guard.py (allow-list + budget), audit_log.py,
-                           mcp_result_wrapper.py (MCP results -> <tool_data>),
-                           model_calls.py (one log line per model call: ms, tokens, no text)
-  middleware/              backend_errors.py (wraps a tool call: maps backend errors, one retry).
-                           A hook can also change a result or ask for a retry, but its retry fires
-                           the Before/After hooks again; middleware retries inside one hook pair.
-                           mcp_restart.py (a dead MCP server: restart it, call once more)
-  memory/                  conversation_memory.py (SnapshotSessionManager + LocalFileStorage,
-                           per-user lock), session_ids.py
-  mongo_setup/             apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents
-  resilience/              retry.py (botocore + Strands retries), limits.py (turns, tokens, deadline)
-  postgres_setup/          apply.py (robofleet-fleet-agent-db), reader_role.py, writer_role.py,
+    incident_notes/        mongodb.py (the official MongoDB MCP server's configuration),
+                           mcp_server.py (its life: start, health check, restart, stop),
+                           stdio_transport.py, mcp_restart.py (a dead server: restart it, call once
+                           more), mcp_result_wrapper.py (its results -> <tool_data>)
+    preferences/           user_preference (tool: the user's own display preferences)
+  safety/                  what is refused or checked: refusal.py (control orders, before the
+                           model), tool_guard.py (allow-list + budget), preference_request.py (does
+                           the message ask to change the display?), fixed_answers.py
+  memory/                  what the agent remembers of each user: conversation_memory.py
+                           (SnapshotSessionManager + LocalFileStorage, per-user lock, how much goes
+                           to the model), agent_state.py (FleetState, kept in agent.state)
+  monitoring/              the logs, without any text: request_log.py, tool_calls.py, model_calls.py
+  config/                  the settings and what every folder shares: settings.py (FLEET_AGENT_*),
+                           setup_settings.py (the two setup commands), connection_urls.py (URL
+                           checks), store_roles.py, id_formats.py, tracing_guard.py, json_logs.py
+                           (JSON lines + correlation_id)
+  database_setup/          prepares the databases
+    postgres/              apply.py (robofleet-fleet-agent-db), reader_role.py, writer_role.py,
                            migrations/, seed/
+    mongodb/               apply.py (robofleet-fleet-agent-mongo-db), collections, demo_documents
   evals/                   runner.py (asks every case), dashboard_client.py (HTTP, streaming),
                            graders.py (passed or not), claims.py (what an answer says),
                            agent_log.py (the agent's configuration and usage), result.py (JSON

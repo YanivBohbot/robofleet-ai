@@ -1,1 +1,1 @@
-"""Configuration: environment settings, the setup commands' settings, URL checks, JSON logs."""
+"""The settings, and the names and formats that every folder shares."""

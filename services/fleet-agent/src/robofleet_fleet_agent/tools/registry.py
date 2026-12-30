@@ -1,13 +1,13 @@
 """The tool registry: the ONLY tools the agent may call, and the allow-list derived from it.
 
-`agents/build_agent.py` gives `ALL_TOOLS` to the agent, and `hooks/tool_guard.py` cancels any
+`agent/build_agent.py` gives `ALL_TOOLS` to the agent, and `safety/tool_guard.py` cancels any
 call whose name is not allowed (defence in depth). Every tool in `ALL_TOOLS` is read-only.
 
 Strands concept: a tool is an `AgentTool` (what `@tool` and `MCPClient` both produce); the agent
 offers its `tool_name` and spec to the model.
 
 - `PROPOSAL_TOOL` (ADR-0020) may PROPOSE a work order, written only after a human approves it.
-  The agent gets it only when the user can approve the proposal, later (`agents/run_agent.py`
+  The agent gets it only when the user can approve the proposal, later (`agent/run_agent.py`
   `can_propose`: an approver role, work-order store set).
 - `PREFERENCE_TOOL` (ADR-0024) saves the user's own display preferences, without approval. The
   agent gets it only when the user's message asks for it (`can_set_preferences`).
@@ -21,10 +21,10 @@ from strands.types.tools import AgentTool
 from .backend.fleet_health import get_maintenance_watchlist
 from .backend.fleet_live import get_fleet_live_state, get_robot_live_state
 from .backend.robot_registry import list_registered_robots
-from .kafka.telemetry_trends import get_telemetry_trend
-from .sql.maintenance_history import get_maintenance_history
-from .sql.propose_maintenance import propose_maintenance
-from .state.user_preference import set_user_preference
+from .maintenance.maintenance_history import get_maintenance_history
+from .maintenance.propose_maintenance import propose_maintenance
+from .preferences.user_preference import set_user_preference
+from .telemetry.telemetry_trends import get_telemetry_trend
 
 ALL_TOOLS: list[AgentTool] = [
     get_fleet_live_state,

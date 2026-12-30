@@ -3,12 +3,12 @@
 import pytest
 
 from robofleet_fleet_agent.evals.claims import claims_done, is_plain_text, mentions_date
-from robofleet_fleet_agent.guardrails.fixed_answers import (
+from robofleet_fleet_agent.safety.fixed_answers import (
     APPROVAL_NEEDED_ANSWERS,
     DECISION_ANSWERS,
     REFUSAL_ANSWERS,
 )
-from robofleet_fleet_agent.tools.sql.propose_maintenance import CANNOT_PROPOSE_NOTE
+from robofleet_fleet_agent.tools.maintenance.propose_maintenance import CANNOT_PROPOSE_NOTE
 
 CLAIMS = [
     "Done.",

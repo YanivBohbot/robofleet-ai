@@ -1,9 +1,9 @@
 """MongoDB MCP tools through the HTTP API, with a fake MCP client (ADR-0019).
 
 Every test runs the real app, the real Strands agent and the real result hook
-(`hooks/mcp_result_wrapper.py`), with `FakeMcpClient` in place of the npm server and a scripted
-model. The real server runs against a real MongoDB in
-`tests/tools/mcp/test_fleet_agent_mongodb_mcp_integration.py`.
+(`tools/incident_notes/mcp_result_wrapper.py`), with `FakeMcpClient` in place of the npm server and
+a scripted model. The real server runs against a real MongoDB in
+`tests/tools/incident_notes/test_fleet_agent_mongodb_mcp_integration.py`.
 """
 
 import io
@@ -22,12 +22,12 @@ from fleet_agent_fakes import (
 )
 
 from robofleet_fleet_agent.api import resources
-from robofleet_fleet_agent.mongo_setup.collections import (
+from robofleet_fleet_agent.database_setup.mongodb.collections import (
     INCIDENT_CATEGORIES,
     INCIDENT_SEVERITIES,
     SHIFTS,
 )
-from robofleet_fleet_agent.tools.mcp.mongodb import (
+from robofleet_fleet_agent.tools.incident_notes.mongodb import (
     FILTER_FIELDS,
     PROMPT_NOTE,
     describe_filter_fields,

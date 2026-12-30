@@ -16,7 +16,7 @@ CLAUDE.md says that AI tools are read-only by default. The one tool that writes,
 
 1. **One tool, `set_user_preference`, writes without approval.** It writes to the caller's own state only (`FleetState.preferences`), never to fleet data.
 2. **Closed values, display only.** `answer_length`: `short`, `normal`, `detailed`. `language`: `auto`, `fr`, `en`. They select fixed sentences in the system prompt. No refusal, tool, access check or approval reads them.
-3. **Code decides when, the model only decides the value.** `guardrails/preference_request.py`, a deterministic French and English check, reads the user's current message and says which fields it asks about.
+3. **Code decides when, the model only decides the value.** `safety/preference_request.py`, a deterministic French and English check, reads the user's current message and says which fields it asks about.
    - None: the tool is not in the model's list, and the tool guard cancels a forced call.
    - Some: the tool is offered, and writes only these fields.
 4. **Never without the memory, never while a maintenance decision is applied.**

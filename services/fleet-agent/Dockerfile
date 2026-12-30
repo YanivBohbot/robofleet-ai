@@ -4,7 +4,7 @@
 # One image, three commands: robofleet-fleet-agent (default), robofleet-fleet-agent-db and
 # robofleet-fleet-agent-mongo-db (the Kubernetes Jobs override the command).
 #
-# Layout contract: tools/mcp/mongodb.py computes the MongoDB MCP server's path from its own file,
+# Layout contract: tools/incident_notes/mongodb.py computes the MongoDB MCP server's path from its own file,
 # parents[4] / "mcp-servers/mongodb/node_modules/mongodb-mcp-server/dist/esm/index.js". The image
 # keeps the source tree at /app/services/fleet-agent (editable install) and puts a real (not
 # symlinked) node_modules next to it, so that path resolves. It also ships the Node.js binary.

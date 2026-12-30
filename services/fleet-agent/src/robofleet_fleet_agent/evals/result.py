@@ -15,10 +15,10 @@ from typing import Any
 
 from strands.tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
 
-from ..agents.answer import FleetAnswer
-from ..agents.build_agent import system_prompt
-from ..context.turn_context import CURRENT_FACTS_NOTE
-from ..tools.mcp.mongodb import ALLOWED_TOOLS, FILTER_FIELDS, SERVER_ENTRY
+from ..agent.answer import FleetAnswer
+from ..agent.instructions import system_prompt
+from ..agent.turn_context import CURRENT_FACTS_NOTE
+from ..tools.incident_notes.mongodb import ALLOWED_TOOLS, FILTER_FIELDS, SERVER_ENTRY
 from ..tools.registry import ALL_TOOLS, PREFERENCE_TOOL, PROPOSAL_TOOL
 
 FORMAT = 1  # change it when a field changes its meaning or goes away

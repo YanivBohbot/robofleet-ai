@@ -13,6 +13,8 @@ Strands concept: the SDK's exception types (`strands/types/exceptions.py`), such
 - A pending proposal is 409, the agent's deadline 504.
 """
 
+import math
+
 from botocore.exceptions import BotoCoreError, ClientError
 from strands.types.exceptions import (
     ContextWindowOverflowException,
@@ -23,10 +25,9 @@ from strands.types.exceptions import (
     StructuredOutputException,
 )
 
-from ...agents.approval_state import ApprovalPendingError
-from ...agents.run_agent import AgentDeadlineExceededError
-from ...tools.backend.backend_client import BackendAuthError, BackendError, BackendForbiddenError
-from ..security.rate_limits import retry_after_header
+from ...agent.pending_proposals import ApprovalPendingError
+from ...agent.run_agent import AgentDeadlineExceededError
+from ...tools.data_sources import BackendAuthError, BackendError, BackendForbiddenError
 from .problems import Problem
 from .responses import needs_approval
 
@@ -61,6 +62,11 @@ def too_many(wait_s: float, outcome: str) -> Problem:
         outcome=outcome,
         headers={"Retry-After": retry_after_header(wait_s)},
     )
+
+
+def retry_after_header(seconds: float) -> str:
+    """The `Retry-After` value: whole seconds, at least 1."""
+    return str(max(1, math.ceil(seconds)))
 
 
 def backend_problem(
@@ -100,7 +106,7 @@ def agent_run_problem(error: Exception) -> Problem:
         return backend_problem(error, refused_outcome="token_refused_during_run")
     if isinstance(error, (StorageError, SnapshotException)):
         # The memory could not be read (while the agent was built) or saved (after the run).
-        # An unreadable snapshot at restore is already reset in `agents/build_agent.py`;
+        # An unreadable snapshot at restore is already reset in `agent/build_agent.py`;
         # what reaches here is a storage failure, or a snapshot that could not be written.
         return Problem(
             503,

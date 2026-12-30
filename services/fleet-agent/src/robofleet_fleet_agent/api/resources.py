@@ -18,19 +18,19 @@ import httpx
 from strands.models import Model
 from strands.types.tools import AgentTool
 
+from ..agent.model import aws_credentials_available, build_bedrock_model
 from ..config.json_logs import get_logger
 from ..config.settings import FleetAgentSettings
-from ..context.request_context import FleetRequest
 from ..memory.conversation_memory import ConversationMemory
-from ..memory.session_ids import user_hash
-from ..models.bedrock import aws_credentials_available, build_bedrock_model
 from ..tools.backend.backend_client import BackendClient, create_http_client
-from ..tools.kafka.kafka_reader import KafkaTelemetryReader, TelemetrySource
-from ..tools.mcp.mongodb import describe_filter_fields, mongodb_server
-from ..tools.mcp.server import McpServer
+from ..tools.data_sources import MaintenanceStore, TelemetrySource, WorkOrderStore
+from ..tools.fleet_request import FleetRequest
+from ..tools.incident_notes.mcp_server import McpServer
+from ..tools.incident_notes.mongodb import describe_filter_fields, mongodb_server
+from ..tools.maintenance.maintenance_store import PostgresMaintenanceStore
+from ..tools.maintenance.work_order_store import PostgresWorkOrderStore, user_hash
 from ..tools.registry import allowed_tool_names
-from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
-from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
+from ..tools.telemetry.kafka_reader import KafkaTelemetryReader
 from .security.rate_limits import RateLimiter
 
 ModelFactory = Callable[[], Model | None]  # tests return a scripted model, or None
@@ -136,7 +136,7 @@ def _bedrock_model(settings: FleetAgentSettings) -> Model | None:
 
 
 def _log_ready(settings: FleetAgentSettings, resources: Resources, memory_dir: str) -> None:
-    # Every tool a run may get; the writing ones only under conditions (`agents/run_agent.py`).
+    # Every tool a run may get; the writing ones only under conditions (`agent/run_agent.py`).
     tools = allowed_tool_names(
         resources.mcp_tools, propose=resources.work_orders is not None, preferences=True
     )

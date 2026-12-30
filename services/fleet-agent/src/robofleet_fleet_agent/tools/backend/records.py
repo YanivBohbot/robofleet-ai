@@ -4,7 +4,7 @@ The first defense of the API tools against untrusted data. Each field
 of openapi `RobotLiveState` and `Robot` that the model may see is copied only if it has the
 expected format (robot_id pattern, enums, UUID, ASCII ids, RFC 3339 timestamps, finite numbers).
 A value that does not match becomes `null` and its name is listed in `invalid_fields`, so free
-text from a robot never reaches the model. Unknown fields are dropped. `context/tool_data.py`
+text from a robot never reaches the model. Unknown fields are dropped. `tools/tool_data.py`
 then wraps the result in `<tool_data>`.
 
 `fleet_summary` computes counts, the lowest battery and the highest temperature in code, so the
@@ -18,10 +18,8 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from ..validation import ROBOT_ID_PATTERN
+from ...config.id_formats import ASCII_ID_PATTERN, ROBOT_ID_PATTERN
 
-# openapi SiteId / RobotModel.
-ASCII_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9.+_-]{1,32}$")
 SERIAL_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 UUID_PATTERN = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")

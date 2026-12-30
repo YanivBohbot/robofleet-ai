@@ -75,8 +75,8 @@ class FleetAgentSettings(BaseSettings):
     max_concurrent_runs: int = Field(default=4, ge=1, le=64)
 
     # --- Data sources of the SQL and Kafka tools -----------------------------------------------
-    # The agent's own schema `fleet_agent` (its single writer is `postgres_setup/apply.py`). The
-    # URL must log in as the read-only role `fleet_agent_reader`, never as the database owner.
+    # The agent's own schema `fleet_agent` (prepared by `database_setup/postgres/`). The URL must
+    # log in as the read-only role `fleet_agent_reader`, never as the database owner.
     # Unset: the SQL tool answers "not configured". SecretStr: it holds a password, never logged.
     database_url: SecretStr | None = None
     # The maintenance copilot (ADR-0020): where an APPROVED work order is inserted. The URL must

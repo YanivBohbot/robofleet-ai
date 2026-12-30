@@ -2,11 +2,8 @@
 
 import pytest
 
-from robofleet_fleet_agent.api.security.rate_limits import (
-    RateLimiter,
-    caller_key,
-    retry_after_header,
-)
+from robofleet_fleet_agent.api.contract.error_mapping import retry_after_header
+from robofleet_fleet_agent.api.security.rate_limits import RateLimiter, caller_key
 
 
 class _Clock:

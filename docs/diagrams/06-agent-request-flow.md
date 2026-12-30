@@ -88,7 +88,7 @@ flowchart TD
   - 403: the token is valid but the backend refuses its role (6).
   - 503: backend down (6, 16), no AWS credentials (9), a Bedrock or model error during the run (14, 18).
   - 504: the 30 s deadline, which starts at step 3, or the agent's own deadline 2 s before it.
-  - 500: any unexpected error, with a generic body (`api/request_log.py`).
+  - 500: any unexpected error, with a generic body (`respond_and_log`, `api/routes/shared_steps.py`).
   - uvicorn also answers a plain-text 503 by itself past 32 open connections (`main.py`); this is not drawn.
 - **200 answers that are not normal answers:**
   - the pre-check refusal (8), `refused=true`, with no Bedrock call and no cost;
@@ -97,7 +97,7 @@ flowchart TD
 - **Soft stops inside the run** (the model gets an error result and the run goes on):
   - a tool outside the allow-list, or past the 6-call budget, is cancelled by `ToolGuard` with `BeforeToolCallEvent.cancel_tool` (15);
   - a robot the caller may not see (403) or that does not exist (404): the SQL or Kafka tool reads nothing (16);
-  - a network error, a timeout or a 5xx of the backend is tried once more for a read-only tool, and stops the run only if it fails again (16; not drawn, `middleware/backend_errors.py`);
+  - a network error, a timeout or a 5xx of the backend is tried once more for a read-only tool, and stops the run only if it fails again (16; not drawn, `tools/failed_calls.py`);
   - a database or Kafka outage: the tool answers "unavailable right now" as data (16).
 - **Order note:** this order comes from the code. The per-token limit (2) runs before the body is read and before the deadline. The memory (11) is restored when step 13 builds the agent, once the user's turn and the slot (12) are taken.
 
@@ -106,15 +106,15 @@ flowchart TD
 Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganizations of 2026-12-16 and 2026-12-30):
 
 - [`api/routes/question.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/question.py): the order of the steps, `answer_question`; [`api/routes/shared_steps.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/shared_steps.py): the deadline, the budget, the slot; [`api/security/access_check.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/access_check.py): `check_token`, `check_user`; [`api/contract/error_mapping.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
-- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py): the route; [`api/request_log.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/request_log.py): generic 500, the log line; [`api/resources.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/resources.py): AWS credentials at startup
+- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py): the route; [`monitoring/request_log.py`](../../services/fleet-agent/src/robofleet_fleet_agent/monitoring/request_log.py): the log line; [`api/resources.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/resources.py): AWS credentials at startup
 - [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py)
 - [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py): default limits (10, 120, 60 per minute; 4 runs)
-- [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py): `is_control_request`
-- [`context/conversation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/conversation.py), [`context/request_context.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/request_context.py), [`context/tool_data.py`](../../services/fleet-agent/src/robofleet_fleet_agent/context/tool_data.py)
-- [`agents/run_agent.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/run_agent.py), [`agents/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/answer.py)
-- [`models/bedrock.py`](../../services/fleet-agent/src/robofleet_fleet_agent/models/bedrock.py), [`resilience/limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/resilience/limits.py), [`resilience/retry.py`](../../services/fleet-agent/src/robofleet_fleet_agent/resilience/retry.py)
-- [`hooks/tool_guard.py`](../../services/fleet-agent/src/robofleet_fleet_agent/hooks/tool_guard.py), [`hooks/audit_log.py`](../../services/fleet-agent/src/robofleet_fleet_agent/hooks/audit_log.py)
-- [`tools/backend/robot_access.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`middleware/backend_errors.py`](../../services/fleet-agent/src/robofleet_fleet_agent/middleware/backend_errors.py) (since 2026-12-25; it replaced `tools/backend/backend_failure.py`), [`tools/validation.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/validation.py)
+- [`safety/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/safety/refusal.py): `is_control_request`
+- [`memory/conversation_memory.py`](../../services/fleet-agent/src/robofleet_fleet_agent/memory/conversation_memory.py), [`tools/fleet_request.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/fleet_request.py), [`tools/tool_data.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/tool_data.py)
+- [`agent/run_agent.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/run_agent.py), [`agent/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/answer.py)
+- [`agent/model.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/model.py), [`agent/limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agent/limits.py)
+- [`safety/tool_guard.py`](../../services/fleet-agent/src/robofleet_fleet_agent/safety/tool_guard.py), [`monitoring/tool_calls.py`](../../services/fleet-agent/src/robofleet_fleet_agent/monitoring/tool_calls.py)
+- [`tools/backend/robot_access.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`tools/failed_calls.py`](../../services/fleet-agent/src/robofleet_fleet_agent/tools/failed_calls.py) (since 2026-12-25; it replaced `tools/backend/backend_failure.py`), [`config/id_formats.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/id_formats.py)
 - [`services/fleet-agent/ARCHITECTURE.md`](../../services/fleet-agent/ARCHITECTURE.md), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)
 
 ## Status notes

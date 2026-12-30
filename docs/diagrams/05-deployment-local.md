@@ -60,6 +60,6 @@ Also drawn in [01-system-overview](./01-system-overview.md) but left out here fo
 - [infrastructure/compose/compose.yaml](../../infrastructure/compose/compose.yaml), [package.json](../../package.json) (`infra:up`, `infra:down`, `demo`)
 - [scripts/demo.mjs](../../scripts/demo.mjs)
 - [apps/frontend/vite.config.ts](../../apps/frontend/vite.config.ts), [apps/backend/src/config/env.validation.ts](../../apps/backend/src/config/env.validation.ts), [apps/backend/src/main.ts](../../apps/backend/src/main.ts)
-- [services/fleet-agent/src/robofleet_fleet_agent/main.py](../../services/fleet-agent/src/robofleet_fleet_agent/main.py), [config/settings.py](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [models/bedrock.py](../../services/fleet-agent/src/robofleet_fleet_agent/models/bedrock.py)
+- [services/fleet-agent/src/robofleet_fleet_agent/main.py](../../services/fleet-agent/src/robofleet_fleet_agent/main.py), [config/settings.py](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [agent/model.py](../../services/fleet-agent/src/robofleet_fleet_agent/agent/model.py)
 - [services/telemetry-worker/src/robofleet_telemetry_worker/health.py](../../services/telemetry-worker/src/robofleet_telemetry_worker/health.py)
 - [docs/architecture/system-design.md](../architecture/system-design.md) section 7

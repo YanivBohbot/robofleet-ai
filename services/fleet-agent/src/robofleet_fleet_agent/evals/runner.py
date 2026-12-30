@@ -19,9 +19,9 @@ from typing import Any
 
 import httpx
 
-from ..guardrails.fixed_answers import detect_language
+from ..agent.limits import MAX_TURNS
 from ..memory.conversation_memory import ConversationMemory
-from ..resilience.limits import MAX_TURNS
+from ..safety.fixed_answers import detect_language
 from .agent_log import missing_from, read_configuration, read_usage
 from .claims import is_plain_text
 from .dashboard_client import CHAT_ROUTE, DashboardClient, NoAnswerError, password_of

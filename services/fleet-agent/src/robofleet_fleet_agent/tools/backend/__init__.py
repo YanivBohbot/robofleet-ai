@@ -1,1 +1,1 @@
-"""Tools backed by the backend REST API (GET only, with the caller's own token)."""
+"""The state of the robots, read from the backend with the caller's own token."""

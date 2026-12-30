@@ -1,1 +1,1 @@
-"""Memory: server-side conversation memory with Strands session management (ADR-0019)."""
+"""What the agent remembers of each user."""

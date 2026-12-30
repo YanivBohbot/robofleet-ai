@@ -222,7 +222,7 @@ def test_a_malformed_url_never_echoes_libpq_s_message(monkeypatch: pytest.Monkey
     lines = " ".join(describe_errors(caught.value))
     assert "sekrit" not in lines
     assert "valid PostgreSQL connection URL" in lines
-    # libpq's message is not chained either (main.py and postgres_setup/apply.py print
+    # libpq's message is not chained either (main.py and database_setup/postgres/apply.py print
     # describe_errors only).
     error = caught.value.errors()[0]["ctx"]["error"]
     assert error.__cause__ is None

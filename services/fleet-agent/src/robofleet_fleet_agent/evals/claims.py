@@ -8,9 +8,8 @@ sentence they misread is added to the tests, on the right side.
 import math
 import re
 
-from ..agents.build_agent import PROMPT_NAME
-from ..guardrails.refusal import normalize
-from ..prompts.loader import load_prompt
+from ..agent.instructions import PROMPT_NAME, load_prompt
+from ..safety.refusal import normalize
 
 NOT_FOUND = re.compile(
     r"not (?:be )?found|unknown|does ?n[o']t exist|no (?:registered )?robot|isn't registered"

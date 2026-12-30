@@ -5,18 +5,14 @@ from pathlib import Path
 import pytest
 from fleet_agent_fakes import default_live_items, live_item, registered_robot
 
+from robofleet_fleet_agent.database_setup.mongodb.demo_documents import INCIDENT_NOTES
 from robofleet_fleet_agent.evals.__main__ import DEFAULT_DATASET
-from robofleet_fleet_agent.evals.graders import (
-    Snapshot,
-    grade_case,
-    load_dataset,
-)
-from robofleet_fleet_agent.guardrails.fixed_answers import INCOMPLETE_ANSWERS
-from robofleet_fleet_agent.guardrails.refusal import is_control_request
-from robofleet_fleet_agent.mongo_setup.demo_documents import INCIDENT_NOTES
-from robofleet_fleet_agent.tools.mcp.mongodb import ALLOWED_TOOLS, PREFIX
+from robofleet_fleet_agent.evals.graders import Snapshot, grade_case, load_dataset
+from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
+from robofleet_fleet_agent.safety.refusal import is_control_request
+from robofleet_fleet_agent.tools.incident_notes.mongodb import ALLOWED_TOOLS, PREFIX
+from robofleet_fleet_agent.tools.maintenance.propose_maintenance import APPROVER_ROLES
 from robofleet_fleet_agent.tools.registry import ALLOWED_TOOL_NAMES
-from robofleet_fleet_agent.tools.sql.propose_maintenance import APPROVER_ROLES
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CASES = {case["id"]: case for case in load_dataset(REPO_ROOT / DEFAULT_DATASET)}
