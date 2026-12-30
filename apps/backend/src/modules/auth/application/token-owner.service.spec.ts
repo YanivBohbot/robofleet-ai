@@ -7,7 +7,7 @@ const SIMULATOR: User = {
   id: '66666666-6666-4666-8666-666666666666',
   email: 'simulator@robofleet.local',
   passwordHash: '$argon2id$v=19$m=19456,t=2,p=1$never-returned',
-  role: 'ADMIN',
+  role: 'SIMULATOR',
 };
 
 function setup(row: User | null) {
@@ -17,7 +17,7 @@ function setup(row: User | null) {
   const tokens: Pick<AccessTokenService, 'verify'> = {
     verify: (token) =>
       token === 'good-token'
-        ? Promise.resolve({ id: SIMULATOR.id, role: 'ADMIN' })
+        ? Promise.resolve({ id: SIMULATOR.id, role: 'SIMULATOR' })
         : Promise.reject(new InvalidAccessTokenError()),
   };
   return new TokenOwnerService(tokens, users);
@@ -28,7 +28,7 @@ describe('TokenOwnerService', () => {
     const service = setup(SIMULATOR);
 
     expect(await service.ownsToken('Simulator@RoboFleet.local ', 'good-token')).toBe(true);
-    // Another ADMIN is not the simulator: the account decides, not the role.
+    // The account decides, not the role.
     expect(await service.ownsToken('admin@robofleet.local', 'good-token')).toBe(false);
   });
 

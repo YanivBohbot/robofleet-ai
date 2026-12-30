@@ -101,7 +101,7 @@ describe('missions API (e2e, real WebSocket)', () => {
           Promise.resolve({
             id: SIMULATOR_ID,
             email: 'simulator@robofleet.local',
-            role: 'ADMIN',
+            role: 'SIMULATOR',
             passwordHash: '$argon2id$never-used',
           }),
         upsert: jest.fn(),
@@ -152,7 +152,7 @@ describe('missions API (e2e, real WebSocket)', () => {
 
   /** A connected simulator that accepts every command. */
   async function connectRobots(...robotIds: string[]): Promise<RobotClient> {
-    const client = await RobotClient.connect(channelUrl, await tokenOf(SIMULATOR_ID, 'ADMIN'));
+    const client = await RobotClient.connect(channelUrl, await tokenOf(SIMULATOR_ID, 'SIMULATOR'));
     clients.push(client);
     client.answer = { result: 'ACCEPTED', reason: null };
     client.hello(...robotIds);
@@ -237,7 +237,7 @@ describe('missions API (e2e, real WebSocket)', () => {
     const { mission_id } = bodyOf(await create());
     await robot.disconnect();
 
-    const again = await RobotClient.connect(channelUrl, await tokenOf(SIMULATOR_ID, 'ADMIN'));
+    const again = await RobotClient.connect(channelUrl, await tokenOf(SIMULATOR_ID, 'SIMULATOR'));
     clients.push(again);
     again.send('hello', {
       robots: [

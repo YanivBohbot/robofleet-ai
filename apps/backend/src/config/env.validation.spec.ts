@@ -43,6 +43,25 @@ describe('validateEnv', () => {
     expect(env.ROBOT_CHANNEL_EMAIL).toBe('simulator@robofleet.local');
   });
 
+  it.each([
+    [undefined, []],
+    ['', []],
+    ['backend.robofleet.svc.cluster.local', ['backend.robofleet.svc.cluster.local']],
+    [' backend, Backend.internal. ,', ['backend', 'Backend.internal.']],
+  ])('reads BACKEND_ALLOWED_HOSTS=%s as a list of names', (value, names) => {
+    const raw = value === undefined ? VALID : { ...VALID, BACKEND_ALLOWED_HOSTS: value };
+    expect(validateEnv(raw).BACKEND_ALLOWED_HOSTS).toEqual(names);
+  });
+
+  it.each(['*', '*.example', 'http://backend', 'backend:3000', 'a b', 'ok.example,*'])(
+    'refuses BACKEND_ALLOWED_HOSTS=%s',
+    (value) => {
+      expect(problemsOf({ ...VALID, BACKEND_ALLOWED_HOSTS: value })).toEqual([
+        'BACKEND_ALLOWED_HOSTS must be a comma-separated list of host names, without scheme or port',
+      ]);
+    },
+  );
+
   it('refuses a ROBOT_CHANNEL_EMAIL that is not an email', () => {
     expect(problemsOf({ ...VALID, ROBOT_CHANNEL_EMAIL: '' })).toHaveLength(1);
     expect(problemsOf({ ...VALID, ROBOT_CHANNEL_EMAIL: '*' })).toHaveLength(1);

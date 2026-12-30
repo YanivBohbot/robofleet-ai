@@ -36,7 +36,7 @@ interface Caller {
   id: string;
   role: Role;
 }
-const SIMULATOR: Caller = { id: '11111111-1111-4111-8111-111111111111', role: 'ADMIN' };
+const SIMULATOR: Caller = { id: '11111111-1111-4111-8111-111111111111', role: 'SIMULATOR' };
 const ADMIN: Caller = { id: '22222222-2222-4222-8222-222222222222', role: 'ADMIN' };
 const OPERATOR: Caller = { id: '33333333-3333-4333-8333-333333333333', role: 'FLEET_OPERATOR' };
 const OTHER: Caller = { id: '55555555-5555-4555-8555-555555555555', role: 'FLEET_OPERATOR' };

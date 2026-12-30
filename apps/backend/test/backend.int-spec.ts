@@ -128,6 +128,19 @@ async function waitForPostgres(connectionString: string): Promise<void> {
   }
 }
 
+async function makeSimulatorAdmin(connectionString: string): Promise<void> {
+  const client = new Client({ connectionString });
+  await client.connect();
+  try {
+    const { rowCount } = await client.query(
+      "UPDATE identity.users SET role = 'ADMIN' WHERE email = 'simulator@robofleet.local'",
+    );
+    expect(rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
 async function startBackend(env: NodeJS.ProcessEnv): Promise<RunningBackend> {
   const port = await freePort();
   const child = spawn(process.execPath, [MAIN], {
@@ -208,8 +221,10 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
 
     await waitForPostgres(databaseUrl);
     await runOk([PRISMA_CLI, 'migrate', 'deploy'], { DATABASE_URL: databaseUrl });
-    // Twice: the seed must be idempotent.
+    // Twice: the seed must be idempotent. In between, the simulator gets the role it had before the
+    // SIMULATOR role existed: the second run must narrow it.
     await runOk([SEED], { DATABASE_URL: databaseUrl, ...SEED_PASSWORDS });
+    await makeSimulatorAdmin(databaseUrl);
     seedOutput = (await runOk([SEED], { DATABASE_URL: databaseUrl, ...SEED_PASSWORDS })).stdout;
 
     backend = await startBackend({
@@ -270,16 +285,16 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
       await client.connect();
       try {
         const { rows } = await client.query<{ email: string; role: string; password_hash: string }>(
-          // role is an enum (declaration order); email breaks the tie between the two ADMINs.
-          'SELECT email, role, password_hash FROM identity.users ORDER BY role, email',
+          // role is an enum: PostgreSQL sorts it in declaration order.
+          'SELECT email, role, password_hash FROM identity.users ORDER BY role',
         );
         expect(rows.map((r) => [r.email, r.role])).toEqual([
           ['admin@robofleet.local', 'ADMIN'],
-          ['simulator@robofleet.local', 'ADMIN'],
           ['fleet-operator@robofleet.local', 'FLEET_OPERATOR'],
           ['robotics-engineer@robofleet.local', 'ROBOTICS_ENGINEER'],
           ['maintenance-engineer@robofleet.local', 'MAINTENANCE_ENGINEER'],
           ['observer@robofleet.local', 'OBSERVER'],
+          ['simulator@robofleet.local', 'SIMULATOR'],
         ]);
         for (const row of rows) {
           expect(row.password_hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
@@ -433,6 +448,21 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         'rbt-sim-amr-0004',
         'rbt-sim-amr-0005',
       ]);
+    });
+
+    it('gives the simulator nothing else: 403 on reads, /auth/me and commands', async () => {
+      const calls: ['GET' | 'POST', string][] = [
+        ['GET', '/robots'],
+        ['GET', '/robots/live'],
+        ['GET', '/auth/me'],
+        ['GET', '/missions'],
+        ['POST', '/robots/rbt-sim-amr-0001/emergency-stop'],
+        ['POST', '/robots/rbt-sim-amr-0001/manual-control'],
+      ];
+      for (const [method, path] of calls) {
+        const res = await call(method, path, simulator);
+        expect({ path, status: res.status }).toEqual({ path, status: 403 });
+      }
     });
 
     it('answers a re-registration with 200 and the stored robot (same registered_at)', async () => {
@@ -689,7 +719,7 @@ describe('backend against real PostgreSQL and Redis (Testcontainers)', () => {
         await database.end();
       });
 
-      it('refuses another ADMIN account before the upgrade', async () => {
+      it('refuses an ADMIN account before the upgrade', async () => {
         const refused = await RobotClient.refused(channelUrl(), {
           authorization: `Bearer ${admin}`,
         });

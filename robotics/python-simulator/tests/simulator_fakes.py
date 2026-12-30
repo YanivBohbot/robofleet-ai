@@ -136,7 +136,7 @@ class FakeBackend:
                 "access_token": TOKEN,
                 "token_type": "Bearer",
                 "expires_in_s": 900,
-                "role": "ADMIN",
+                "role": "SIMULATOR",
             },
         )
 

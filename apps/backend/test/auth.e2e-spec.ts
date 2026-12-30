@@ -383,6 +383,36 @@ describe('global guards', () => {
   });
 });
 
+describe('login rate limit and other sites', () => {
+  let t: TestApp;
+
+  beforeAll(async () => {
+    t = await createApp();
+  });
+
+  afterAll(async () => {
+    await t.app.close();
+  });
+
+  it('spends no login attempt on refused requests', async () => {
+    const attempt = { email: 'admin@robofleet.local', password: ADMIN_PASSWORD };
+    for (let i = 0; i < 6; i += 1) {
+      // What a page of another site can send without a CORS preflight.
+      await request(t.app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .set({ 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'text/plain' })
+        .send(JSON.stringify(attempt))
+        .expect(403);
+      // The same page in a browser that sends no Sec-Fetch-Site.
+      await login(t, attempt).set('Origin', 'http://evil.example').expect(403);
+      await login(t, attempt).set('Host', 'evil.example').expect(403);
+    }
+
+    // The dashboard, through Vite.
+    await login(t, attempt).set('Origin', 'http://127.0.0.1:5173').expect(200);
+  });
+});
+
 describe('login rate limit', () => {
   let t: TestApp;
 

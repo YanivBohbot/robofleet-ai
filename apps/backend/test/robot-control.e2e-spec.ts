@@ -39,7 +39,7 @@ function user(id: string, email: string, role: Role): User {
 const SIMULATOR = user(
   '11111111-1111-4111-8111-111111111111',
   'simulator@robofleet.local',
-  'ADMIN',
+  'SIMULATOR',
 );
 const ADMIN = user('22222222-2222-4222-8222-222222222222', 'admin@robofleet.local', 'ADMIN');
 const OPERATOR = user(
@@ -186,7 +186,7 @@ describe('robot command channel and emergency stop (e2e, real WebSocket)', () =>
         async () => ({
           authorization: `Bearer ${await app
             .get(JwtService, { strict: false })
-            .signAsync({ role: 'ADMIN' }, { subject: SIMULATOR.id, expiresIn: -10 })}`,
+            .signAsync({ role: 'SIMULATOR' }, { subject: SIMULATOR.id, expiresIn: -10 })}`,
         }),
         401,
       ],
@@ -197,7 +197,7 @@ describe('robot command channel and emergency stop (e2e, real WebSocket)', () =>
         }),
         401,
       ],
-      ['another ADMIN', async () => ({ authorization: `Bearer ${await tokenOf(ADMIN)}` }), 403],
+      ['an ADMIN', async () => ({ authorization: `Bearer ${await tokenOf(ADMIN)}` }), 403],
       ['an operator', async () => ({ authorization: `Bearer ${await tokenOf(OPERATOR)}` }), 403],
     ])('refuses %s before the upgrade', async (_case, headers, status) => {
       const refused = await RobotClient.refused(channelUrl, await headers());
@@ -216,6 +216,24 @@ describe('robot command channel and emergency stop (e2e, real WebSocket)', () =>
       expect(logs.join('')).toContain('Robot channel connection refused');
       expect(logs.join('')).not.toContain(token);
       expect(logs.join('')).not.toContain(other);
+    });
+
+    it.each([
+      ['a foreign Host', { host: 'evil.example' }, 'FOREIGN_HOST'],
+      ['a cross-site page', { 'sec-fetch-site': 'cross-site' }, 'CROSS_SITE'],
+      ['a foreign Origin', { origin: 'http://evil.example' }, 'CROSS_SITE'],
+      ['the Origin "null"', { origin: 'null' }, 'CROSS_SITE'],
+    ])('refuses %s, even with the token of the simulator', async (_case, headers, decision) => {
+      const refused = await RobotClient.refused(channelUrl, {
+        ...headers,
+        authorization: `Bearer ${await tokenOf(SIMULATOR)}`,
+      });
+
+      expect(refused).toEqual({ status: 403, authenticate: undefined });
+      const lines = logs.filter((l) => l.includes('Robot channel connection refused'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`"decision":"${decision}"`);
+      expect(lines[0]).not.toContain('evil.example');
     });
 
     it('accepts the simulator service account', async () => {
