@@ -1,9 +1,9 @@
 """Who is calling: the bearer token and the correlation id of a chat request.
 
-Step 1 of `pipeline/chat_pipeline.py`; `api/app.py` reads the correlation id before any step.
-This module only checks the token's SHAPE (RFC 6750 b64token, bounded length). Whether the token
-is valid is decided by the backend, asked before any model call (step 3c,
-`security/access_check.py`): the service never verifies JWT signatures itself (ADR-0011).
+`api/app.py` reads the correlation id before any check. This module only checks the token's SHAPE
+(RFC 6750 b64token, bounded length). Whether the token is valid is decided by the backend, asked
+before any model call (`security/access_check.py`): the service never verifies JWT signatures
+itself (ADR-0011).
 """
 
 import re

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-24
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:**
-  - **Implemented on branch `feat/assistant-live-progress`, verification pending.** That covers `POST /assistant/v1/chat/stream` in `services/fleet-agent` (`api/pipeline/chat_stream.py`, `api/contract/stream_events.py`, the run in `agents/`) and the dashboard client in `apps/frontend/src/assistant/`, with unit tests.
+  - **Implemented on branch `feat/assistant-live-progress`, verification pending.** That covers `POST /assistant/v1/chat/stream` in `services/fleet-agent` (`api/routes/streamed_question.py`, `api/contract/stream_events.py`, the run in `agents/`) and the dashboard client in `apps/frontend/src/assistant/`, with unit tests.
   - **Pending:** a timed check through the Vite proxy, `nginx -T` and a timed check through NGINX Gateway Fabric in kind, and the live Bedrock check (about 3 questions, owner approval).
 - **Related:** [ADR-0017](0017-strands-agents-on-bedrock.md) (the agent), [ADR-0019](0019-mcp-tool-sources-and-session-memory.md) (memory and the per-user lock), [ADR-0020](0020-maintenance-proposals-human-approval.md) (proposals and the approval route), [ADR-0021](0021-local-kubernetes-deployment.md) (the Gateway and its timeouts), [ADR-0010](0010-realtime-websocket-fanout.md) (WebSocket reserved for the fleet fan-out)
 
@@ -23,7 +23,7 @@ The JSON route's guarantees must still hold:
 
 1. **A new route, `POST /assistant/v1/chat/stream`.**
    - It takes the same body and Bearer token as `POST /chat`.
-   - It runs through the same `_serve` and `ChatPipeline.chat`, with an `on_event` callback and a caller-owned `cancel_signal`.
+   - It runs the same `answer_question` (`api/routes/question.py`), with an `on_event` callback and a caller-owned `cancel_signal`.
    - The run happens in a background task, linked to the response by a queue.
    - `POST /chat` (the eval runner, and the fallback) and `POST /chat/approve` stay JSON only.
 2. **When the stream opens.** The SSE response starts at the first event `Agent.stream_async` yields. Everything before that point is the JSON route's normal answer, with its status and headers:

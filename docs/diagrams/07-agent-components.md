@@ -65,7 +65,7 @@ flowchart TD
 |---|---|---|---|
 | `main.py` | Entry point: JSON logs, refuse to start if a tracing export variable is set, uvicorn on 127.0.0.1 | Telemetry: the spans go nowhere, `OTEL_SDK_DISABLED=true` | `main.py` |
 | `config/` | `FLEET_AGENT_*` settings (pydantic-settings), the setup commands' settings, URL checks, the tracing refusal, JSON log format | none | `settings.py`, `setup_settings.py`, `connection_urls.py`, `store_roles.py`, `tracing_guard.py`, `json_logs.py` |
-| `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, problem details | Strands exceptions mapped to HTTP | `app.py`, `pipeline/chat_pipeline.py`, `security/access_check.py`, `security/rate_limits.py` |
+| `api/` | FastAPI routes, the order of the checks, auth shape, rate limits, problem details | Strands exceptions mapped to HTTP | `app.py`, `routes/question.py`, `security/access_check.py`, `security/rate_limits.py` |
 | `guardrails/` | Deterministic FR/EN refusal of control requests, fixed answers | none (runs before the model) | `refusal.py`, `fixed_answers.py`, `preference_request.py` |
 | `agents/` | Builds and runs one `Agent` per request, reads the structured answer | `Agent`, `invoke_async`, `structured_output_model`, `callback_handler=None` | `build_agent.py`, `run_agent.py`, `answer.py` |
 | `prompts/` | System prompt as a Markdown file, header comment stripped | `system_prompt` | `fleet_assistant.md`, `loader.py` |
@@ -84,10 +84,10 @@ Each Strands API in this table was checked in the installed package `strands-age
 
 ## Source of truth
 
-Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
+Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganizations of 2026-12-16 and 2026-12-30):
 
 - [`main.py`](../../services/fleet-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/json_logs.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/json_logs.py)
-- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py), [`api/pipeline/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat_pipeline.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py)
+- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py), [`api/routes/question.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/question.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py)
 - [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py), [`guardrails/fixed_answers.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/fixed_answers.py)
 - [`agents/run_agent.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/run_agent.py), [`agents/answer.py`](../../services/fleet-agent/src/robofleet_fleet_agent/agents/answer.py)
 - [`prompts/fleet_assistant.md`](../../services/fleet-agent/src/robofleet_fleet_agent/prompts/fleet_assistant.md), [`prompts/loader.py`](../../services/fleet-agent/src/robofleet_fleet_agent/prompts/loader.py), [`models/bedrock.py`](../../services/fleet-agent/src/robofleet_fleet_agent/models/bedrock.py)

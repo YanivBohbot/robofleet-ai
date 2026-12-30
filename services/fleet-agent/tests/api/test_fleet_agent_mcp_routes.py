@@ -21,7 +21,7 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.api import app as app_module
+from robofleet_fleet_agent.api import resources
 from robofleet_fleet_agent.mongo_setup.collections import (
     INCIDENT_CATEGORIES,
     INCIDENT_SEVERITIES,
@@ -135,7 +135,7 @@ def test_the_server_is_stopped_when_the_rest_of_the_startup_fails(
     def broken(**_: Any) -> None:
         raise RuntimeError("startup failed")
 
-    monkeypatch.setattr(app_module, "ChatPipeline", broken)
+    monkeypatch.setattr(resources, "Resources", broken)
     fake = FakeMcpClient()
     with (
         pytest.raises(RuntimeError, match="startup failed"),

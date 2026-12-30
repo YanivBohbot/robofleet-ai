@@ -1,6 +1,6 @@
 # 06. Fleet agent: the path of one question
 
-> **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). The diagram follows the code order in `api/pipeline/chat_pipeline.py`, not a simplified order.
+> **Status: Implemented** (step A1, `services/fleet-agent`, commit `d205db3`). The diagram follows the code order in `api/routes/question.py`, not a simplified order.
 >
 > **Changed on 2026-12-30:** step 4 (the token cache) no longer exists, step 6 asks `GET /api/v1/auth/me` (the user and their role), and step 11 no longer cleans the client's history: it is never read. The Mermaid version is up to date; the picture and the interactive version still show the old steps.
 
@@ -88,7 +88,7 @@ flowchart TD
   - 403: the token is valid but the backend refuses its role (6).
   - 503: backend down (6, 16), no AWS credentials (9), a Bedrock or model error during the run (14, 18).
   - 504: the 30 s deadline, which starts at step 3, or the agent's own deadline 2 s before it.
-  - 500: any unexpected error, with a generic body (`api/app.py`).
+  - 500: any unexpected error, with a generic body (`api/request_log.py`).
   - uvicorn also answers a plain-text 503 by itself past 32 open connections (`main.py`); this is not drawn.
 - **200 answers that are not normal answers:**
   - the pre-check refusal (8), `refused=true`, with no Bedrock call and no cost;
@@ -103,10 +103,10 @@ flowchart TD
 
 ## Source of truth
 
-Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
+Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganizations of 2026-12-16 and 2026-12-30):
 
-- [`api/pipeline/chat_pipeline.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat_pipeline.py): the step order, `chat`; [`api/pipeline/chat.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/pipeline/chat.py): `answer`; [`api/security/access_check.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/access_check.py): `AccessCheck.authenticate`; [`api/contract/error_mapping.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
-- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py): the route, generic 500, AWS credentials at startup
+- [`api/routes/question.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/question.py): the order of the steps, `answer_question`; [`api/routes/shared_steps.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/shared_steps.py): the deadline, the budget, the slot; [`api/security/access_check.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/access_check.py): `check_token`, `check_user`; [`api/contract/error_mapping.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
+- [`api/app.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py): the route; [`api/request_log.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/request_log.py): generic 500, the log line; [`api/resources.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/resources.py): AWS credentials at startup
 - [`api/security/bearer_token.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/security/rate_limits.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/problems.py`](../../services/fleet-agent/src/robofleet_fleet_agent/api/contract/problems.py)
 - [`config/settings.py`](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py): default limits (10, 120, 60 per minute; 4 runs)
 - [`guardrails/refusal.py`](../../services/fleet-agent/src/robofleet_fleet_agent/guardrails/refusal.py): `is_control_request`

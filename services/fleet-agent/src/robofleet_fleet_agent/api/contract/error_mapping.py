@@ -1,8 +1,9 @@
 """Exceptions of the backend, the memory and the model, mapped to their HTTP problem.
 
-The error table of `pipeline/chat_pipeline.py` (step 3i, `agent_run_problem`) and of
-`security/access_check.py` (step 3c, `backend_problem`). The caller sees a fixed, generic detail,
-never the exception text; the class name goes only to the log line (`Outcome.error_class`).
+The error table of the agent's run (`agent_run_problem`, used by `routes/shared_steps.py`) and of
+the backend's checks (`backend_problem`, used by `security/access_check.py`). The caller sees a
+fixed, generic detail, never the exception text; the class name goes only to the log line
+(`Problem.error_class`).
 
 Strands concept: the SDK's exception types (`strands/types/exceptions.py`), such as
 `ModelThrottledException` and `ContextWindowOverflowException`, are model failures here: 503.
@@ -27,7 +28,7 @@ from ...agents.run_agent import AgentDeadlineExceededError
 from ...tools.backend.backend_client import BackendAuthError, BackendError, BackendForbiddenError
 from ..security.rate_limits import retry_after_header
 from .problems import Problem
-from .responses import Outcome, needs_approval
+from .responses import needs_approval
 
 MODEL_ERRORS = (
     ModelThrottledException,
@@ -63,11 +64,7 @@ def too_many(wait_s: float, outcome: str) -> Problem:
 
 
 def backend_problem(
-    error: BackendError,
-    outcome: Outcome,
-    *,
-    refused_outcome: str,
-    forbidden: tuple[str, str] | None = None,
+    error: BackendError, *, refused_outcome: str, forbidden: tuple[str, str] | None = None
 ) -> Problem:
     """401 (token refused), 403 (`forbidden` = detail, outcome; None: no 403) or 503."""
     if isinstance(error, BackendAuthError):
@@ -81,12 +78,16 @@ def backend_problem(
         # A valid token whose role the backend refuses: not a bad token, so 403, not 401.
         detail, forbidden_outcome = forbidden
         return Problem(403, detail, outcome=forbidden_outcome)
-    outcome.error_class = type(error).__name__
-    return Problem(503, "The fleet backend is unavailable.", outcome="backend_unavailable")
+    return Problem(
+        503,
+        "The fleet backend is unavailable.",
+        outcome="backend_unavailable",
+        error_class=type(error).__name__,
+    )
 
 
-def agent_run_problem(error: Exception, outcome: Outcome) -> Problem:
-    """The problem for one of `AGENT_RUN_ERRORS` raised while the agent ran (step i)."""
+def agent_run_problem(error: Exception) -> Problem:
+    """The problem for one of `AGENT_RUN_ERRORS`, raised while the agent ran."""
     if isinstance(error, ApprovalPendingError):
         return Problem(
             409,
@@ -96,16 +97,28 @@ def agent_run_problem(error: Exception, outcome: Outcome) -> Problem:
         )
     if isinstance(error, BackendError):
         # No 403 branch: a tool's 403 during the run is reported as the backend failing (503).
-        return backend_problem(error, outcome, refused_outcome="token_refused_during_run")
+        return backend_problem(error, refused_outcome="token_refused_during_run")
     if isinstance(error, (StorageError, SnapshotException)):
         # The memory could not be read (while the agent was built) or saved (after the run).
         # An unreadable snapshot at restore is already reset in `agents/build_agent.py`;
         # what reaches here is a storage failure, or a snapshot that could not be written.
-        outcome.error_class = type(error).__name__
-        return Problem(503, "The assistant's memory is unavailable.", outcome="memory_unavailable")
+        return Problem(
+            503,
+            "The assistant's memory is unavailable.",
+            outcome="memory_unavailable",
+            error_class=type(error).__name__,
+        )
     if isinstance(error, AgentDeadlineExceededError):
-        outcome.error_class = "AgentDeadline"
-        return Problem(504, "The assistant took too long to answer.", outcome="timeout")
+        return Problem(
+            504,
+            "The assistant took too long to answer.",
+            outcome="timeout",
+            error_class="AgentDeadline",
+        )
     # The rest of `AGENT_RUN_ERRORS`: `MODEL_ERRORS`.
-    outcome.error_class = type(error).__name__
-    return Problem(503, "The assistant is unavailable.", outcome="llm_unavailable")
+    return Problem(
+        503,
+        "The assistant is unavailable.",
+        outcome="llm_unavailable",
+        error_class=type(error).__name__,
+    )

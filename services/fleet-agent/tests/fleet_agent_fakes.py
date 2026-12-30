@@ -744,7 +744,7 @@ def run_agent(
     mcp_tools: Sequence[AgentTool] = (),
     mcp_server: McpServer | None = None,
 ) -> tuple[AgentAnswer, FleetRequest]:
-    """Run the agent once with the fakes, as the chat pipeline would, and return its answer."""
+    """Run the agent once with the fakes, as the question route would, and return its answer."""
     fake_backend = backend or FakeBackend()
 
     async def scenario() -> tuple[AgentAnswer, FleetRequest]:

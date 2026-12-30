@@ -1,7 +1,7 @@
 """Per-request context: what the tools need that the model must NEVER see (the caller's token).
 
-The chat pipeline builds one `FleetRequest` per question; it also collects what the API reports
-back (tools used, a backend failure that must become 401 / 503, the approval decision).
+The routes build one `FleetRequest` per request (`api/resources.py`); it also collects what the
+API reports back (tools used, a backend failure that must become 401 / 503, the decision).
 
 Strands concept: `invocation_state`. The dict given to `agent.stream_async(...,
 invocation_state={"fleet_request": request})` reaches every `@tool(context=True)` as

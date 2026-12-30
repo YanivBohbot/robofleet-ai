@@ -1,63 +1,47 @@
-"""The FastAPI app: `GET /health`, `POST /assistant/v1/chat`, `.../chat/stream`, `.../approve`.
+"""The FastAPI app: its routes and its error handlers.
 
-`create_app()` builds the long-lived objects once, in the app lifespan (backend client, shared
-Bedrock model, SQL and Kafka sources, memory, MongoDB MCP server, work-order store, limiters,
-agent slots), then each request goes through `pipeline/chat_pipeline.py`.
+    GET  /health
+    POST /assistant/v1/chat            a question            routes/question.py
+    POST /assistant/v1/chat/stream     the same, live        routes/streamed_question.py
+    POST /assistant/v1/chat/approve    a human's decision    routes/decision.py
 
-- Every POST route runs through `_serve`: correlation id, problem details, ONE log line per
-  request (never the message, the answer or the token). What the line holds: ARCHITECTURE.md 4.2.
-- An unexpected error becomes a generic 500 and is not re-raised (uvicorn's traceback could echo
-  request data).
+`create_app()` opens the long-lived objects at startup (`resources.py`). Every POST route goes
+through `respond_and_log` (`request_log.py`): one HTTP answer and one log line per request.
+
 - Tests call `create_app()` with fakes (scripted model, `httpx.MockTransport`, in-memory stores).
 """
 
-import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
-from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from strands.models import Model
 
 from ..config.json_logs import correlation_id_var, get_logger
 from ..config.settings import FleetAgentSettings
-from ..memory.conversation_memory import ConversationMemory
-from ..models.bedrock import aws_credentials_available, build_bedrock_model
-from ..tools.backend.backend_client import BackendClient, create_http_client
-from ..tools.kafka.kafka_reader import KafkaTelemetryReader, TelemetrySource
-from ..tools.mcp.mongodb import describe_filter_fields, mongodb_server
+from ..tools.kafka.kafka_reader import TelemetrySource
 from ..tools.mcp.server import McpServer
-from ..tools.registry import allowed_tool_names
-from ..tools.sql.maintenance_store import MaintenanceStore, PostgresMaintenanceStore
-from ..tools.sql.work_order_store import PostgresWorkOrderStore, WorkOrderStore
-from .contract.problems import Problem, problem_response
-from .contract.responses import Outcome
-from .pipeline.chat_pipeline import OVERALL_TIMEOUT_S, ChatPipeline, PipelineStep
-from .pipeline.chat_stream import StreamRuns, drain_streams, stream_chat
-from .security.bearer_token import correlation_id as read_correlation_id
-from .security.rate_limits import RateLimiter
+from ..tools.sql.maintenance_store import MaintenanceStore
+from ..tools.sql.work_order_store import WorkOrderStore
+from .contract.problems import problem_response
+from .request_log import RequestLog, respond_and_log
+from .resources import ModelFactory, open_resources
+from .routes.decision import apply_decision
+from .routes.question import answer_question
+from .routes.shared_steps import OVERALL_TIMEOUT_S
+from .routes.streamed_question import drain_streams, stream_question
+from .security.bearer_token import correlation_id
 
 CHAT_PATH = "/assistant/v1/chat"
 CHAT_STREAM_PATH = "/assistant/v1/chat/stream"
 APPROVE_PATH = "/assistant/v1/chat/approve"
-_LOG_MESSAGES = {CHAT_PATH: "chat request", CHAT_STREAM_PATH: "chat stream request"}
-ModelFactory = Callable[[], Model | None]  # tests return a scripted model, or None
 
 _log = get_logger("api")
-
-
-def _production_model(settings: FleetAgentSettings) -> Model | None:
-    """The shared Bedrock model, or None (chat answers 503) when no AWS credentials are found."""
-    if not aws_credentials_available():
-        _log.warning("no AWS credentials found: chat requests will answer 503")
-        return None
-    return build_bedrock_model(settings)
 
 
 def create_app(
@@ -73,78 +57,26 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Build the app. Production passes only `settings`; tests inject the other arguments."""
-    memory_dir = str(Path(settings.memory_dir).resolve())  # logged: the eval checks it
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        """Create the long-lived objects and the `ChatPipeline`; close them at shutdown."""
-        http = create_http_client(settings.backend_url, backend_transport)
-        model = model_factory() if model_factory is not None else _production_model(settings)
-        database_url = settings.database_url_value()
-        store = maintenance
-        if store is None and database_url is not None:
-            store = PostgresMaintenanceStore(database_url)
-        orders = work_orders
-        work_order_url = settings.work_order_database_url_value()
-        if orders is None and work_order_url is not None:
-            orders = PostgresWorkOrderStore(work_order_url)
-        mongo_url = settings.mongo_mcp_url_value()
-        server = mcp_server
-        if server is None and mongo_url is not None:
-            server = mongodb_server(mongo_url)
-        try:
-            mcp_tools = () if server is None else await server.start()
-            describe_filter_fields(mcp_tools)
-            per_caller = settings.rate_limit_per_minute
-            app.state.pipeline = ChatPipeline(
-                backend=BackendClient(http),
-                model=model,
-                maintenance=store,
-                telemetry=telemetry or KafkaTelemetryReader(settings.kafka_bootstrap_servers),
-                token_limiter=RateLimiter(per_caller, clock=clock),
-                preauth_limiter=RateLimiter(settings.preauth_per_minute, clock=clock),
-                user_limiter=RateLimiter(per_caller, clock=clock),
-                llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
-                runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
-                memory=ConversationMemory(memory_dir),
-                mcp_tools=mcp_tools,
-                mcp_server=server,
-                work_orders=orders,
-                overall_timeout_s=overall_timeout_s,
-            )
-            _log.info(
-                "fleet agent ready",
-                extra={
-                    "fields": {
-                        "backend_url": settings.backend_url,
-                        "model": settings.bedrock_model_id,
-                        "region": settings.aws_region,
-                        "llm_configured": model is not None,
-                        "maintenance_history_configured": store is not None,
-                        "memory_dir": memory_dir,
-                        "maintenance_proposals_configured": orders is not None,
-                        # Every tool a run may get; the writing ones only under conditions
-                        # (`agents/run_agent.py`).
-                        "tools": sorted(
-                            allowed_tool_names(
-                                mcp_tools, propose=orders is not None, preferences=True
-                            )
-                        ),
-                        "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
-                        "rate_limit_per_minute": per_caller,
-                        "preauth_per_minute": settings.preauth_per_minute,
-                        "global_llm_per_minute": settings.global_llm_per_minute,
-                        "max_concurrent_runs": settings.max_concurrent_runs,
-                    }
-                },
-            )
-            yield
-        finally:
-            # The running streamed runs still use the clients below: stop them first.
-            await drain_streams(app.state.stream_tasks)
-            if server is not None:
-                await server.stop()
-            await http.aclose()
+        async with open_resources(
+            settings,
+            model_factory=model_factory,
+            backend_transport=backend_transport,
+            maintenance=maintenance,
+            telemetry=telemetry,
+            mcp_server=mcp_server,
+            work_orders=work_orders,
+            overall_timeout_s=overall_timeout_s,
+            clock=clock,
+        ) as resources:
+            app.state.resources = resources
+            try:
+                yield
+            finally:
+                # The running streams still use the resources: stop them before these close.
+                await drain_streams(app.state.stream_tasks)
 
     app = FastAPI(
         title="RoboFleet AI fleet agent",
@@ -153,82 +85,33 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    stream_runs: StreamRuns = {}  # the running streamed runs (`pipeline/chat_stream.py`)
-    app.state.stream_tasks = stream_runs
+    app.state.stream_tasks = {}  # the running streams (`routes/streamed_question.py`)
+    _add_error_handlers(app)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    async def _serve(request: Request, path: str, step: PipelineStep) -> Response:
-        """Run one POST route: correlation id, the pipeline step, problem details, the log line."""
-        correlation_id = read_correlation_id(request)
-        reset_token = correlation_id_var.set(correlation_id)
-        started = time.perf_counter()
-        outcome = Outcome()
-        pipeline: ChatPipeline = request.app.state.pipeline
-        try:
-            return await step(pipeline, request, correlation_id, outcome)
-        except Problem as error:
-            outcome.status = error.status
-            outcome.outcome = error.outcome
-            return problem_response(
-                error.status,
-                error.detail,
-                instance=path,
-                correlation_id=correlation_id,
-                headers=error.headers,
-                errors=error.errors,
-                extensions=error.extensions,
-            )
-        except Exception as error:
-            outcome.status = 500
-            outcome.outcome = "error"
-            outcome.error_class = type(error).__name__
-            return problem_response(
-                500, "Internal error.", instance=path, correlation_id=correlation_id
-            )
-        finally:
-            _log.info(
-                _LOG_MESSAGES.get(path, "approval request"),
-                extra={
-                    "fields": {
-                        "status": outcome.status,
-                        "outcome": outcome.outcome,
-                        "refused": outcome.refused,
-                        "tools_used": outcome.tools_used,
-                        "stop_reason": outcome.stop_reason,
-                        "input_tokens": outcome.input_tokens,
-                        "output_tokens": outcome.output_tokens,
-                        "cache_read_tokens": outcome.cache_read_tokens,
-                        "cache_write_tokens": outcome.cache_write_tokens,
-                        "decision": outcome.decision,
-                        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                        "stage": outcome.stage,
-                        "slot_wait_ms": outcome.slot_wait_ms,
-                        "caller": outcome.caller,
-                        "error_class": outcome.error_class,
-                    }
-                },
-            )
-            correlation_id_var.reset(reset_token)
-
     @app.post(CHAT_PATH)
     async def chat(request: Request) -> Response:
-        return await _serve(request, CHAT_PATH, ChatPipeline.chat)
+        log = RequestLog("chat request", CHAT_PATH, correlation_id(request))
+        return await respond_and_log(log, answer_question(request, log))
 
     @app.post(CHAT_STREAM_PATH)
     async def chat_stream(request: Request) -> Response:
-        """Same checks as `chat`, then Server-Sent Events (`pipeline/chat_stream.py`)."""
-        return await stream_chat(
-            request,
-            lambda step: _serve(request, CHAT_STREAM_PATH, step),
-            instance=CHAT_STREAM_PATH,
-        )
+        log = RequestLog("chat stream request", CHAT_STREAM_PATH, correlation_id(request))
+        return await stream_question(request, log)
 
     @app.post(APPROVE_PATH)
     async def approve(request: Request) -> Response:
-        return await _serve(request, APPROVE_PATH, ChatPipeline.decide)
+        log = RequestLog("approval request", APPROVE_PATH, correlation_id(request))
+        return await respond_and_log(log, apply_decision(request, log))
+
+    return app
+
+
+def _add_error_handlers(app: FastAPI) -> None:
+    """The errors raised outside a route's own code, as problem details too."""
 
     @app.exception_handler(StarletteHTTPException)
     async def http_problem(request: Request, error: StarletteHTTPException) -> JSONResponse:
@@ -262,5 +145,3 @@ def create_app(
             instance=request.url.path,
             correlation_id=correlation_id_var.get(),
         )
-
-    return app
