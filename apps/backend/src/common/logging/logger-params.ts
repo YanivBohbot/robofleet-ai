@@ -31,14 +31,15 @@ export function buildLoggerParams(level: LogLevel, destination?: DestinationStre
       return id;
     },
     customProps: (req: IncomingMessage) => ({ correlation_id: req.id }),
-    autoLogging: {
-      ignore: (req: IncomingMessage) => req.url?.startsWith(QUIET_PATH_PREFIX) ?? false,
+    // Runs when the status is known: a refused probe (403, request-source.ts) and a refused motion
+    // order are logged, like any other request.
+    customLogLevel: (req: IncomingMessage, res: ServerResponse, error?: Error) => {
+      const path = req.url?.split('?')[0] ?? '';
+      const quiet = path.startsWith(QUIET_PATH_PREFIX)
+        ? res.statusCode !== 403
+        : DRIVE_PATH.test(path) && res.statusCode < 400;
+      return error === undefined && quiet ? ('silent' as const) : ('info' as const);
     },
-    // Unlike `ignore` above, this runs when the status is known: only successful orders are silent.
-    customLogLevel: (req: IncomingMessage, res: ServerResponse, error?: Error) =>
-      error === undefined && res.statusCode < 400 && DRIVE_PATH.test(req.url?.split('?')[0] ?? '')
-        ? ('silent' as const)
-        : ('info' as const),
     // Credentials must never reach the logs: Bearer tokens, cookies, and the login password and
     // issued token should a body ever be logged (pino-http does not log bodies by default).
     redact: {

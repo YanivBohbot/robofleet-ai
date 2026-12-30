@@ -17,6 +17,11 @@ data:
   # default stays 127.0.0.1; inside the pod "0.0.0.0" means the pod's own network namespace.
   BACKEND_HOST: 0.0.0.0
   BACKEND_PORT: {{ $c.backendPort | quote }}
+  # The backend refuses a Host header that is not an IP address, localhost or a name listed here
+  # (DNS rebinding, security-architecture.md section 2). The simulator and the fleet agent call it by this
+  # name (SIM_API_BASE_URL, FLEET_AGENT_BACKEND_URL). The probes use the pod's IP address, and
+  # the Gateway passes on the browser's Host: 127.0.0.1.
+  BACKEND_ALLOWED_HOSTS: "{{ $c.backendHost }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}"
   LOG_LEVEL: {{ .Values.apps.backend.logLevel | quote }}
   # No credentials in the URL: the password is REDIS_PASSWORD (from the Secret).
   REDIS_URL: "redis://{{ $c.redisHost }}:{{ $c.redisPort }}"
