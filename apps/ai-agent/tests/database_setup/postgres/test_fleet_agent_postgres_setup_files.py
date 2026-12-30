@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from robofleet_fleet_agent.database_setup.postgres.apply import main, sql_files
+from robofleet_fleet_agent.database_setup.postgres.setup_postgres import main, sql_files
 
 
 def test_the_files_are_found_in_order() -> None:

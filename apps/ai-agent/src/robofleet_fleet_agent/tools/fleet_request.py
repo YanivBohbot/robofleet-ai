@@ -1,7 +1,7 @@
 """One question, as the tools see it: the caller's token and role, and the data sources.
 
-The model must NEVER see it. `api/resources.py` builds one per request, every tool reads it, and it
-collects what the API reports back: the tools used, a failure of the backend, the decision.
+The model must NEVER see it. `api/shared_resources.py` builds one per request, every tool reads it,
+and it collects what the API reports back: the tools used, a failure of the backend, the decision.
 
 Strands concept: `invocation_state`. The dict given to `agent.stream_async(...,
 invocation_state={"fleet_request": request})` reaches every `@tool(context=True)` and every hook,
@@ -57,7 +57,7 @@ class FleetRequest:
     max_tool_calls: int = MAX_TOOL_CALLS
     tools_used: list[str] = field(default_factory=list)  # the tools that succeeded, once each
     tool_calls_spent: int = 0
-    # Set by `failed_calls.py` when the backend refused the token or was down during
+    # Set by `failed_tool_calls.py` when the backend refused the token or was down during
     # a tool call; the API maps it to 401/503.
     failure: BackendError | None = None
 

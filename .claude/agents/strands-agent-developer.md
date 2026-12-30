@@ -40,7 +40,7 @@ One folder per concern, small files, clear names. A service looks like this (lay
 src/<package>/
   main.py                 entry point
   api/                    HTTP layer (FastAPI): routes/ (one file per route), security/, contract/
-  agent/                  build_agent.py (assembles the Agent), run_agent.py (runs it), answer.py, model.py,
+  agent/                  build_agent.py (assembles the Agent), run_agent.py (runs it), agent_answer.py, bedrock_model.py,
                           limits.py, instructions.md (the system prompt)
   tools/                  one folder per SUBJECT, not per technology: backend/, telemetry/, maintenance/,
                           incident_notes/, preferences/

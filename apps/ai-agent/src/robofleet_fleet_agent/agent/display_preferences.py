@@ -6,7 +6,7 @@ model, never a stored value.
 
 Strands concept: middleware on the model call. A handler on `InvokeModelStage.Input` gets the
 input of ONE model call and returns a changed copy. It runs before every call, so the sentences
-also hold after a tool result, where Amazon Nova no longer sees the text of `turn_context.py`.
+also hold after a tool result, where Amazon Nova no longer sees the text of `question_context.py`.
 """
 
 from strands.middleware import InvokeModelContext

@@ -18,13 +18,13 @@ from contextlib import asynccontextmanager
 from fastapi import Response
 from strands.models import Model
 
-from ...agent.answer import AgentAnswer
+from ...agent.agent_answer import AgentAnswer
 from ...config.json_logs import correlation_id_var, get_logger
 from ...monitoring.request_log import RequestLog
-from ..contract.error_mapping import AGENT_RUN_ERRORS, agent_run_problem, too_many
-from ..contract.problems import Problem, problem_response
-from ..resources import Resources
+from ..contract.exception_to_http_error import AGENT_RUN_ERRORS, agent_run_problem, too_many
+from ..contract.http_errors import Problem, problem_response
 from ..security.rate_limits import GLOBAL_KEY
+from ..shared_resources import Resources
 
 OVERALL_TIMEOUT_S = 30.0
 # The agent's own deadline ends this much before the overall one, so a cancelled run still has
@@ -118,7 +118,8 @@ def model_within_budget(resources: Resources, *, log_missing: bool) -> Model:
 async def agent_turn(user_id: str, resources: Resources, log: RequestLog) -> AsyncIterator[None]:
     """Wait for the user's turn, then for an agent slot; hold both while the agent runs.
 
-    What the agent raises inside becomes its HTTP problem (`contract/error_mapping.py`)."""
+    What the agent raises inside becomes its HTTP problem
+    (`contract/exception_to_http_error.py`)."""
     log.stage = "waiting_for_slot"
     queued = time.perf_counter()
     try:

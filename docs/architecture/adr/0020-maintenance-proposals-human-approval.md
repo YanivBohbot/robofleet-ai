@@ -98,7 +98,7 @@ Accepted:
 
 ## Fixed defect (2026-12-25): a failure during a decision lost the proposal
 
-Found while the tool errors moved to middleware (`tools/failed_calls.py`); older than that change. Fixed on 2026-12-25.
+Found while the tool errors moved to middleware (`tools/failed_tool_calls.py`); older than that change. Fixed on 2026-12-25.
 
 **What happened.** When the resumed tool's access check failed (the backend refused the token, or gave no usable answer), the API answered 401 or 503, but Strands had stored the error as the tool's completed result (strands 1.70.0 `event_loop/event_loop.py`, `set_pending_tool_results`). The next decision replayed that error instead of running the tool: 200 without `decision_outcome`, no work order, then 404. The request log said "approved". It was never an unapproved write.
 

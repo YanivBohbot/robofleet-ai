@@ -57,8 +57,8 @@ class BackendForbiddenError(BackendError):
 
     Deliberately NOT a `BackendAuthError`: a valid token must not be reported as a bad one. The
     API answers 403 when it happens on the token check; during a tool call the model is told
-    "forbidden" (`failed_calls.py`) and the run goes on (it never stops the request the way a 401
-    or an outage does)."""
+    "forbidden" (`failed_tool_calls.py`) and the run goes on (it never stops the request the way a
+    401 or an outage does)."""
 
 
 class BackendUnavailableError(BackendError):
@@ -68,7 +68,7 @@ class BackendUnavailableError(BackendError):
 class BackendTransientError(BackendUnavailableError):
     """The backend did not answer (network error, timeout) or answered 5xx: it may recover.
 
-    The only failure `failed_calls.py` tries again. The others (an unexpected status, an
+    The only failure `failed_tool_calls.py` tries again. The others (an unexpected status, an
     unreadable or oversized body) would most likely fail the same way."""
 
 

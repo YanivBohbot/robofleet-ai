@@ -13,7 +13,7 @@ from fleet_agent_fakes import (
 )
 
 from robofleet_fleet_agent.config.json_logs import configure_logging
-from robofleet_fleet_agent.tools.tool_data import render_tool_data
+from robofleet_fleet_agent.tools.mark_as_data import render_tool_data
 
 
 def test_the_audit_log_has_one_line_per_tool_call_without_payloads() -> None:

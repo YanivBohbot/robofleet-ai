@@ -1,6 +1,6 @@
 """Hook: refuse a tool call that is not on the list of allowed names, or one too many.
 
-The agent only gets the tools of `tools/registry.py`, but this guard does not trust that: the model
+The agent only gets the tools of `tools/tool_list.py`, but this guard does not trust that: the model
 can invent a name. It also counts the calls of one question (`FleetRequest.max_tool_calls`).
 
 Strands concept: hooks. `register_hooks` links our function to an event; setting
@@ -17,7 +17,7 @@ from typing import Any
 
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
 
-from ..tools.failed_calls import INVALID_ARGUMENTS
+from ..tools.failed_tool_calls import INVALID_ARGUMENTS
 from ..tools.fleet_request import fleet_request_from
 
 NOT_ALLOWED = "This tool is not allowed. Use only the listed read-only fleet tools."

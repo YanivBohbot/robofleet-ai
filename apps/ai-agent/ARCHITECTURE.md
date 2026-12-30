@@ -13,7 +13,7 @@ src/robofleet_fleet_agent/
   main.py              starts the service
   api/                 receives the question and sends the answer
     routes/              one file per route, read from top to bottom
-      question.py          ★ 1  the whole path of a question
+      ask_question.py      ★ 1  the whole path of a question
     security/            who may call, and how often
     contract/            the form of what goes in and out: bodies, errors, live events
   agent/               builds the agent and runs it
@@ -22,7 +22,7 @@ src/robofleet_fleet_agent/
     instructions.md             what the model is told (its system prompt)
   tools/               what the agent can do, one folder per subject
     backend/             the robots, now: state, registry, watchlist
-      fleet_live.py        ★ 4  two complete tools, a good model for a new one
+      live_state_tools.py  ★ 4  two complete tools, a good model for a new one
     telemetry/           the last minutes of a robot (Kafka)
     maintenance/         past maintenance, and proposing a work order (PostgreSQL)
     incident_notes/      notes and shift reports (MongoDB, through an MCP server)
@@ -48,7 +48,7 @@ Each line is a real function. The cheap checks come first and the model last, be
 ```
 POST /assistant/v1/chat  {"message": "Which robot has the lowest battery?"}
  |
- |  answer_question            api/routes/question.py
+ |  answer_question            api/routes/ask_question.py
  |-- check_token               is there a token, not used too often?
  |-- parse_body                is the message well formed?
  |-- check_user                the backend says who is asking, and their role
@@ -71,7 +71,7 @@ POST /assistant/v1/chat  {"message": "Which robot has the lowest battery?"}
  |
  |     ... until the model calls FleetAnswer {answer, refused}
  v
- answer_from_result            agent/answer.py
+ answer_from_result            agent/agent_answer.py
  |
  v
 200 {"answer": "...", "refused": false, "tools_used": ["get_fleet_live_state"], "correlation_id": "..."}
@@ -92,7 +92,7 @@ The agent may propose a maintenance work order. It cannot create one.
 
 1. The model calls `propose_maintenance`. The tool calls `tool_context.interrupt(...)`, and Strands **stops the run there**. The user gets the proposal, and nothing is written.
 2. The proposal waits in this user's memory. Another question gets a 409 until they decide.
-3. The user clicks, and the dashboard sends `POST /assistant/v1/chat/approve` (`apply_decision`, `api/routes/decision.py`). To approve, the backend must say again that the user is a maintenance engineer or an administrator. Anyone may reject their own proposal.
+3. The user clicks, and the dashboard sends `POST /assistant/v1/chat/approve` (`apply_decision`, `api/routes/approve_or_reject.py`). To approve, the backend must say again that the user is a maintenance engineer or an administrator. Anyone may reject their own proposal.
 4. `resume_fleet_agent` runs the tool again from its first line. This time `interrupt(...)` **returns the decision**, and only "approve" writes the work order.
 
 The tool is offered only to those two roles, because only the person who asked can approve. Details and failures: [approval](docs/approval.md).
@@ -125,19 +125,19 @@ Saved means one file per user, written by Strands after each run ([memory](docs/
 | Kafka, PostgreSQL or MongoDB is down | an answer without that data: the model is told |
 | the agent reaches one of its limits | 200 with a fixed text, "I could not finish"; never half an answer |
 
-`api/contract/error_mapping.py` chooses the status, `tools/failed_calls.py` what a failed tool becomes ([failures](docs/failures.md)).
+`api/contract/exception_to_http_error.py` chooses the status, `tools/failed_tool_calls.py` what a failed tool becomes ([failures](docs/failures.md)).
 
 ## The limits
 
 | Limit | Value | Where |
 |---|---|---|
-| the message; the body | 1,000 characters; 64 KiB | `api/contract/schemas.py` |
+| the message; the body | 1,000 characters; 64 KiB | `api/contract/chat_schemas.py` |
 | the whole request; the agent's part ends before | 30 s; 2 s earlier | `api/routes/shared_steps.py` |
 | turns of the loop (a model call and its tools) | 8 | `agent/limits.py` |
 | tokens for one question, all its model calls together | 90,000 | `agent/limits.py` |
 | tokens the model may write in one call | 800 | `agent/limits.py` |
 | tool calls for one question | 6 | `tools/fleet_request.py` |
-| one tool result | 50 items, 12,000 characters | `tools/tool_data.py` |
+| one tool result | 50 items, 12,000 characters | `tools/mark_as_data.py` |
 | messages sent to the model again | the 20 most recent, and the first | `memory/conversation_memory.py` |
 | questions per minute: per token, then per user | 10 | `config/settings.py` |
 | questions per minute that reach the model, all users | 60 | `config/settings.py` |
@@ -148,12 +148,12 @@ Those of `config/settings.py` are environment variables ([README](README.md#conf
 
 ## Adding a tool
 
-1. **Write it** in the folder of its subject. Copy `get_robot_live_state` (`tools/backend/fleet_live.py`): `@tool(context=True)`, `async`, the ids checked, the result through `render_tool_data`. The docstring is what the model reads to choose the tool: write it for the model.
+1. **Write it** in the folder of its subject. Copy `get_robot_live_state` (`tools/backend/live_state_tools.py`): `@tool(context=True)`, `async`, the ids checked, the result through `render_tool_data`. The docstring is what the model reads to choose the tool: write it for the model.
 2. **Ask first** when the data is about one robot and does not come from the backend: `robot_access_error` (`tools/backend/robot_access.py`) checks that this user may see the robot.
-3. **Register it** in `ALL_TOOLS` (`tools/registry.py`): that gives it to the agent and allows its calls. This list is for tools that only read, since a failed one may run twice. A tool that writes goes in `writing_tools`, with a condition in `agent/run_agent.py`; if it changes more than the user's own display, a human must approve.
-4. **A new data source?** Describe it in `tools/data_sources.py`, add it to `FleetRequest`, open it in `api/resources.py`.
+3. **Register it** in `ALL_TOOLS` (`tools/tool_list.py`): that gives it to the agent and allows its calls. This list is for tools that only read, since a failed one may run twice. A tool that writes goes in `writing_tools`, with a condition in `agent/run_agent.py`; if it changes more than the user's own display, a human must approve.
+4. **A new data source?** Describe it in `tools/data_sources.py`, add it to `FleetRequest`, open it in `api/shared_resources.py`.
 5. **Say when to use it** in rule 8 of `agent/instructions.md`.
-6. **Test it** with a fake source (`tests/fleet_agent_fakes.py`), and add its name to the list in `tests/tools/test_fleet_agent_tool_registry.py`. Then add a question to `evals/fleet_eval.jsonl` and run the [eval](README.md#eval): a new tool can change how the model uses the others.
+6. **Test it** with a fake source (`tests/fleet_agent_fakes.py`), and add its name to the list in `tests/tools/test_fleet_agent_tool_list.py`. Then add a question to `evals/fleet_eval.jsonl` and run the [eval](README.md#eval): a new tool can change how the model uses the others.
 
 The dashboard's sentence while the tool runs is in `apps/dashboard/src/assistant/toolProgress.ts`.
 

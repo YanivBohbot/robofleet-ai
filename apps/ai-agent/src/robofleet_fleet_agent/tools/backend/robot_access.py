@@ -7,7 +7,7 @@ Strands concept: `ToolContext`, which gives the caller's request (`invocation_st
 (`agent.state`).
 
 - 404: "robot not found", returned here. Any other refusal is raised, and mapped by
-  `tools/failed_calls.py`. Either way, nothing is read.
+  `tools/failed_tool_calls.py`. Either way, nothing is read.
 - A 200 confirms the robot and its site: both are remembered here (`memory/agent_state.py`), even
   if the read that follows fails.
 """
@@ -18,7 +18,7 @@ from strands import ToolContext
 
 from ...memory.agent_state import add_recent_robot, set_current_site
 from ..fleet_request import fleet_request_from
-from ..tool_data import render_tool_error
+from ..mark_as_data import render_tool_error
 
 
 async def robot_access_error(

@@ -1,8 +1,8 @@
 """The collections of the fleet agent's MongoDB database, with their validators and indexes.
 
-The "schema" of the document store the MongoDB MCP tools read (ADR-0019). `apply.py` creates each
-collection with a `$jsonSchema` validator (or updates it with `collMod`), so even the seed command
-cannot store a malformed document.
+The "schema" of the document store the MongoDB MCP tools read (ADR-0019). `setup_mongodb.py` creates
+each collection with a `$jsonSchema` validator (or updates it with `collMod`), so even the seed
+command cannot store a malformed document.
 
 Two collections, both FICTIONAL demo data for the simulated robots rbt-sim-amr-0001..0005:
 - `incident_notes`: short free-text notes about a robot incident (a stop, a sensor fault...);

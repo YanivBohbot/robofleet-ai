@@ -1,7 +1,7 @@
 """The life of one MCP server process: start, health check, restart, stop. One per app.
 
-`api/resources.py` starts and stops it; `mcp_restart.py` calls `recover()` when a tool call failed.
-The rules and their reasons: docs/incident-notes.md.
+`api/shared_resources.py` starts and stops it; `mcp_restart.py` calls `recover()` when a tool call
+failed. The rules and their reasons: docs/incident-notes.md.
 
 Strands concept: `MCPClient`, started and stopped by hand. Its methods block, so they run in this
 class's own threads. After a stop, the SAME client can start again, and the tools listed at startup

@@ -25,7 +25,7 @@ class RequestLog:
     status: int = 500
     outcome: str = "error"
     refused: bool | None = None
-    refusal_replaced: bool | None = None  # by the fixed text (`agent/answer.py`)
+    refusal_replaced: bool | None = None  # by the fixed text (`agent/agent_answer.py`)
     tools_used: list[str] = field(default_factory=list)
     stop_reason: str | None = None
     input_tokens: int | None = None

@@ -12,6 +12,6 @@ READER_ROLE = "fleet_agent_reader"
 # `FLEET_AGENT_WORK_ORDER_DATABASE_URL` must name it.
 WRITER_ROLE = "fleet_agent_work_order_writer"
 # MongoDB (ADR-0019): role `read` on the `fleet_agent` database only
-# (`database_setup/mongodb/apply.py`). The MCP URL must name it.
+# (`database_setup/mongodb/setup_mongodb.py`). The MCP URL must name it.
 MONGO_READER_USER = "fleet_agent_mcp_reader"
 MONGO_DATABASE = "fleet_agent"

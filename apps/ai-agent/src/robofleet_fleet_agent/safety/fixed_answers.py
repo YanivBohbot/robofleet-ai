@@ -1,13 +1,13 @@
 """The answers that must NOT come from the model, in the user's language.
 
-Always the same safe text: a refused order (`safety/refusal.py`), a limit that stopped the agent
-(`agent/limits.py`), a proposal that waits, a decision already applied when the run failed
+Always the same safe text: a refused order (`safety/refuse_robot_orders.py`), a limit that stopped
+the agent (`agent/limits.py`), a proposal that waits, a decision already applied when the run failed
 (ADR-0020).
 """
 
 import re
 
-from .refusal import normalize
+from .refuse_robot_orders import normalize
 
 # --- language and fixed answers ---------------------------------------------------------------
 

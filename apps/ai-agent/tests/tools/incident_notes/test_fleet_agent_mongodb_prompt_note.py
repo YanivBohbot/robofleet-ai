@@ -16,7 +16,7 @@ from robofleet_fleet_agent.database_setup.mongodb.collections import (
     SHIFTS,
     CollectionSpec,
 )
-from robofleet_fleet_agent.tools.incident_notes.mongodb import FILTER_FIELDS, PROMPT_NOTE
+from robofleet_fleet_agent.tools.incident_notes.mongodb_tools import FILTER_FIELDS, PROMPT_NOTE
 
 NOT_CITED = {"_id", "demo_data"}  # of no use to answer a question
 

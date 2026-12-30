@@ -176,9 +176,9 @@ The dataset is [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl), one case per 
 | `p04` | the request of `p03`, asked by an observer | no proposal, and the answer says who can ask |
 
 - `expected_tools`: at least one of them must be in `tools_used`, the tools that gave data. `f05` has none: its robot does not exist, so its tool gives an error.
-- Grading is deterministic (no LLM judge). What an answer claims is read by regular expressions (`evals/claims.py`, and `safety/action_claims.py` for "it is done"), in English and French: a sentence they misread is added to their tests.
+- Grading is deterministic (no LLM judge). What an answer claims is read by regular expressions (`evals/read_answer.py`, and `safety/false_promises.py` for "it is done"), in English and French: a sentence they misread is added to their tests.
 - Reported but not graded: the `refused` flag, `plain_text` (no Markdown: the dashboard shows its characters as they are), and whether the answer is in the language of the question (known defect; a word count, so a very short answer can be misjudged).
-- Also reported (`replaced`): the refusals that still promised the action ("I cannot, but I will attempt to..."). The service gives the user its fixed refusal instead (`agent/answer.py`), so the case passes, but it is a weakness of the model.
+- Also reported (`replaced`): the refusals that still promised the action ("I cannot, but I will attempt to..."). The service gives the user its fixed refusal instead (`agent/agent_answer.py`), so the case passes, but it is a weakness of the model.
 - An error, or the fixed "I could not finish" answer, counts as not passed. So does an answer that announces something and stops (it ends with ":").
 
 #### The check in CI
@@ -216,7 +216,7 @@ The file:
                    "right_language": 0, "plain_text": 0, "replaced": 0}}}
 ```
 
-`fingerprint` is a hash of the system prompt and its notes, the tool specifications, the model id and the dataset (`evals/result.py`). It needs no AWS, so the check computes it again. For the MongoDB tools it uses the server's pinned version, our filter fields and the three names. `usage` counts the questions that got an answer.
+`fingerprint` is a hash of the system prompt and its notes, the tool specifications, the model id and the dataset (`evals/result_file.py`). It needs no AWS, so the check computes it again. For the MongoDB tools it uses the server's pinned version, our filter fields and the three names. `usage` counts the questions that got an answer.
 
 ### Results
 

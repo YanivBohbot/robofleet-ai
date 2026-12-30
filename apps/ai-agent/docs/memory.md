@@ -48,7 +48,7 @@ If the model still says "too long", Strands removes more and calls again, three 
 
 ## What the model sees of it
 
-`agent/turn_context.py` adds a short text after a new question:
+`agent/question_context.py` adds a short text after a new question:
 
 ```
 <turn_note>Earlier turns of this conversation are out of date. For any current fact in this question, call your tools again now; do not reuse an earlier answer or tool result.</turn_note>

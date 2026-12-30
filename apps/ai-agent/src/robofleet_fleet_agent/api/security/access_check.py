@@ -13,9 +13,9 @@ from fastapi import Request
 from ...monitoring.request_log import RequestLog
 from ...tools.data_sources import BackendError
 from ...tools.maintenance.propose_maintenance import APPROVER_ROLES
-from ..contract.error_mapping import backend_problem, too_many
-from ..contract.problems import Problem
-from ..resources import Resources
+from ..contract.exception_to_http_error import backend_problem, too_many
+from ..contract.http_errors import Problem
+from ..shared_resources import Resources
 from .bearer_token import bearer_token
 from .rate_limits import GLOBAL_KEY, caller_key
 

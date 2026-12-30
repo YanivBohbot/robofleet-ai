@@ -4,18 +4,18 @@
     "Is the battery life shorter?"                -> nothing
 
 Code answers this question, not the model, because `set_user_preference` writes without a human
-approval: a poisoned note could ask the model for it. `api/routes/question.py` checks the CURRENT
-message; the agent then gets the tool only for the fields found here.
+approval: a poisoned note could ask the model for it. `api/routes/ask_question.py` checks the
+CURRENT message; the agent then gets the tool only for the fields found here.
 
-Same method as `refusal.py`: accents removed, the message cut into clauses, and a clause counts
-only if it STARTS with the request. The wish must also be for later answers, not for this one
-only. The phrases recognised and those missed on purpose are listed in the tests
-(`tests/safety/`); a missed one is simply not saved.
+Same method as `refuse_robot_orders.py`: accents removed, the message cut into clauses, and a clause
+counts only if it STARTS with the request. The wish must also be for later answers, not for this one
+only. The phrases recognised and those missed on purpose are listed in the tests (`tests/safety/`);
+a missed one is simply not saved.
 """
 
 import re
 
-from .refusal import CLAUSE_SPLIT, REQUEST_PREFIX, normalize
+from .refuse_robot_orders import CLAUSE_SPLIT, REQUEST_PREFIX, normalize
 
 ANSWER_LENGTH = "answer_length"
 LANGUAGE = "language"

@@ -16,7 +16,7 @@ from ...memory.agent_state import set_trend_minutes
 from ..backend.robot_access import robot_access_error
 from ..data_sources import TelemetryUnavailableError
 from ..fleet_request import fleet_request_from
-from ..tool_data import render_tool_data, render_tool_error
+from ..mark_as_data import render_tool_data, render_tool_error
 from .kafka_reader import TELEMETRY_TOPIC
 from .trend_math import summarize_trend
 

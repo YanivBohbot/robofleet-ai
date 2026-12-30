@@ -4,17 +4,17 @@ The rule: the instructions guide the model, and **the code protects**. Each line
 
 | What could go wrong | What stops it | Where |
 |---|---|---|
-| the model moves a robot | no tool can: the backend client only knows GET, and a test checks it. A clear order is refused before the model | `tools/backend/backend_client.py`, `safety/refusal.py` |
-| the model refuses an order, but writes that it will try all the same | the user gets the fixed refusal instead. Not covered: the same promise when the model did not mark its answer as refused | `agent/answer.py`, `safety/action_claims.py` |
-| the model creates a work order, or approves its own | the run stops until a human decides, and the role is checked again ([approval](approval.md)) | `tools/maintenance/propose_maintenance.py`, `api/routes/decision.py` |
-| a note or a robot's name holds an order for the model | only known fields in a known format are kept, and the result is escaped, shortened and marked as data | `tools/backend/records.py`, `tools/tool_data.py` |
+| the model moves a robot | no tool can: the backend client only knows GET, and a test checks it. A clear order is refused before the model | `tools/backend/backend_client.py`, `safety/refuse_robot_orders.py` |
+| the model refuses an order, but writes that it will try all the same | the user gets the fixed refusal instead. Not covered: the same promise when the model did not mark its answer as refused | `agent/agent_answer.py`, `safety/false_promises.py` |
+| the model creates a work order, or approves its own | the run stops until a human decides, and the role is checked again ([approval](approval.md)) | `tools/maintenance/propose_maintenance.py`, `api/routes/approve_or_reject.py` |
+| a note or a robot's name holds an order for the model | only known fields in a known format are kept, and the result is escaped, shortened and marked as data | `tools/backend/clean_backend_records.py`, `tools/mark_as_data.py` |
 | such an order changes the user's preferences | the tool is offered only when the user's own message asks for it | `safety/preference_request.py` |
-| such an order gets into the hints about earlier questions | only checked ids and fixed words are written there | `memory/agent_state.py`, `agent/turn_context.py` |
+| such an order gets into the hints about earlier questions | only checked ids and fixed words are written there | `memory/agent_state.py`, `agent/question_context.py` |
 | the model invents a tool, or never stops | a list of allowed names, and the [limits](../ARCHITECTURE.md#the-limits) | `safety/tool_guard.py`, `agent/limits.py` |
 | a user reads what their role may not see | every read uses the user's own token. PostgreSQL and Kafka do not know the user, so the backend is asked first | `tools/backend/robot_access.py` |
 | a user reads the memory of another, or invents a past conversation | the file is chosen from the id the backend gave; the client's `history` is never read | `memory/conversation_memory.py` |
 | the token leaks | it is never in the conversation, in the description of a tool, in an event or in a log | `tools/fleet_request.py`, `api/contract/stream_events.py` |
-| an error shows an address or a password | errors keep the name of their class only | `tools/failed_calls.py`, `api/contract/problems.py` |
+| an error shows an address or a password | errors keep the name of their class only | `tools/failed_tool_calls.py`, `api/contract/http_errors.py` |
 | SQL is injected, or the database account does too much | one fixed query, and accounts that can do one thing (below) | `tools/maintenance/maintenance_store.py` |
 | reading Kafka disturbs the telemetry worker | no consumer group and no commit; 20,000 records and 5 s at most | `tools/telemetry/kafka_reader.py` |
 | somebody runs up the bill | four counters (below), and the backend is asked before the model | `api/security/` |
@@ -28,9 +28,9 @@ What remains, and was accepted:
 
 ## The orders refused before the model
 
-`is_control_request` (`safety/refusal.py`) cuts the message into parts and looks at how each one **starts**: a control verb, then a robot. "Stop robot 3" is refused; "why did robot 3 stop?" is a question. "Send" and "return" also ask for data, so they count only with a destination: "return robot 3 to base".
+`is_control_request` (`safety/refuse_robot_orders.py`) cuts the message into parts and looks at how each one **starts**: a control verb, then a robot. "Stop robot 3" is refused; "why did robot 3 stop?" is a question. "Send" and "return" also ask for data, so they count only with a destination: "return robot 3 to base".
 
-**When in doubt, it lets the message through.** A missed order costs one model call, and the model refuses it; a wrong refusal blocks a user who asked a real question. The tests list both sides (`tests/safety/test_fleet_agent_refusal.py`).
+**When in doubt, it lets the message through.** A missed order costs one model call, and the model refuses it; a wrong refusal blocks a user who asked a real question. The tests list both sides (`tests/safety/test_fleet_agent_refuse_robot_orders.py`).
 
 ## The four counters
 

@@ -23,12 +23,12 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.agent.answer import AgentAnswer
+from robofleet_fleet_agent.agent.agent_answer import AgentAnswer
 from robofleet_fleet_agent.agent.run_agent import resume_fleet_agent
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
-from robofleet_fleet_agent.api.resources import Resources
-from robofleet_fleet_agent.api.routes import decision
+from robofleet_fleet_agent.api.routes import approve_or_reject
 from robofleet_fleet_agent.api.routes.shared_steps import AGENT_DEADLINE_MARGIN_S, OVERALL_TIMEOUT_S
+from robofleet_fleet_agent.api.shared_resources import Resources
 from robofleet_fleet_agent.tools.fleet_request import FleetRequest
 from robofleet_fleet_agent.tools.maintenance.propose_maintenance import (
     CANNOT_PROPOSE_NOTE,
@@ -233,8 +233,8 @@ def test_a_slow_role_check_is_taken_off_the_agent_s_time(
         given.append(options["deadline_s"])
         return await resume_fleet_agent(*args, **options)
 
-    monkeypatch.setattr(decision, "check_approver", slow_check)
-    monkeypatch.setattr(decision, "resume_fleet_agent", resume)
+    monkeypatch.setattr(approve_or_reject, "check_approver", slow_check)
+    monkeypatch.setattr(approve_or_reject, "resume_fleet_agent", resume)
     model = ScriptedModel(propose(), [final_answer("Done.")])
     backend = FakeBackend(tokens=(ALICE,), role="ADMIN")
     with agent_client(

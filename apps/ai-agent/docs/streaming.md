@@ -6,10 +6,10 @@
 
 ```
  stream_question                          a background task: answer_question
- api/routes/streamed_question.py          (token, limits, memory, agent: as on /chat)
+ api/routes/ask_question_live.py          (token, limits, memory, agent: as on /chat)
    starts the task, waits for   <- queue --  a Response: refused before the agent started
-   the first item (LiveRun,     <- queue --  OPENED: the agent has started
-   api/routes/live_run.py)      <- queue --  a tool started, succeeded or failed
+   the first item               <- queue --  OPENED: the agent has started
+   (LiveRun, live_progress.py)  <- queue --  a tool started, succeeded or failed
                                 <- queue --  the final Response, always the last item
 ```
 

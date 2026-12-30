@@ -9,7 +9,7 @@ import uuid
 
 from fastapi import Request
 
-from ..contract.problems import Problem
+from ..contract.http_errors import Problem
 
 _BEARER_TOKEN = re.compile(r"^[A-Za-z0-9\-._~+/]{1,4096}=*$")
 

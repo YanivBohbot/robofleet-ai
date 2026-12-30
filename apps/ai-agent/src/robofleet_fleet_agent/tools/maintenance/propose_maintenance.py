@@ -19,7 +19,7 @@ from ...memory.agent_state import clear_last_decision, set_last_decision
 from ..backend.robot_access import robot_access_error
 from ..data_sources import WorkOrder, WorkOrderStoreUnavailableError
 from ..fleet_request import Decision, fleet_request_from
-from ..tool_data import render_tool_data, render_tool_error
+from ..mark_as_data import render_tool_data, render_tool_error
 
 APPROVAL_INTERRUPT = "maintenance-approval"  # the interrupt's name, unique within this tool
 APPROVE = "approve"  # the ONLY response that writes a row (a plain string, as in the docs)
@@ -32,7 +32,7 @@ MAX_SUMMARY_CHARS = 500  # the table's CHECK
 SOURCE = "fleet_agent.maintenance_work_order"
 INVISIBLE = {"Cc", "Cf"}  # control and format characters (zero-width, bidi overrides, ...)
 
-# Added to the system prompt with the tool (`agent/instructions.py`), or without it.
+# Added to the system prompt with the tool (`agent/load_instructions.py`), or without it.
 PROPOSE_NOTE = """\
 Maintenance proposals: when the tool data justify it (a robot on the maintenance watchlist, a \
 worrying trend, overdue maintenance), you may propose one maintenance work order. A proposal \

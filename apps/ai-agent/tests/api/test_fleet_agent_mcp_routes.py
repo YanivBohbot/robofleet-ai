@@ -21,13 +21,13 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.api import resources
+from robofleet_fleet_agent.api import shared_resources
 from robofleet_fleet_agent.database_setup.mongodb.collections import (
     INCIDENT_CATEGORIES,
     INCIDENT_SEVERITIES,
     SHIFTS,
 )
-from robofleet_fleet_agent.tools.incident_notes.mongodb import (
+from robofleet_fleet_agent.tools.incident_notes.mongodb_tools import (
     FILTER_FIELDS,
     PROMPT_NOTE,
     describe_filter_fields,
@@ -135,7 +135,7 @@ def test_the_server_is_stopped_when_the_rest_of_the_startup_fails(
     def broken(**_: Any) -> None:
         raise RuntimeError("startup failed")
 
-    monkeypatch.setattr(resources, "Resources", broken)
+    monkeypatch.setattr(shared_resources, "Resources", broken)
     fake = FakeMcpClient()
     with (
         pytest.raises(RuntimeError, match="startup failed"),

@@ -5,7 +5,7 @@
 
 - Who writes it: our tools, with the functions at the end of this file. Never the model's text.
 - Who saves it: `conversation_memory.py`, one file per user, together with the messages.
-- Who shows it to the model: `agent/turn_context.py` (hints) and
+- Who shows it to the model: `agent/question_context.py` (hints) and
   `agent/display_preferences.py`.
 
 Strands concept: `agent.state`, a small key-value store that the model does not see. When each fact

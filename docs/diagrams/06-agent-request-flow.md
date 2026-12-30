@@ -1,6 +1,6 @@
 # 06. Fleet agent: the path of one question
 
-> **Status: Implemented** (step A1, `apps/ai-agent`, commit `d205db3`). The diagram follows the code order in `api/routes/question.py`, not a simplified order.
+> **Status: Implemented** (step A1, `apps/ai-agent`, commit `d205db3`). The diagram follows the code order in `api/routes/ask_question.py`, not a simplified order.
 >
 > **Changed on 2026-12-30:** step 4 (the token cache) no longer exists, step 6 asks `GET /api/v1/auth/me` (the user and their role), and step 11 no longer cleans the client's history: it is never read. The Mermaid version is up to date; the picture and the interactive version still show the old steps.
 
@@ -97,7 +97,7 @@ flowchart TD
 - **Soft stops inside the run** (the model gets an error result and the run goes on):
   - a tool outside the allow-list, or past the 6-call budget, is cancelled by `ToolGuard` with `BeforeToolCallEvent.cancel_tool` (15);
   - a robot the caller may not see (403) or that does not exist (404): the SQL or Kafka tool reads nothing (16);
-  - a network error, a timeout or a 5xx of the backend is tried once more for a read-only tool, and stops the run only if it fails again (16; not drawn, `tools/failed_calls.py`);
+  - a network error, a timeout or a 5xx of the backend is tried once more for a read-only tool, and stops the run only if it fails again (16; not drawn, `tools/failed_tool_calls.py`);
   - a database or Kafka outage: the tool answers "unavailable right now" as data (16).
 - **Order note:** this order comes from the code. The per-token limit (2) runs before the body is read and before the deadline. The memory (11) is restored when step 13 builds the agent, once the user's turn and the slot (12) are taken.
 
@@ -105,16 +105,16 @@ flowchart TD
 
 Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganizations of 2026-12-16 and 2026-12-30):
 
-- [`api/routes/question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/question.py): the order of the steps, `answer_question`; [`api/routes/shared_steps.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/shared_steps.py): the deadline, the budget, the slot; [`api/security/access_check.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/access_check.py): `check_token`, `check_user`; [`api/contract/error_mapping.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/error_mapping.py): the error mapping
-- [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py): the route; [`monitoring/request_log.py`](../../apps/ai-agent/src/robofleet_fleet_agent/monitoring/request_log.py): the log line; [`api/resources.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/resources.py): AWS credentials at startup
-- [`api/security/bearer_token.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/schemas.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/schemas.py), [`api/security/rate_limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/problems.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/problems.py)
+- [`api/routes/ask_question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py): the order of the steps, `answer_question`; [`api/routes/shared_steps.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/shared_steps.py): the deadline, the budget, the slot; [`api/security/access_check.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/access_check.py): `check_token`, `check_user`; [`api/contract/exception_to_http_error.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/exception_to_http_error.py): the error mapping
+- [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py): the route; [`monitoring/request_log.py`](../../apps/ai-agent/src/robofleet_fleet_agent/monitoring/request_log.py): the log line; [`api/shared_resources.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/shared_resources.py): AWS credentials at startup
+- [`api/security/bearer_token.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/chat_schemas.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/chat_schemas.py), [`api/security/rate_limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/http_errors.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/http_errors.py)
 - [`config/settings.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/settings.py): default limits (10, 120, 60 per minute; 4 runs)
-- [`safety/refusal.py`](../../apps/ai-agent/src/robofleet_fleet_agent/safety/refusal.py): `is_control_request`
-- [`memory/conversation_memory.py`](../../apps/ai-agent/src/robofleet_fleet_agent/memory/conversation_memory.py), [`tools/fleet_request.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/fleet_request.py), [`tools/tool_data.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/tool_data.py)
-- [`agent/run_agent.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/run_agent.py), [`agent/answer.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/answer.py)
-- [`agent/model.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/model.py), [`agent/limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/limits.py)
+- [`safety/refuse_robot_orders.py`](../../apps/ai-agent/src/robofleet_fleet_agent/safety/refuse_robot_orders.py): `is_control_request`
+- [`memory/conversation_memory.py`](../../apps/ai-agent/src/robofleet_fleet_agent/memory/conversation_memory.py), [`tools/fleet_request.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/fleet_request.py), [`tools/mark_as_data.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/mark_as_data.py)
+- [`agent/run_agent.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/run_agent.py), [`agent/agent_answer.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/agent_answer.py)
+- [`agent/bedrock_model.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/bedrock_model.py), [`agent/limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/limits.py)
 - [`safety/tool_guard.py`](../../apps/ai-agent/src/robofleet_fleet_agent/safety/tool_guard.py), [`monitoring/tool_calls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/monitoring/tool_calls.py)
-- [`tools/backend/robot_access.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`tools/failed_calls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/failed_calls.py) (since 2026-12-25; it replaced `tools/backend/backend_failure.py`), [`config/id_formats.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/id_formats.py)
+- [`tools/backend/robot_access.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/backend/robot_access.py), [`tools/failed_tool_calls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/tools/failed_tool_calls.py) (since 2026-12-25; it replaced `tools/backend/backend_failure.py`), [`config/id_formats.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/id_formats.py)
 - [`apps/ai-agent/ARCHITECTURE.md`](../../apps/ai-agent/ARCHITECTURE.md), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)
 
 ## Status notes

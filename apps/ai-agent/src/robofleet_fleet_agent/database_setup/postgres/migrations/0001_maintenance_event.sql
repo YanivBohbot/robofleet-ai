@@ -1,4 +1,4 @@
--- Migration 0001 of the fleet agent's OWN schema `fleet_agent` (applied by postgres/apply.py).
+-- Migration 0001 of the fleet agent's OWN schema `fleet_agent` (applied by postgres/setup_postgres.py).
 --
 -- Role in the architecture: the agent is the single writer of this schema (CLAUDE.md constraint
 -- 4). It never reads or writes the backend's schemas, and the backend never reads this one: the

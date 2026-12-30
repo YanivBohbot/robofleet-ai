@@ -7,7 +7,7 @@ One JSON object per line. Each line carries a `correlation_id`, which is also se
 | `chat request`, `chat stream request`, `approval request` | once per request, at its end | status, `outcome`, tools used, tokens, duration, how far it went (`stage`) | `monitoring/request_log.py` |
 | `tool call` | after each tool | the tool, `ok`, `error` or `cancelled`, the duration | `monitoring/tool_calls.py` |
 | `model call` | after each call to the model, failed ones too | duration, tokens, why it stopped | `monitoring/model_calls.py` |
-| `tool retried` | before a second try | the tool, the class of the error | `tools/failed_calls.py` |
+| `tool retried` | before a second try | the tool, the class of the error | `tools/failed_tool_calls.py` |
 | `mcp server restart` | the MongoDB server was restarted | `ok` or `failed`, the duration | `tools/incident_notes/mcp_server.py` |
 
 **Never written:** the question, the answer, what a tool received or returned, the token, a password, the text of an exception. The lines of the libraries lose their arguments for the same reason (`config/json_logs.py`).

@@ -1,4 +1,4 @@
-"""Hook: mark every MCP tool result as data, like our own tools do (`tools/tool_data.py`).
+"""Hook: mark every MCP tool result as data, like our own tools do (`tools/mark_as_data.py`).
 
 Strands concept: `AfterToolCallEvent.result` can be replaced; what is set here is what the model
 receives.
@@ -11,7 +11,7 @@ from typing import Any
 
 from strands.hooks import AfterToolCallEvent, HookProvider, HookRegistry
 
-from ..tool_data import render_tool_data
+from ..mark_as_data import render_tool_data
 
 MAX_TEXT_CHARS = 2_000  # errors and text-only results; render_tool_data caps the rest
 
@@ -38,7 +38,7 @@ class McpResultWrapper(HookProvider):
             data = structured
         else:
             data = {"text": text[:MAX_TEXT_CHARS]}
-        # A list of documents is capped item by item (see `tools/tool_data.py`).
+        # A list of documents is capped item by item (see `tools/mark_as_data.py`).
         list_key = "documents" if isinstance(data.get("documents"), list) else None
         rendered = render_tool_data(f"mcp:{name}", data, list_key=list_key)
         event.result = {
