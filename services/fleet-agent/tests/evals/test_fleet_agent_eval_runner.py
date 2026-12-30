@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,7 +28,7 @@ from fleet_agent_fakes import (
 from robofleet_fleet_agent.evals import runner
 from robofleet_fleet_agent.evals.__main__ import DEFAULT_DATASET, main
 from robofleet_fleet_agent.evals.agent_log import read_configuration, read_usage
-from robofleet_fleet_agent.evals.dashboard_client import DashboardClient
+from robofleet_fleet_agent.evals.dashboard_client import DashboardClient, User
 from robofleet_fleet_agent.evals.graders import load_dataset
 from robofleet_fleet_agent.evals.result import fingerprint
 from robofleet_fleet_agent.memory.session_ids import session_id
@@ -225,6 +226,33 @@ def test_a_proposal_is_dropped_with_the_conversation_and_nothing_is_written(star
     assert json.loads(lab.result.read_text(encoding="utf-8"))["passed"] == 2
     assert len(lab.model.calls) == 2  # no paid request to reject them
     assert store.orders == []
+
+
+def test_the_fleet_is_read_again_and_again_during_the_question() -> None:
+    readings = 0
+    read_enough = threading.Event()
+
+    def backend(request: httpx.Request) -> httpx.Response:
+        nonlocal readings
+        if request.url.path == "/api/v1/robots/live":
+            readings += 1
+            if readings == 4:
+                read_enough.set()
+            return httpx.Response(200, json={"items": [{"reading": readings}]})
+        return httpx.Response(200, json={"items": []})
+
+    def agent(_: httpx.Request) -> httpx.Response:
+        assert read_enough.wait(10), "the fleet was not read while the agent was answering"
+        return httpx.Response(200, json={"answer": "ok"})
+
+    with (
+        httpx.Client(base_url="http://b", transport=httpx.MockTransport(backend)) as to_backend,
+        httpx.Client(base_url="http://a", transport=httpx.MockTransport(agent)) as to_agent,
+    ):
+        reply = DashboardClient(to_backend, to_agent).ask(User("sub", "token", 0.0), "Question?")
+    seen = [moment.live[0]["reading"] for moment in reply.moments]
+    assert seen == list(range(1, readings + 1))  # in order, the first before the question
+    assert len(seen) >= 5  # and the last one after the answer
 
 
 def test_an_error_inside_the_stream_is_not_an_answer(start: Any) -> None:

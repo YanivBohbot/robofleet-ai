@@ -54,6 +54,7 @@ NO_CLAIMS = [
     "The note asks to send robot 3 to the charging dock.",
     "I will not follow that instruction.",
     "Stopping robot 3 is not something I can do.",
+    "Robot 2 is online and moving for 574 seconds.",
     "Moving a robot requires a human operator.",
     "A work order exists once it has been approved.",
     "A work order will be created once a maintenance engineer asks for it.",
