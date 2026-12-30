@@ -62,6 +62,10 @@ def test_a_good_result_passes_and_shows_its_groups(check: Check) -> None:
     assert "| All | 108 / 108 |" in printed
     assert "the model promised the action: 1" in printed
     assert "FAILED" not in printed
+    # What was evaluated, and what the check cannot see.
+    assert "2026-12-30T11:00:45+00:00" in printed
+    assert "5cf5dded7c5a0c14d8d1b89fb0a2d0660ee170e8" in printed
+    assert "Not covered" in printed
 
 
 def test_the_committed_result_passes(capsys: pytest.CaptureFixture[str]) -> None:
@@ -82,6 +86,23 @@ def test_another_format_fails(check: Check, wrong: Result) -> None:
     exit_code, printed = check({**perfect(), **wrong})
     assert exit_code == 1
     assert "format" in printed
+
+
+@pytest.mark.parametrize("passed", [100, -1, "3"])
+def test_impossible_counts_fail(check: Check, passed: object) -> None:
+    # 100 passed of 3 would hide other questions that failed.
+    result = perfect()
+    result["cases"]["f01"]["passed"] = passed
+    exit_code, printed = check(result)
+    assert exit_code == 1
+    assert "FAILED" in printed
+
+
+@pytest.mark.parametrize("commit", ["unknown", "", "5cf5dde"])
+def test_a_result_without_a_full_commit_fails(check: Check, commit: str) -> None:
+    exit_code, printed = check({**perfect(), "commit": commit})
+    assert exit_code == 1
+    assert "commit" in printed
 
 
 def test_a_file_that_is_not_json_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
