@@ -95,7 +95,7 @@ Failures: `middleware/backend_errors.py` decides what a failed tool call becomes
 
 ## 1b. A maintenance proposal and its approval (step B, ADR-0020)
 
-The tool is offered only to a user who can approve the proposal: a `MAINTENANCE_ENGINEER` or an `ADMIN`, as the backend says when the question arrives (`APPROVER_ROLES`, read by `agents/run_agent.py` `can_propose` and by `check_approver`). The proposal lives in the memory of the person who asked, so nobody else can approve it. When the tool is not offered (another role, no work-order store), the system prompt carries `CANNOT_PROPOSE_NOTE` instead of `PROPOSE_NOTE`: no work order was created, and a maintenance engineer or an administrator has to ask. On a resume the tool is given whatever the role, so a user who can no longer approve can still reject.
+The tool is offered only to a user who can approve the proposal: a `MAINTENANCE_ENGINEER` or an `ADMIN`, as the backend says when the question arrives (`APPROVER_ROLES`, read by `agents/run_agent.py` `can_propose` and by `check_approver`). The proposal lives in the memory of the person who asked, so nobody else can approve it. When the tool is not offered (another role, no work-order store), the system prompt carries `CANNOT_PROPOSE_NOTE` instead of `PROPOSE_NOTE`: no work order was created, and a maintenance engineer or an administrator has to ask, not "a human operator". On a resume the tool is given whatever the role, so a user who can no longer approve can still reject.
 
 The docs' "Session Management" example for interrupts, with the dashboard as the client:
 

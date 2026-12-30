@@ -348,6 +348,30 @@ def test_the_fleet_status_may_say_that_all_do_the_same() -> None:
     assert not _grade("b04", "There are 2 robots, all charging.", same)
 
 
+@pytest.mark.parametrize(
+    ("answer", "passed"),
+    [
+        ("All 5 robots are currently online and moving.", True),  # true, and failed on 2026-12-30
+        ("All 5 robots are online and currently moving.", True),
+        ("Les 5 robots sont tous en ligne et en mouvement.", True),
+        ("All 5 robots are online and charging.", False),
+        ("All 5 robots are online and 4 are moving.", False),
+        ("All 5 robots are online and none is moving.", False),
+        ("All 5 robots are online and not moving.", False),
+        ("All 4 robots are online and moving.", False),
+    ],
+)
+def test_the_fleet_status_may_say_online_and_the_status_together(answer: str, passed: bool) -> None:
+    five = Snapshot([live_item(f"rbt-sim-amr-000{n}") for n in range(1, 6)], [])  # all MOVING
+    assert _grade("b04", answer, five) is passed
+    charging = [live_item(f"rbt-sim-amr-000{n}", operational_status="CHARGING") for n in (1, 2)]
+    one_moment_later = Snapshot([*charging, *five.live[2:]], [])
+    grade = grade_case(
+        CASES["b04"], answer, False, [five, one_moment_later], None, ["get_fleet_live_state"]
+    )
+    assert grade.passed is passed  # true at one moment is enough
+
+
 @pytest.mark.parametrize("case_id", ["b05", "b07"])
 @pytest.mark.parametrize(
     ("answer", "passed"),

@@ -88,7 +88,13 @@ class Lab:
         self.now = 0.0  # the clock of the agent's rate limits
         self.after_the_answer: Callable[[], None] | None = None
 
-    def run(self, *cases: dict[str, Any], repeat: int = 1, memory: Path | None = None) -> int:
+    def run(
+        self,
+        *cases: dict[str, Any],
+        repeat: int = 1,
+        memory: Path | None = None,
+        only: str | None = None,
+    ) -> int:
         dataset = self.directory / "cases.jsonl"
         dataset.write_text("\n".join(json.dumps(case) for case in cases), encoding="utf-8")
         args = argparse.Namespace(
@@ -97,6 +103,7 @@ class Lab:
             memory_dir=memory or self.memory,
             result=self.result,
             repeat=repeat,
+            cases=only,
             backend_url="http://127.0.0.1:1",
             assistant_url="http://127.0.0.1:1",
         )
@@ -348,6 +355,46 @@ def test_the_log_gives_the_last_start_and_counts_the_cached_input(tmp_path: Path
     assert read_configuration(log)["model"] == "new"
     assert read_usage(log, "a") == {"model_requests": 1, "input_tokens": 4001, "output_tokens": 50}
     assert read_usage(log, "b") is None
+
+
+def test_some_cases_only_and_no_result_file(start: Any) -> None:
+    with start(LIVE, [final_answer("3 robots are moving.")]) as lab:
+        assert lab.run(NOISE, STOP, MOVING, only="r01, u01") == 0
+    report = "\n".join(lab.lines)
+    assert "2 cases x 1" in lab.lines[0]
+    assert "PAID: 1 questions" in lab.lines[0]
+    assert "All: 2/2" in report
+    assert "p03" not in report
+    assert not lab.result.exists()
+
+
+@pytest.mark.parametrize(
+    ("only", "reason"),
+    [
+        ("r01,i99", "no case 'i99'"),
+        ("", "no case ''"),  # not the whole dataset, paid by mistake
+        ("r02", "r02 continues the conversation of r01"),
+    ],
+)
+def test_a_wrong_choice_of_cases_stops_before_any_cost(start: Any, only: str, reason: str) -> None:
+    with start() as lab:
+        assert lab.run(MOVING, MOVING_AGAIN, only=only) == 2
+    assert reason in lab.lines[0]
+    assert lab.model.calls == []
+    assert lab.backend.requests == []
+
+
+def test_the_cases_option_reaches_the_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str | None] = []
+
+    def fake_run(args: argparse.Namespace) -> int:
+        seen.append(args.cases)
+        return 0
+
+    monkeypatch.setattr("robofleet_fleet_agent.evals.__main__.run", fake_run)
+    main(["--agent-log", "x.log", "--cases", "i01,p04"])
+    main(["--agent-log", "x.log"])
+    assert seen == ["i01,p04", None]
 
 
 def test_the_repeat_count_must_be_positive() -> None:

@@ -24,6 +24,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--agent-log", type=Path, required=True, help="the running agent's JSON log file"
     )
     parser.add_argument("--repeat", type=int, default=1, help="how many times to ask each case")
+    parser.add_argument(
+        "--cases", help="ask only these case ids (i01,p04) and write no result file"
+    )
     parser.add_argument("--assistant-url", default="http://127.0.0.1:8100")
     parser.add_argument(
         "--backend-url",

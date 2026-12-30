@@ -13,6 +13,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,12 @@ class Evaluation:
 def run(args: argparse.Namespace, out: Print = print) -> int:
     """0: every case got an answer, right or wrong. 1: some got none. 2: not run, no result."""
     cases = load_dataset(args.dataset)
+    if args.cases is not None:
+        try:
+            cases = _only(args.cases, cases)
+        except ValueError as error:
+            out(f"Eval not run: {error}")
+            return 2
     configuration = read_configuration(args.agent_log)
     reason = _why_not(configuration, args.memory_dir, cases)
     if reason is not None:
@@ -128,6 +135,10 @@ def run(args: argparse.Namespace, out: Print = print) -> int:
             evaluation.forget_everyone()
 
     total = _report(cases, evaluation, out)
+    exit_code = 1 if total["errors"] else 0
+    if args.cases is not None:
+        out("No result file: only some cases were asked.")
+        return exit_code
     result = {
         "format": FORMAT,
         "date": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -150,7 +161,21 @@ def run(args: argparse.Namespace, out: Print = print) -> int:
     }
     write_result(args.result, result)
     out(f"Result written to {args.result}")
-    return 1 if total["errors"] else 0
+    return exit_code
+
+
+def _only(ids: str, cases: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cases named in "i01,p04", in the order of the dataset."""
+    chosen = {case_id.strip() for case_id in ids.split(",")}
+    unknown = chosen - {case["id"] for case in cases}
+    if unknown:
+        raise ValueError(f"no case {', '.join(map(repr, sorted(unknown)))} in the dataset.")
+    for before, case in pairwise(cases):
+        if case["id"] in chosen and case.get("continues_previous") and before["id"] not in chosen:
+            raise ValueError(
+                f"{case['id']} continues the conversation of {before['id']}: ask both."
+            )
+    return [case for case in cases if case["id"] in chosen]
 
 
 def _account(case: Case) -> str:
