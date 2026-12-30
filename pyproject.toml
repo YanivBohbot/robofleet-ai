@@ -15,7 +15,7 @@ dev = [
   "pytest==9.2.0",
   "ruff==0.17.8",
   "testcontainers[mongodb]==4.15.0",
-  "types-jsonschema==4.26.0.20261006",
+  "types-jsonschema==4.26.0.20261224",
   "types-pyyaml==6.0.12.20261217",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.
   "robofleet-event-contracts",
