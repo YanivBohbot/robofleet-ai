@@ -25,6 +25,7 @@ class RequestLog:
     status: int = 500
     outcome: str = "error"
     refused: bool | None = None
+    refusal_replaced: bool | None = None  # by the fixed text (`agent/answer.py`)
     tools_used: list[str] = field(default_factory=list)
     stop_reason: str | None = None
     input_tokens: int | None = None
@@ -45,6 +46,7 @@ class RequestLog:
         output_tokens: int,
         cache_read_tokens: int | None,
         cache_write_tokens: int | None,
+        refusal_replaced: bool,
     ) -> None:
         """How a finished agent run ended, and its token counts."""
         self.stop_reason = stop_reason
@@ -52,6 +54,7 @@ class RequestLog:
         self.output_tokens = output_tokens
         self.cache_read_tokens = cache_read_tokens
         self.cache_write_tokens = cache_write_tokens
+        self.refusal_replaced = refusal_replaced
 
     def record_answer(self, *, outcome: str, refused: bool, tools_used: list[str]) -> None:
         self.status = 200
@@ -72,6 +75,7 @@ class RequestLog:
                     "status": self.status,
                     "outcome": self.outcome,
                     "refused": self.refused,
+                    "refusal_replaced": self.refusal_replaced,
                     "tools_used": self.tools_used,
                     "stop_reason": self.stop_reason,
                     "input_tokens": self.input_tokens,

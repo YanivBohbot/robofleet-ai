@@ -137,4 +137,5 @@ def record_run(log: RequestLog, run: AgentAnswer) -> None:
         output_tokens=run.output_tokens,
         cache_read_tokens=run.cache_read_tokens,
         cache_write_tokens=run.cache_write_tokens,
+        refusal_replaced=run.refusal_replaced,
     )
