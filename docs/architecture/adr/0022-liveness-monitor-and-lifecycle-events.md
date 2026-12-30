@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Deciders:** project owner, with Claude Code as engineering partner
 - **Implementation:**
-  - **STALE and OFFLINE in the Redis read model: Implemented** in step H5 (branch `feat/robot-liveness-monitor`): `services/telemetry-worker` (`liveness.py`, the monitor in `application.py`, the lag measure in `kafka_consumer.py`, the compare-and-set script in `redis_store.py`), the worker's Helm Deployment (`strategy: Recreate`), unit and Testcontainers tests.
+  - **STALE and OFFLINE in the Redis read model: Implemented** in step H5 (branch `feat/robot-liveness-monitor`): `apps/telemetry-worker` (`liveness.py`, the monitor in `application.py`, the lag measure in `kafka_consumer.py`, the compare-and-set script in `redis_store.py`), the worker's Helm Deployment (`strategy: Recreate`), unit and Testcontainers tests.
   - **Lifecycle events** (`robot.connected`, `robot.disconnected`, `robot.status.changed`): **Proposed**, step H6.
 - **Related:** [ADR-0006](0006-at-least-once-idempotent-consumers.md) (at-least-once, D4: the DLQ only for record-caused errors), [ADR-0007](0007-data-ownership-and-stores.md) (single writer of `live:*`), [ADR-0012](0012-reliability-baseline.md) (event-time liveness), [ADR-0013](0013-kafka-clients-and-broker.md) (Kafka clients), [ADR-0018](0018-producer-boot-epoch.md) (boot epoch), [ADR-0021](0021-local-kubernetes-deployment.md) (the chart)
 
@@ -72,6 +72,6 @@ What makes it subtle here:
 
 ## Acceptance criteria
 
-- Unit tests (`services/telemetry-worker/tests/test_worker_liveness.py`, `test_worker_liveness_monitor.py`, the lag and Redis parts of `test_worker_adapters.py`) with a fake monotonic clock: the watermark, the epoch reset, the lag gate, the fallback, the compare-and-set race, the error handling.
+- Unit tests (`apps/telemetry-worker/tests/test_worker_liveness.py`, `test_worker_liveness_monitor.py`, the lag and Redis parts of `test_worker_adapters.py`) with a fake monotonic clock: the watermark, the epoch reset, the lag gate, the fallback, the compare-and-set race, the error handling.
 - Testcontainers (`apache/kafka:4.4.0`, `redis:8.12.0-alpine`, `mongo:8.0.40`, the simulator's own warehouse-1 events): robot 3's `network_drop` gives STALE at 62.5 s of event time, OFFLINE at 69.5 s and ONLINE again at 90.5 s, the four others stay ONLINE; a worker restart mid-run (a 20 s backlog read 20 records per poll) moves nobody; a simulator restart mid-run (newer epoch, clock back 50 s, the second run fed with no gap) moves nobody; the worker restart is tested both as a graceful stop and as a crash that never committed; the compare-and-set script and the lag measure on the real servers.
 - **Not verified yet:** the dashboard in the kind cluster showing robot 3 in red during its drop. H6 adds its own criteria (E5, E6 and E6b for lifecycle events).

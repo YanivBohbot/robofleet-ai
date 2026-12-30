@@ -2,7 +2,7 @@
 
 > **Status:** Final report of the project, 2026-12-10. On 2026-12-09 the owner cut the scope to fit the time left (see the [roadmap](implementation-roadmap.md)). This report covers what was **implemented** and **measured**, and what stays **Proposed**. Every number here was measured on the dev machine (Windows 11, 16 GB RAM, no GPU) or in GitHub Actions; none is a target.
 
-> **Update 2026-12-14:** the LangChain/OpenAI assistant described below (`services/ai-assistant`) was removed and replaced by the Strands fleet agent ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md), [`services/fleet-agent`](../../services/fleet-agent/README.md)). The assistant rows of this report are kept as a historical record of the 2026-12-10 state.
+> **Update 2026-12-14:** the LangChain/OpenAI assistant described below (`services/ai-assistant`) was removed and replaced by the Strands fleet agent ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md), [`apps/ai-agent`](../../apps/ai-agent/README.md)). The assistant rows of this report are kept as a historical record of the 2026-12-10 state.
 
 > **Update 2026-12-28:** a first part of Phase 4 was built after this report: the robot command channel, missions to one point and the simulated emergency stop, in the simulator, the backend and the dashboard ([ADR-0026](../architecture/adr/0026-robot-command-channel.md)). Manual driving followed on 2026-12-29 ([ADR-0027](../architecture/adr/0027-manual-driving.md)). The [roadmap](implementation-roadmap.md) says what was measured and what is still Proposed.
 
@@ -25,10 +25,10 @@ flowchart LR
 | Part | What it does | Where |
 |---|---|---|
 | Event contracts | JSON Schemas with golden fixtures; generated TS types and Pydantic models; CI fails on stale code | [packages/event-contracts](../../packages/event-contracts/README.md) |
-| Simulator | Deterministic multi-robot simulation (sim clock, seeds); registers its robots; publishes to Kafka | [robotics/python-simulator](../../robotics/python-simulator/README.md) |
-| Telemetry worker | Consumes Kafka and keeps the latest state per robot in Redis. A Lua sequence guard drops stale events, and offsets are committed after the write | [services/telemetry-worker](../../services/telemetry-worker/README.md) |
+| Simulator | Deterministic multi-robot simulation (sim clock, seeds); registers its robots; publishes to Kafka | [apps/simulator](../../apps/simulator/README.md) |
+| Telemetry worker | Consumes Kafka and keeps the latest state per robot in Redis. A Lua sequence guard drops stale events, and offsets are committed after the write | [apps/telemetry-worker](../../apps/telemetry-worker/README.md) |
 | Backend | NestJS modular monolith: config, JSON logs with correlation id, health checks, login with JWT and roles, robot registry, live robot state | [apps/backend](../../apps/backend/README.md) |
-| Dashboard | Login, fleet table, warehouse map with headings, robot detail, assistant chat | [apps/frontend](../../apps/frontend/README.md) |
+| Dashboard | Login, fleet table, warehouse map with headings, robot detail, assistant chat | [apps/dashboard](../../apps/dashboard/README.md) |
 | AI fleet assistant | One agent with 3 GET-only tools. It refuses robot control and treats tool data as untrusted | `services/ai-assistant` (removed on 2026-12-14, see the update above) |
 | Delivery | 16 PRs, each merged only with a green `ci-ok`: lint, types, unit, contract and Testcontainers tests, dependency audit, CodeQL | [.github/workflows](../../.github/workflows/ci.yml) |
 
@@ -124,5 +124,5 @@ Limits:
 - Robots closer than about 2 m can take each other's clicks.
 - It was tested in Chromium only.
 
-Details: [apps/frontend/README.md](../../apps/frontend/README.md#3d-floor-view).
+Details: [apps/dashboard/README.md](../../apps/dashboard/README.md#3d-floor-view).
 

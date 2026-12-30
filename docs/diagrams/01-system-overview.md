@@ -42,7 +42,7 @@ flowchart LR
 |---|---|
 | Simulator, Kafka topic, telemetry worker, Redis `live:v1` | Implemented |
 | Backend auth, registry, live state; React dashboard (1 s polling, 2D/3D floor) | Implemented |
-| Fleet agent (Strands, Bedrock Nova Lite, 6 read-only tools) | Implemented, and evaluated on the real stack ([README](../../services/fleet-agent/README.md#eval)). Not drawn: the incident notes in MongoDB, and the two tools that write (an approved work order, the user's display preferences) |
+| Fleet agent (Strands, Bedrock Nova Lite, 6 read-only tools) | Implemented, and evaluated on the real stack ([README](../../apps/ai-agent/README.md#eval)). Not drawn: the incident notes in MongoDB, and the two tools that write (an approved work order, the user's display preferences) |
 | Direct command channel, missions, emergency stop latch and speed limit in the simulator (ADR-0026) | Implemented |
 | Manual driving from the dashboard, with a 300 ms watchdog in the simulator (ADR-0027) | Implemented |
 | Control leases in PostgreSQL (ADR-0008) | Proposed. Today the backend keeps the driver in memory |
@@ -51,10 +51,10 @@ flowchart LR
 
 ## Source of truth
 
-- [robotics/python-simulator/src/robofleet_simulator/kafka_sink.py](../../robotics/python-simulator/src/robofleet_simulator/kafka_sink.py), [registration.py](../../robotics/python-simulator/src/robofleet_simulator/registration.py), [scenarios/warehouse-1.yaml](../../robotics/python-simulator/scenarios/warehouse-1.yaml)
+- [apps/simulator/src/robofleet_simulator/kafka_sink.py](../../apps/simulator/src/robofleet_simulator/kafka_sink.py), [registration.py](../../apps/simulator/src/robofleet_simulator/registration.py), [scenarios/warehouse-1.yaml](../../apps/simulator/scenarios/warehouse-1.yaml)
 - [infrastructure/compose/compose.yaml](../../infrastructure/compose/compose.yaml)
-- [services/telemetry-worker/src/robofleet_telemetry_worker/kafka_consumer.py](../../services/telemetry-worker/src/robofleet_telemetry_worker/kafka_consumer.py), [application.py](../../services/telemetry-worker/src/robofleet_telemetry_worker/application.py), [redis_store.py](../../services/telemetry-worker/src/robofleet_telemetry_worker/redis_store.py)
+- [apps/telemetry-worker/src/robofleet_telemetry_worker/kafka_consumer.py](../../apps/telemetry-worker/src/robofleet_telemetry_worker/kafka_consumer.py), [application.py](../../apps/telemetry-worker/src/robofleet_telemetry_worker/application.py), [redis_store.py](../../apps/telemetry-worker/src/robofleet_telemetry_worker/redis_store.py)
 - [apps/backend/src/main.ts](../../apps/backend/src/main.ts), [common/auth/roles.ts](../../apps/backend/src/common/auth/roles.ts), [live-state.controller.ts](../../apps/backend/src/modules/live-state/adapters/http/live-state.controller.ts), [prisma/schema.prisma](../../apps/backend/prisma/schema.prisma)
-- [apps/frontend/vite.config.ts](../../apps/frontend/vite.config.ts), [useLiveSnapshot.ts](../../apps/frontend/src/fleet/useLiveSnapshot.ts), [app/views.ts](../../apps/frontend/src/app/views.ts)
-- [services/fleet-agent/README.md](../../services/fleet-agent/README.md), [safety/refusal.py](../../services/fleet-agent/src/robofleet_fleet_agent/safety/refusal.py), [tools/telemetry/kafka_reader.py](../../services/fleet-agent/src/robofleet_fleet_agent/tools/telemetry/kafka_reader.py), [config/settings.py](../../services/fleet-agent/src/robofleet_fleet_agent/config/settings.py), [database_setup/postgres/apply.py](../../services/fleet-agent/src/robofleet_fleet_agent/database_setup/postgres/apply.py)
+- [apps/dashboard/vite.config.ts](../../apps/dashboard/vite.config.ts), [useLiveSnapshot.ts](../../apps/dashboard/src/fleet/useLiveSnapshot.ts), [app/views.ts](../../apps/dashboard/src/app/views.ts)
+- [apps/ai-agent/README.md](../../apps/ai-agent/README.md), [safety/refusal.py](../../apps/ai-agent/src/robofleet_fleet_agent/safety/refusal.py), [tools/telemetry/kafka_reader.py](../../apps/ai-agent/src/robofleet_fleet_agent/tools/telemetry/kafka_reader.py), [config/settings.py](../../apps/ai-agent/src/robofleet_fleet_agent/config/settings.py), [database_setup/postgres/apply.py](../../apps/ai-agent/src/robofleet_fleet_agent/database_setup/postgres/apply.py)
 - [ADR-0007](../architecture/adr/0007-data-ownership-and-stores.md), [ADR-0008](../architecture/adr/0008-control-plane-and-safety-controller.md), [ADR-0010](../architecture/adr/0010-realtime-websocket-fanout.md), [data-architecture.md](../architecture/data-architecture.md)

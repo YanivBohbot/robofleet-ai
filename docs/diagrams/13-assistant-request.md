@@ -41,6 +41,6 @@ Where it can stop: 401 (bad token), 403 (role refused), 413/422 (body), 429 (rat
 
 ## Source of truth
 
-- [services/fleet-agent/src/robofleet_fleet_agent/api/routes/question.py](../../services/fleet-agent/src/robofleet_fleet_agent/api/routes/question.py), [api/app.py](../../services/fleet-agent/src/robofleet_fleet_agent/api/app.py)
-- [tools/backend/backend_client.py](../../services/fleet-agent/src/robofleet_fleet_agent/tools/backend/backend_client.py), [agent/model.py](../../services/fleet-agent/src/robofleet_fleet_agent/agent/model.py)
+- [apps/ai-agent/src/robofleet_fleet_agent/api/routes/question.py](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/question.py), [api/app.py](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py)
+- [tools/backend/backend_client.py](../../apps/ai-agent/src/robofleet_fleet_agent/tools/backend/backend_client.py), [agent/model.py](../../apps/ai-agent/src/robofleet_fleet_agent/agent/model.py)
 - [infrastructure/helm/robofleet/templates/gateway/httproutes.yaml](../../infrastructure/helm/robofleet/templates/gateway/httproutes.yaml), [templates/fleet-agent/configmap.yaml](../../infrastructure/helm/robofleet/templates/fleet-agent/configmap.yaml)

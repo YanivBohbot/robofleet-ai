@@ -16,13 +16,13 @@ Read first: `CLAUDE.md`, the ADRs the change touches (`docs/architecture/adr/`),
    - No circular imports. No logic duplicated across files that already exists elsewhere in the repo (search before you claim it is new).
 2. **Size** (guidelines, not hard limits; justify each finding)
    - A source file over about 300 lines, or a function over about 50 lines, needs a reason to stay that way. Suggest where to split.
-   - **Hard rule (owner, 2026-12-24):** every file in `services/fleet-agent/src/robofleet_fleet_agent/agent/` is at most 300 lines, header included. A file over it is a **must-fix**.
+   - **Hard rule (owner, 2026-12-24):** every file in `apps/ai-agent/src/robofleet_fleet_agent/agent/` is at most 300 lines, header included. A file over it is a **must-fix**.
    - Deep nesting (more than 3 levels) and long parameter lists.
 3. **Readability for a learner** (the owner learns from this code)
    - Every file starts with a header comment: its role in the architecture and the library concept it shows.
    - Clear names, short functions, comments that explain *why*, not *what*.
    - **No home-made layer where the library has a documented mechanism** (custom tool sets, wrappers, registries). An earlier version of the agent was judged far too complex for exactly this reason: prefer the documented pattern, used as-is.
-4. **Strands conformance** (for `services/fleet-agent` and any Strands code)
+4. **Strands conformance** (for `apps/ai-agent` and any Strands code)
    - Each Strands API used (`Agent`, `stream_async` / `invoke_async`, hooks and events, `MCPClient`, session managers, conversation/context managers, interrupts, `cancel_signal`, limits) matches the official docs at https://strandsagents.com/docs/user-guide/sdk/ **and** the installed source under `.venv/Lib/site-packages/strands/` (version in `uv.lock`).
    - When docs and source disagree, the source wins: check that the code comment records the version and module checked.
    - Flag any invented API, private (`_name`) API used without a comment saying why, or deprecated parameter used without a recorded decision.

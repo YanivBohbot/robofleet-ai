@@ -15,7 +15,7 @@ The brief says which one. Without a word about it, review the change.
 - **Change review:** the files the brief names, plus what they call and who calls them.
 - **Audit:** one layer, or all of them. Go through the layers below in order, then the paths between them. List what you did not have time to check.
 
-## Layer 1: agentic (`services/fleet-agent`)
+## Layer 1: agentic (`apps/ai-agent`)
 
 - **Excessive agency:** the tools are read-only, except the two recorded exceptions (a maintenance work order after a human approval, ADR-0020; the user's own display preferences, ADR-0024). No tool can move, stop or drive a robot. The allow-list in code decides (`tools/registry.py`, `safety/tool_guard.py`), never the prompt.
 - **Prompt injection:** text from MongoDB, PostgreSQL, Kafka, robots and past conversations is data. It reaches the model marked as untrusted, and cannot open a new tool, approve a proposal or change whose data is read.
@@ -34,7 +34,7 @@ The brief says which one. Without a word about it, review the change.
 - **Abuse:** rate limits, body and message sizes, maps and queues that grow with requests.
 - **Errors and logs:** no internals in a 5xx, no secret in a log, and an audit row for each command.
 
-## Layer 3: frontend (`apps/frontend`)
+## Layer 3: frontend (`apps/dashboard`)
 
 - **Token:** in memory only. Never in `localStorage`, `sessionStorage`, a cookie, a URL or a log. It is sent only to our own API, and gone after logout or a 401.
 - **Untrusted text:** answers of the assistant, robot names, notes and error details are rendered as text. No `dangerouslySetInnerHTML`, no link or image built from them without a check of the URL.

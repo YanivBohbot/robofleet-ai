@@ -45,7 +45,7 @@ With the same seed and scenario, `InMemorySink` gets a byte-identical event sequ
 
 **Failure windows** are half-open, `[at_s, at_s + duration_s)`. During a `network_drop` the robot keeps moving and its events are still built (the shared sequence advances), but none leaves the robot: consumers see the gap in `sequence` and in time.
 
-**Scenario format (implemented, abbreviated; the full file is [`scenarios/warehouse-1.yaml`](../../robotics/python-simulator/scenarios/warehouse-1.yaml)):**
+**Scenario format (implemented, abbreviated; the full file is [`scenarios/warehouse-1.yaml`](../../apps/simulator/scenarios/warehouse-1.yaml)):**
 
 ```yaml
 name: warehouse-1
@@ -94,7 +94,7 @@ This is a simulated safety controller, not certified functional safety.
 | `command.*` and `mission.*` Kafka events | Proposed, with their first consumer |
 | Manual driving, robot side: session, sequence, expiry and speed checks, 300 ms watchdog, wait after 5 s of silence, position sent back at 10 Hz | **Implemented** in the simulator (`safety.py`, `driving.py`, `driving_reports.py`, [ADR-0027](adr/0027-manual-driving.md)) |
 | Manual driving, backend side: one driver per robot, checks on every order, routes to take control, drive and release | **Implemented** in the backend (`modules/control`, ADR-0027) |
-| Manual driving, dashboard panel: hold to move, 10 orders per second, at most 2 waiting | **Implemented** in the dashboard (`apps/frontend/src/control`, ADR-0027) |
+| Manual driving, dashboard panel: hold to move, 10 orders per second, at most 2 waiting | **Implemented** in the dashboard (`apps/dashboard/src/control`, ADR-0027) |
 | Acceleration limit | Proposed |
 | Obstacle detection | Not planned |
 

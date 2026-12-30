@@ -83,10 +83,10 @@ Open http://127.0.0.1:5173 and log in as `observer@robofleet.local` with the `SE
 
 ```
 apps/backend                NestJS API: auth, roles, robot registry, live state
-apps/frontend               React dashboard (2D/3D, views by role, assistant chat)
-services/fleet-agent        Strands AI agent on Amazon Bedrock
-services/telemetry-worker   Kafka → Redis live state
-robotics/python-simulator   deterministic multi-robot simulator
+apps/dashboard              React dashboard (2D/3D, views by role, assistant chat)
+apps/ai-agent               Strands AI agent on Amazon Bedrock
+apps/telemetry-worker       Kafka → Redis live state
+apps/simulator              deterministic multi-robot simulator
 packages/event-contracts    JSON Schemas, fixtures, generated types
 infrastructure/compose      Kafka, PostgreSQL, Redis (Docker)
 docs/                       architecture, ADRs, diagrams, roadmap

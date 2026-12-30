@@ -225,7 +225,7 @@ components:
       name: dead-letter
       title: Dead-lettered record
       description: |
-        Header contract checked by `services/telemetry-worker/tests/test_worker_dlq_producer.py`.
+        Header contract checked by `apps/telemetry-worker/tests/test_worker_dlq_producer.py`.
         Every header value is UTF-8 (ASCII) bytes on the wire; integers are decimal strings. The
         original record's headers come first, unchanged, except any whose name is one of the
         headers below (dropped, so each appears exactly once and cannot be planted by a producer).

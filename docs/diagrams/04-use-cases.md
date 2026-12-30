@@ -34,16 +34,16 @@ The fleet agent has six read-only tools: `get_fleet_live_state`, `get_robot_live
 |---|---|
 | Overview, Operations, Maintenance, Diagnostics, Registry tabs | Implemented |
 | Register a robot (ADMIN, `POST /api/v1/robots`) | Implemented |
-| AI assistant questions (all roles) | Implemented, and evaluated on the real stack ([fleet agent README](../../services/fleet-agent/README.md#eval)) |
+| AI assistant questions (all roles) | Implemented, and evaluated on the real stack ([fleet agent README](../../apps/ai-agent/README.md#eval)) |
 | Control a robot through the AI | Refused by design (deterministic pre-check, then the model's own refusal; every tool is read-only) |
 | Send a robot to a point, cancel, emergency stop and reset (`FLEET_OPERATOR`, `ADMIN`) | Implemented (ADR-0026). Simulated safety only, never certified |
 | Drive a robot by hand (`FLEET_OPERATOR`, `ADMIN`) | Implemented (ADR-0027). Simulated safety only, never certified |
 
 ## Source of truth
 
-- [apps/frontend/src/app/views.ts](../../apps/frontend/src/app/views.ts)
-- [apps/frontend/src/fleet/OverviewView.tsx](../../apps/frontend/src/fleet/OverviewView.tsx), [views/OperationsView.tsx](../../apps/frontend/src/views/OperationsView.tsx), [views/MaintenanceView.tsx](../../apps/frontend/src/views/MaintenanceView.tsx), [views/DiagnosticsView.tsx](../../apps/frontend/src/views/DiagnosticsView.tsx), [views/RegistryView.tsx](../../apps/frontend/src/views/RegistryView.tsx)
-- [apps/frontend/src/assistant/chatApi.ts](../../apps/frontend/src/assistant/chatApi.ts), [AssistantPanel.tsx](../../apps/frontend/src/assistant/AssistantPanel.tsx)
+- [apps/dashboard/src/app/views.ts](../../apps/dashboard/src/app/views.ts)
+- [apps/dashboard/src/fleet/OverviewView.tsx](../../apps/dashboard/src/fleet/OverviewView.tsx), [views/OperationsView.tsx](../../apps/dashboard/src/views/OperationsView.tsx), [views/MaintenanceView.tsx](../../apps/dashboard/src/views/MaintenanceView.tsx), [views/DiagnosticsView.tsx](../../apps/dashboard/src/views/DiagnosticsView.tsx), [views/RegistryView.tsx](../../apps/dashboard/src/views/RegistryView.tsx)
+- [apps/dashboard/src/assistant/chatApi.ts](../../apps/dashboard/src/assistant/chatApi.ts), [AssistantPanel.tsx](../../apps/dashboard/src/assistant/AssistantPanel.tsx)
 - [apps/backend/src/modules/fleet/adapters/http/robots.controller.ts](../../apps/backend/src/modules/fleet/adapters/http/robots.controller.ts)
-- [services/fleet-agent/README.md](../../services/fleet-agent/README.md), [tools/registry.py](../../services/fleet-agent/src/robofleet_fleet_agent/tools/registry.py), [safety/refusal.py](../../services/fleet-agent/src/robofleet_fleet_agent/safety/refusal.py)
+- [apps/ai-agent/README.md](../../apps/ai-agent/README.md), [tools/registry.py](../../apps/ai-agent/src/robofleet_fleet_agent/tools/registry.py), [safety/refusal.py](../../apps/ai-agent/src/robofleet_fleet_agent/safety/refusal.py)
 - [ADR-0008](../architecture/adr/0008-control-plane-and-safety-controller.md), [ADR-0027](../architecture/adr/0027-manual-driving.md), [README safety disclaimer](../../README.md)

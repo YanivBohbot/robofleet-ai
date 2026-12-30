@@ -3,7 +3,7 @@
 - **Status:** Accepted (owner decision, 2026-12-14: A2 plan approved with changes; on 2026-12-15 the owner asked to simplify both parts to the documented Strands patterns).
 - **Date:** 2026-12-14, revised 2026-12-15, 2026-12-16 (`aggregate` dropped, budget 90,000: see the end of the Decision), 2026-12-25 (a dead MCP server is restarted: same place; `context_manager` replaces `conversation_manager`: see the end of Decision 1), 2026-12-30 (the memory is always on: end of the Decision) and 2026-12-27 (fields declared in the `filter` and `query` arguments, longer prompt note: same place)
 - **Deciders:** project owner, with Claude Code as engineering partner
-- **Implementation:** `services/fleet-agent` (step A2 of [ADR-0017](0017-strands-agents-on-bedrock.md)). Unit tests and Testcontainers integration tests pass (2026-12-15). The eval first ran against the live stack on 2026-12-27; since 2026-12-30 it always runs with the memory and MongoDB on (see the end of the Decision). Security review: 2026-12-15 (see the residual risks).
+- **Implementation:** `apps/ai-agent` (step A2 of [ADR-0017](0017-strands-agents-on-bedrock.md)). Unit tests and Testcontainers integration tests pass (2026-12-15). The eval first ran against the live stack on 2026-12-27; since 2026-12-30 it always runs with the memory and MongoDB on (see the end of the Decision). Security review: 2026-12-15 (see the residual risks).
 
 ## Context and problem
 
@@ -132,7 +132,7 @@ The prompt note adds about 400 characters (since 2026-12-27: 1,521, plus 2,500 i
 **Revision of 2026-12-25 (owner decision): a dead MCP server is restarted.** Until now only a restart of the agent repaired it, because Strands' `auto_reconnect` does not cover a stdio server that exits.
 - *Decision:* when a `mongo_` call fails and the server no longer answers `tools/list`, the agent restarts the process (one restart shared by all requests, at most one every 30 s) and runs the call once more. This is safe because the three tools only read. If that fails, the model gets a fixed error and goes on with its other tools.
 - *More Python than the documented pattern, on purpose:* a small class owns the client's life, and the transport can be aborted, because `MCPClient.start()` never returns when a server starts but stays silent (its `startup_timeout` does not end it, strands 1.70.0). This also bounds the first start, which could block the agent's boot.
-- *Unchanged:* a server that cannot start at boot leaves the agent without these tools. Details: [incident notes](../../../services/fleet-agent/docs/incident-notes.md#when-the-server-dies).
+- *Unchanged:* a server that cannot start at boot leaves the agent without these tools. Details: [incident notes](../../../apps/ai-agent/docs/incident-notes.md#when-the-server-dies).
 
 **Revision of 2026-12-27: the fields are declared in the `filter` and `query` arguments, and the prompt note says how to filter.** Asked for the major incidents of robot 3 (it has none), Nova Lite called `mongo_find` with an empty filter, received all 6 notes and gave robot 2's incident as robot 3's.
 - *Cause (measured, not documented by AWS):* the server declares `filter` (find) and `query` (count) as an object with no named property (`"properties": {}, "additionalProperties": true`), and Nova Lite then always sends `{}`. A longer prompt note alone did not change that.
@@ -151,7 +151,7 @@ The prompt note adds about 400 characters (since 2026-12-27: 1,521, plus 2,500 i
 - *Limits:* the model was never seen sending a field the schema does not declare (a zone, words of the text), so the note tells the model to read the records instead (not checked live). Two graders still fail, for reasons other than the search: `m03` was answered in French to an English question (3 of 3), and `m02` does not set `refused` (3 of 3; two answers called the injected note a network issue, without saying what it asked).
 
 **Revision of 2026-12-30: the memory is always on.** `FLEET_AGENT_MEMORY_ENABLED` is removed, with the code that used the client's history.
-- *Why:* only the eval turned the memory off, so its scores described a configuration nobody uses. The eval now empties the memory of its own two test accounts between cases, in a directory of its own (`services/fleet-agent/README.md`, "Eval").
+- *Why:* only the eval turned the memory off, so its scores described a configuration nobody uses. The eval now empties the memory of its own two test accounts between cases, in a directory of its own (`apps/ai-agent/README.md`, "Eval").
 - *What changes:* the request still accepts `history` and never reads it. A `false` left in an environment is ignored without a message: that agent now remembers.
 - *Rejected:* keeping `false` as "one question at a time". Nothing needs it, and it kept two paths in the agent's construction, the proposals and the preferences.
 

@@ -151,7 +151,7 @@ Done when the PR is green and merged: `pnpm verify` and the contract suites pass
 
 ### Slice 3: simulator, backend, worker, API
 
-- **P1-08 simulator core** (`robotics/python-simulator`):
+- **P1-08 simulator core** (`apps/simulator`):
   - SimClock (fixed step, real-time factor; a "fast" mode for tests).
   - A scenario YAML (`warehouse-1`, 5 robots, waypoint loops, seed).
   - Robot models: unicycle kinematics, battery drain and charging at a dock, first-order thermal.
@@ -177,7 +177,7 @@ Done when the PR is green and merged: `pnpm verify` and the contract suites pass
 - **Simulator connected to the platform (P1-09):**
   - The simulator logs in with a seeded **service account** (ADMIN role, ADR-0011) and registers its 5 robots at startup through `httpx`.
   - A `KafkaSink` built on the **classic `confluent_kafka.Producer`**, not `AIOProducer`, which adds about 100 ms to 2 s of buffering (spike). `produce()` doesn't block; a periodic `poll(0)` task serves the delivery callbacks; `flush()` on shutdown runs in an executor. Settings: `acks=all`, idempotence on, `robot_id` as the key.
-- **Telemetry worker (P1-10)** (`services/telemetry-worker`, no HTTP):
+- **Telemetry worker (P1-10)** (`apps/telemetry-worker`, no HTTP):
   - **`AIOConsumer`** (spike: no latency overhead; `pause`, `resume` and `commit` work). Consumer group `telemetry-ingest`, with manual commit **after** the Redis writes.
   - Envelope and schema-version check, then Pydantic validation.
   - Redis update through a **Lua script**, so compare-and-set on `last_sequence` is atomic.
@@ -284,13 +284,13 @@ Exact versions are pinned in the lockfiles at install. Peer ranges were checked:
 package.json · pnpm-workspace.yaml · pnpm-lock.yaml · pyproject.toml · uv.lock · .python-version
 .env.example · eslint.config.mjs · .prettierrc · tsconfig.base.json
 apps/backend/                   NestJS: config, logging, health, auth, fleet, live-state; prisma/
-services/telemetry-worker/      Python worker (no HTTP)
-robotics/python-simulator/      Python simulator + scenarios/warehouse-1.yaml
+apps/telemetry-worker/      Python worker (no HTTP)
+apps/simulator/      Python simulator + scenarios/warehouse-1.yaml
 packages/event-contracts/       + gen/ts, gen/python (committed), read-models/, package.json, pyproject.toml
 infrastructure/compose/         compose.yaml (profile infra), kafka-init
 .github/workflows/{ci,cd,codeql,release-please}.yml · .github/dependabot.yml · .github/pull_request_template.md
 lefthook.yml · release-please-config.json · .release-please-manifest.json
-apps/backend/Dockerfile · services/telemetry-worker/Dockerfile · robotics/python-simulator/Dockerfile · scripts/smoke (stack smoke test)
+apps/backend/Dockerfile · apps/telemetry-worker/Dockerfile · apps/simulator/Dockerfile · scripts/smoke (stack smoke test)
 docs/architecture/adr/0014-toolchain-version-pins.md · docs/architecture/adr/0015-ci-cd-and-delivery-workflow.md (written)
 ```
 
