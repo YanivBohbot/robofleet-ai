@@ -23,7 +23,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from ..guardrails.fixed_answers import INCOMPLETE_ANSWERS
+from ..safety.fixed_answers import INCOMPLETE_ANSWERS
 from ..tools.backend.fleet_health import watch_reasons
 from ..tools.backend.records import sanitize_live_state
 from .claims import (

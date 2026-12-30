@@ -9,11 +9,16 @@ from typing import Any
 
 from botocore.exceptions import EndpointConnectionError
 from fleet_agent_fakes import FakeBackend, ScriptedModel, agent_client, fake_jwt, final_answer
+from strands.context_manager import ContextManager
+from strands.session import SnapshotSessionManager
 
-from robofleet_fleet_agent.agents.build_agent import system_prompt
-from robofleet_fleet_agent.context.turn_context import CURRENT_FACTS_NOTE
-from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
-from robofleet_fleet_agent.memory.session_ids import session_id
+from robofleet_fleet_agent.agent.instructions import system_prompt
+from robofleet_fleet_agent.agent.turn_context import CURRENT_FACTS_NOTE
+from robofleet_fleet_agent.memory.conversation_memory import (
+    ConversationMemory,
+    build_context_manager,
+    session_id,
+)
 
 CHAT_PATH = "/assistant/v1/chat"
 ALICE = fake_jwt("alice")
@@ -121,3 +126,26 @@ def test_no_memory_is_loaded_or_created_for_a_token_the_backend_refused(tmp_path
     assert len(model.calls) == 1  # neither refused request reached the agent
     sessions = [path.name for path in (tmp_path / "session").iterdir()]
     assert sessions == [session_id("alice")]
+
+
+def test_the_id_is_a_stable_fixed_length_hash_never_the_raw_subject() -> None:
+    sid = session_id("user-1234")
+    assert sid.startswith("u2-")  # never "u-" again: those files cannot be loaded
+    assert len(sid) == 3 + 32
+    assert "user-1234" not in sid
+    assert session_id("user-1234") == sid  # stable across requests and restarts
+    assert session_id("user-1235") != sid
+
+
+def test_the_id_is_a_valid_strands_session_id_whatever_the_subject() -> None:
+    sid = session_id("a/b\\..")
+    assert SnapshotSessionManager(sid).session_id == sid
+    assert set(sid) <= set("abcdefu0123456789-")
+
+
+def test_each_agent_gets_its_own_context_manager_without_an_archive() -> None:
+    # What it keeps and drops: `test_fleet_agent_context_manager.py`.
+    first, second = build_context_manager(), build_context_manager()
+    assert isinstance(first, ContextManager)
+    assert first is not second
+    assert first.archive is None

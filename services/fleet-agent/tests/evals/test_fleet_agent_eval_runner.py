@@ -31,7 +31,7 @@ from robofleet_fleet_agent.evals.agent_log import read_configuration, read_usage
 from robofleet_fleet_agent.evals.dashboard_client import DashboardClient, User
 from robofleet_fleet_agent.evals.graders import load_dataset
 from robofleet_fleet_agent.evals.result import fingerprint
-from robofleet_fleet_agent.memory.session_ids import session_id
+from robofleet_fleet_agent.memory.conversation_memory import session_id
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 TOKENS = {
@@ -435,8 +435,8 @@ def test_the_fingerprint_changes_with_what_it_covers(monkeypatch: pytest.MonkeyP
     assert fingerprint("model-a", [MOVING, STOP]) != before
     seen = {before}
     for changed in (
-        "robofleet_fleet_agent.agents.build_agent.CANNOT_PROPOSE_NOTE",
-        "robofleet_fleet_agent.agents.build_agent.MCP_PROMPT_NOTE",
+        "robofleet_fleet_agent.agent.instructions.CANNOT_PROPOSE_NOTE",
+        "robofleet_fleet_agent.agent.instructions.MCP_PROMPT_NOTE",
         "robofleet_fleet_agent.evals.result.CURRENT_FACTS_NOTE",
         "robofleet_fleet_agent.evals.result.FILTER_FIELDS",
     ):

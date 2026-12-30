@@ -9,24 +9,18 @@ signature and the docstring (the `Args:` section becomes the parameter descripti
 `tool_context` parameter is injected by Strands and is NOT part of the schema, so the model
 cannot see or fill it (strands 1.70.0, `strands/tools/decorator.py`).
 
-- No `except` for a backend error here: it is raised, and `middleware/backend_errors.py` maps it.
+- No `except` for a backend error here: it is raised, and `tools/failed_calls.py` maps it.
 """
 
 from typing import Any
 
 from strands import ToolContext, tool
 
-from ...context.agent_state import add_recent_robot, set_current_site
-from ...context.request_context import fleet_request_from
-from ...context.tool_data import render_tool_data, render_tool_error
-from ..validation import normalize_robot_id
-from .records import (
-    ASCII_ID_PATTERN,
-    TIMESTAMP_PATTERN,
-    fleet_summary,
-    sanitize_items,
-    sanitize_live_state,
-)
+from ...config.id_formats import ASCII_ID_PATTERN, normalize_robot_id
+from ...memory.agent_state import add_recent_robot, set_current_site
+from ..fleet_request import fleet_request_from
+from ..tool_data import render_tool_data, render_tool_error
+from .records import TIMESTAMP_PATTERN, fleet_summary, sanitize_items, sanitize_live_state
 
 FLEET_LIVE_SOURCE = "GET /api/v1/robots/live"
 

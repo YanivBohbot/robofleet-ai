@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
-from robofleet_fleet_agent.agents.answer import AgentAnswer
+from robofleet_fleet_agent.agent.answer import AgentAnswer
 from robofleet_fleet_agent.api.contract.stream_events import ToolProgress, final_data, sse
 from robofleet_fleet_agent.api.routes.question import _result_kind
 

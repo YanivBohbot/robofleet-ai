@@ -1,6 +1,6 @@
 """The 200 bodies of the POST routes.
 
-`ok_response` also notes the answer in the request's log line (`api/request_log.py`).
+`ok_response` also notes the answer in the request's log line (`monitoring/request_log.py`).
 
 - A pending proposal is shown as its Strands `Interrupt` id and reason (`needs_approval`).
 - An applied decision comes only from the tool's own record (`decision_outcome`,
@@ -10,15 +10,15 @@
 from fastapi.responses import JSONResponse
 from strands.interrupt import Interrupt
 
-from ...agents.answer import AgentAnswer
-from ...context.request_context import FleetRequest
-from ..request_log import RequestLog
+from ...agent.answer import AgentAnswer
+from ...monitoring.request_log import RequestLog
+from ...tools.fleet_request import FleetRequest
 from .schemas import ChatResponse, DecisionOutcome, NeedsApproval
 
 
 def ok_response(log: RequestLog, body: ChatResponse, *, outcome: str) -> JSONResponse:
     """The 200 answer. `outcome`: its label in the log line."""
-    log.record_answer(body, outcome)
+    log.record_answer(outcome=outcome, refused=body.refused, tools_used=body.tools_used)
     # `exclude_none`: `needs_approval` is left out of an ordinary answer (the old contract).
     return JSONResponse(
         body.model_dump(exclude_none=True), headers={"X-Correlation-Id": log.correlation_id}

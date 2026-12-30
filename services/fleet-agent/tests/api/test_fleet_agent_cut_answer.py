@@ -25,7 +25,7 @@ from fleet_agent_fakes import (
 )
 
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
-from robofleet_fleet_agent.guardrails.fixed_answers import INCOMPLETE_ANSWERS
+from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
 
 ALICE = fake_jwt("alice")
 ROBOT = "rbt-sim-amr-0005"

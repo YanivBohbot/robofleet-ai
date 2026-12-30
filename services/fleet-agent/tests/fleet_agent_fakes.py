@@ -47,28 +47,24 @@ from strands.tools.mcp import MCPAgentTool, MCPClient
 from strands.types.exceptions import MCPClientInitializationError
 from strands.types.tools import AgentTool
 
-from robofleet_fleet_agent.agents.answer import AgentAnswer
-from robofleet_fleet_agent.agents.run_agent import run_fleet_agent
+from robofleet_fleet_agent.agent.answer import AgentAnswer
+from robofleet_fleet_agent.agent.run_agent import run_fleet_agent
 from robofleet_fleet_agent.api.app import create_app
 from robofleet_fleet_agent.config.json_logs import configure_logging, correlation_id_var
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings
-from robofleet_fleet_agent.context.request_context import FleetRequest
 from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
 from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
-from robofleet_fleet_agent.tools.kafka.kafka_reader import (
+from robofleet_fleet_agent.tools.data_sources import (
+    MaintenanceEvent,
+    MaintenanceStoreUnavailableError,
     TelemetrySample,
     TelemetryUnavailableError,
     TelemetryWindow,
-)
-from robofleet_fleet_agent.tools.mcp.server import McpServer
-from robofleet_fleet_agent.tools.sql.maintenance_store import (
-    MaintenanceEvent,
-    MaintenanceStoreUnavailableError,
-)
-from robofleet_fleet_agent.tools.sql.work_order_store import (
     WorkOrder,
     WorkOrderStoreUnavailableError,
 )
+from robofleet_fleet_agent.tools.fleet_request import FleetRequest
+from robofleet_fleet_agent.tools.incident_notes.mcp_server import McpServer
 
 GOOD_TOKEN = "test-only-good-token.abc123"
 OTHER_TOKEN = "test-only-other-token.def456"

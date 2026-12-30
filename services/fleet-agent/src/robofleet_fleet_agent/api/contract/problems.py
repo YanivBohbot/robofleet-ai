@@ -2,7 +2,8 @@
 
 Every error the API returns goes through `problem_response`, so the shape is the same as the
 backend's. Any check raises a `Problem` (status, public detail, and for the log line only the
-`outcome` label and `error_class`); `api/request_log.py` turns it into the response.
+`outcome` label and `error_class`); `respond_and_log` (`routes/shared_steps.py`) turns it into the
+response.
 
 - Error bodies never carry internal details: no exception text, no rejected input.
 - `extensions` adds RFC 9457 extension members, e.g. the pending `needs_approval` of a 409.

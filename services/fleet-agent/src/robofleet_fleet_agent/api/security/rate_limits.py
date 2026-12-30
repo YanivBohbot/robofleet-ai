@@ -8,7 +8,6 @@ and the residual lockout risk: `ARCHITECTURE.md`, section 4.4.
 """
 
 import hashlib
-import math
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
@@ -64,8 +63,3 @@ class RateLimiter:
                 del self._hits[oldest_key]
                 continue
             break
-
-
-def retry_after_header(seconds: float) -> str:
-    """The `Retry-After` value: whole seconds, at least 1."""
-    return str(max(1, math.ceil(seconds)))

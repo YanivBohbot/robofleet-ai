@@ -9,26 +9,32 @@ same checks as a question, then, holding the user's lock, the approver role for 
 - A run that fails, or ends on a limit, AFTER the decision was applied still answers 200 with that
   outcome and a fixed text: a retry would find nothing pending (404) while the work order exists.
 - A run that fails BEFORE it answers the error, and the proposal is still pending
-  (`agents/run_agent.py`). A run that ends normally without a decision (the access check answered
+  (`agent/run_agent.py`). A run that ends normally without a decision (the access check answered
   403 or 404) consumes the proposal: 200 without `decision_outcome`, logged `decision_not_applied`.
 """
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from ...agents.answer import AgentAnswer
-from ...agents.approval_state import UnknownApprovalError
-from ...agents.run_agent import resume_fleet_agent
-from ...context.request_context import Decision, FleetRequest
-from ...guardrails.fixed_answers import decision_answer
+from ...agent.answer import AgentAnswer
+from ...agent.pending_proposals import UnknownApprovalError
+from ...agent.run_agent import resume_fleet_agent
+from ...monitoring.request_log import RequestLog
+from ...safety.fixed_answers import decision_answer
+from ...tools.fleet_request import Decision, FleetRequest
 from ..contract.problems import Problem
 from ..contract.request_body import parse_body
 from ..contract.responses import decision_outcome, ok_response, run_response
 from ..contract.schemas import ApprovalRequest, ChatResponse
-from ..request_log import RequestLog
 from ..resources import Resources
 from ..security.access_check import check_approver, check_token, check_user
-from .shared_steps import agent_time_left_s, agent_turn, model_within_budget, overall_deadline
+from .shared_steps import (
+    agent_time_left_s,
+    agent_turn,
+    model_within_budget,
+    overall_deadline,
+    record_run,
+)
 
 NOT_FOUND_DETAIL = "No pending maintenance proposal has this id."
 
@@ -71,7 +77,7 @@ async def apply_decision(request: Request, log: RequestLog) -> JSONResponse:
             log.error_class = problem.error_class
             return _decided_after_error(fleet_request.decision, fleet_request, problem.outcome, log)
 
-        log.record_run(result)
+        record_run(log, result)
         if fleet_request.decision is not None and not result.complete:
             # A limit ended the run: "I could not finish" would hide that the decision was applied.
             return _decided_after_error(fleet_request.decision, fleet_request, "incomplete", log)

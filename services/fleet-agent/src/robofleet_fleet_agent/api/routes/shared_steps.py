@@ -1,24 +1,28 @@
-"""The steps a question and a decision share around the agent: plain functions the routes call.
+"""The steps a question and a decision share: plain functions the routes call.
 
+- `respond_and_log`: around the whole route: always one HTTP answer and one log line.
 - `overall_deadline`: the whole request ends within 30 s, else 504. The agent's own deadline ends
   `AGENT_DEADLINE_MARGIN_S` earlier, so a run stops cleanly before the hard one.
 - `model_within_budget`: the model, if it is configured and the process may still call it.
 - `agent_turn`: one user's runs take turns, and only a few agents run at once.
+- `record_run`: the end of the agent's run, for the log line.
 
 Who is calling is checked before, by `security/access_check.py`.
 """
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 
+from fastapi import Response
 from strands.models import Model
 
-from ...config.json_logs import get_logger
+from ...agent.answer import AgentAnswer
+from ...config.json_logs import correlation_id_var, get_logger
+from ...monitoring.request_log import RequestLog
 from ..contract.error_mapping import AGENT_RUN_ERRORS, agent_run_problem, too_many
-from ..contract.problems import Problem
-from ..request_log import RequestLog
+from ..contract.problems import Problem, problem_response
 from ..resources import Resources
 from ..security.rate_limits import GLOBAL_KEY
 
@@ -28,6 +32,41 @@ OVERALL_TIMEOUT_S = 30.0
 AGENT_DEADLINE_MARGIN_S = 2.0
 
 _log = get_logger("chat")
+
+
+async def respond_and_log(log: RequestLog, route: Awaitable[Response]) -> Response:
+    """Await the route. Whatever happens, there is one HTTP answer and one log line.
+
+    An unexpected error becomes a generic 500 and is not re-raised: uvicorn's traceback could echo
+    request data."""
+    reset_token = correlation_id_var.set(log.correlation_id)
+    try:
+        return await route
+    except Problem as problem:
+        return _problem_answer(problem, log)
+    except Exception as error:
+        unexpected = Problem(
+            500, "Internal error.", outcome="error", error_class=type(error).__name__
+        )
+        return _problem_answer(unexpected, log)
+    finally:
+        log.write()
+        correlation_id_var.reset(reset_token)
+
+
+def _problem_answer(problem: Problem, log: RequestLog) -> Response:
+    log.record_problem(
+        status=problem.status, outcome=problem.outcome, error_class=problem.error_class
+    )
+    return problem_response(
+        problem.status,
+        problem.detail,
+        instance=log.path,
+        correlation_id=log.correlation_id,
+        headers=problem.headers,
+        errors=problem.errors,
+        extensions=problem.extensions,
+    )
 
 
 @asynccontextmanager
@@ -89,3 +128,13 @@ async def agent_turn(user_id: str, resources: Resources, log: RequestLog) -> Asy
             yield
     except AGENT_RUN_ERRORS as error:
         raise agent_run_problem(error) from error
+
+
+def record_run(log: RequestLog, run: AgentAnswer) -> None:
+    log.record_run(
+        stop_reason=run.stop_reason,
+        input_tokens=run.input_tokens,
+        output_tokens=run.output_tokens,
+        cache_read_tokens=run.cache_read_tokens,
+        cache_write_tokens=run.cache_write_tokens,
+    )

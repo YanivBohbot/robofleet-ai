@@ -12,19 +12,25 @@ checks first, the backend before any model call, the agent last.
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from ...agents.answer import AgentAnswer
-from ...agents.run_agent import run_fleet_agent, run_tool_names
-from ...guardrails.fixed_answers import refusal_answer
-from ...guardrails.preference_request import requested_preferences
-from ...guardrails.refusal import is_control_request
+from ...agent.answer import AgentAnswer
+from ...agent.run_agent import run_fleet_agent, run_tool_names
+from ...monitoring.request_log import RequestLog
+from ...safety.fixed_answers import refusal_answer
+from ...safety.preference_request import requested_preferences
+from ...safety.refusal import is_control_request
 from ..contract.request_body import parse_body
 from ..contract.responses import ok_response, run_response
 from ..contract.schemas import ChatRequest, ChatResponse
-from ..request_log import RequestLog
 from ..resources import Resources
 from ..security.access_check import check_token, check_user
 from .live_run import LiveRun
-from .shared_steps import agent_time_left_s, agent_turn, model_within_budget, overall_deadline
+from .shared_steps import (
+    agent_time_left_s,
+    agent_turn,
+    model_within_budget,
+    overall_deadline,
+    record_run,
+)
 
 
 async def answer_question(
@@ -69,7 +75,7 @@ async def answer_question(
                 cancel_signal=None if live is None else live.cancel,
             )
 
-        log.record_run(result)
+        record_run(log, result)
         return ok_response(
             log,
             run_response(result, log.correlation_id),
@@ -80,8 +86,8 @@ async def answer_question(
 def _result_kind(result: AgentAnswer, *, streamed: bool) -> str:
     """The `outcome` label of a finished run in the request log line."""
     if streamed and result.stop_reason == "cancelled":
-        # A deadline cancellation raised a 504 before this (`agents/run_agent.py`), and
-        # a timer that fires after a disconnect does not count (`resilience/limits.py`): what
+        # A deadline cancellation raised a 504 before this (`agent/run_agent.py`), and
+        # a timer that fires after a disconnect does not count (`agent/limits.py`): what
         # is left is a client that left (strands 1.70.0 `StopReason` "cancelled"). A run cancelled
         # by `drain_streams` at shutdown gets the same label.
         return "client_disconnected"

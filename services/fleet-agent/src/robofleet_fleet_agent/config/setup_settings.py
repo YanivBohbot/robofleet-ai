@@ -1,8 +1,8 @@
 """Settings of the two setup commands, which the running agent never loads.
 
-`DbAdminSettings` is read only by `robofleet-fleet-agent-db` (`postgres_setup/apply.py`) and
-`MongoAdminSettings` only by `robofleet-fleet-agent-mongo-db` (`mongo_setup/apply.py`). They hold
-the owner/administrator connections and the passwords given to the agent's login roles.
+`DbAdminSettings` is read only by `robofleet-fleet-agent-db` and `MongoAdminSettings` only by
+`robofleet-fleet-agent-mongo-db` (both commands are in `database_setup/`). They hold the
+owner/administrator connections and the passwords given to the agent's login roles.
 
 - The passwords published in `.env.example` are refused unless `FLEET_AGENT_ALLOW_DEV_SECRETS=true`
   says "dev machine"; `allow_dev_secrets` precedes the fields whose validators read it.

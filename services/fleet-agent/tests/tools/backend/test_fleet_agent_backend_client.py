@@ -8,13 +8,15 @@ import pytest
 
 from robofleet_fleet_agent.tools.backend.backend_client import (
     MAX_RESPONSE_BYTES,
-    BackendAuthError,
     BackendClient,
+    create_http_client,
+)
+from robofleet_fleet_agent.tools.data_sources import (
+    BackendAuthError,
     BackendError,
     BackendForbiddenError,
     BackendTransientError,
     BackendUnavailableError,
-    create_http_client,
 )
 
 

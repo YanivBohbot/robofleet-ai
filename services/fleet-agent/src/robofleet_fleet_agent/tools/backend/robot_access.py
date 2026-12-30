@@ -6,12 +6,12 @@ Those tools read stores the backend does not guard, so before reading they ask t
 
 Strands concept: `ToolContext`, which gives the caller's request (`invocation_state`) and the agent
 (`agent.state`). A backend error raised here leaves the tool and is mapped by
-`middleware/backend_errors.py`.
+`tools/failed_calls.py`.
 
 - Fails closed: 404 "robot not found" (returned here), 403 "forbidden", nothing read and the run
   goes on; 401 or backend down: the whole request stops (401 or 503).
 - A 200 confirms the robot and its site: both are remembered in the agent state here
-  (`context/agent_state.py`), so they stay if the SQL or Kafka read that follows fails.
+  (`memory/agent_state.py`), so they stay if the SQL or Kafka read that follows fails.
 - The MongoDB MCP tools have no such check: an accepted residual while every role may read every
   robot and the notes are fictional (ADR-0019, M1).
 """
@@ -20,9 +20,9 @@ from typing import Any
 
 from strands import ToolContext
 
-from ...context.agent_state import add_recent_robot, set_current_site
-from ...context.request_context import fleet_request_from
-from ...context.tool_data import render_tool_error
+from ...memory.agent_state import add_recent_robot, set_current_site
+from ..fleet_request import fleet_request_from
+from ..tool_data import render_tool_error
 
 
 async def robot_access_error(

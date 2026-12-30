@@ -21,7 +21,7 @@ from fleet_agent_fakes import (
 from strands.types.exceptions import ModelThrottledException
 
 from robofleet_fleet_agent.api.app import CHAT_PATH
-from robofleet_fleet_agent.guardrails.fixed_answers import REFUSAL_ANSWERS
+from robofleet_fleet_agent.safety.fixed_answers import REFUSAL_ANSWERS
 
 
 def test_health_needs_no_token() -> None:

@@ -28,8 +28,8 @@ The Strands docs ("Interrupts", sections "Tools" and "Session Management") give 
 
 | Docs | Our code |
 |---|---|
-| `approval = tool_context.interrupt(f"{self.app_name}-approval", reason={"paths": paths})` then `if approval.lower() != "y": return False` | `tools/sql/propose_maintenance.py`: `approval = tool_context.interrupt("maintenance-approval", reason={robot_id, summary, priority})`, then `if approval != "approve" ...`: return "rejected", write nothing |
-| `while result.stop_reason == "interrupt": ... for interrupt in result.interrupts: if interrupt.name == "myapp-approval":` | `agents/run_agent.py` `_run`: `if result.stop_reason == "interrupt": for interrupt in result.interrupts: if interrupt.name == APPROVAL_INTERRUPT:` and the Strands `Interrupt` goes back to the API as is |
+| `approval = tool_context.interrupt(f"{self.app_name}-approval", reason={"paths": paths})` then `if approval.lower() != "y": return False` | `tools/maintenance/propose_maintenance.py`: `approval = tool_context.interrupt("maintenance-approval", reason={robot_id, summary, priority})`, then `if approval != "approve" ...`: return "rejected", write nothing |
+| `while result.stop_reason == "interrupt": ... for interrupt in result.interrupts: if interrupt.name == "myapp-approval":` | `agent/run_agent.py` `_run`: `if result.stop_reason == "interrupt": for interrupt in result.interrupts: if interrupt.name == APPROVAL_INTERRUPT:` and the Strands `Interrupt` goes back to the API as is |
 | `responses.append({"interruptResponse": {"interruptId": interrupt.id, "response": user_input}})`, `result = agent(responses)` | `resume_fleet_agent`: the same list, response `"approve"` or `"reject"`, then `agent.invoke_async(responses)` (the async form of `agent(...)`) |
 | "Persist interrupt state with a session manager so a user can answer later, in a new agent session": a `server(prompt)` builds the `Agent` with `SnapshotSessionManager` | the service is that server: one `Agent` per request, restored from the user's snapshot (ADR-0019); the snapshot's `"session"` preset includes `interrupt_state` (strands 1.69.0 `types/_snapshot.py`) |
 
@@ -43,7 +43,7 @@ The Strands docs ("Interrupts", sections "Tools" and "Session Management") give 
    - the id must be a pending interrupt **in the caller's own session**, else **404**. Another user's id is simply not in this user's session file, so this one check covers "unknown id" and "another user";
    - the role check runs **inside the user's lock, right before the resume**, so a role removed while the request waited counts;
    - the agent resumes, and the model writes the final answer (one model call). The response also carries **`decision_outcome`** `{decision, robot_id, work_order_created}`, built from what the tool recorded in `FleetRequest.decision`, never from the model's text. If the run fails **after** the decision was applied (model error, deadline), the route still answers **200** with `decision_outcome` and a fixed text: a retry would get 404 while the row exists.
-4. **The insert** (`tools/sql/work_order_store.py`) happens in the tool, on resume, only if the response is `"approve"` **and** `FleetRequest.may_approve` is true. Only the approve route sets that flag, after the role check: it is a second lock.
+4. **The insert** (`tools/maintenance/work_order_store.py`) happens in the tool, on resume, only if the response is `"approve"` **and** `FleetRequest.may_approve` is true. Only the approve route sets that flag, after the role check: it is a second lock.
 
 ### Role check
 
@@ -52,7 +52,7 @@ The brief asked for the role from the backend, not from the JWT claims alone. Th
 ### Storage: one table, an INSERT-only role
 
 - Migration `0002_maintenance_work_order.sql`: `fleet_agent.maintenance_work_order (id identity, robot_id, summary, priority, proposed_by_sub_hash, approved_by_sub_hash, tool_use_id, created_at)`, with CHECK constraints and `UNIQUE (proposed_by_sub_hash, tool_use_id)`. The hashes are SHA-256 prefixes of the `sub` under their own prefix, never the raw user id.
-- Role `fleet_agent_work_order_writer` (`postgres_setup/writer_role.py`, created by `robofleet-fleet-agent-db` when `FLEET_AGENT_DB_WRITER_PASSWORD` is set): LOGIN, no attributes, `USAGE` on the schema and `INSERT` on that table **only**. It has no SELECT (so no `RETURNING`), no UPDATE, DELETE or TRUNCATE, and no access to the other table or the backend's schemas. It needs no sequence grant for the identity column (checked by the integration test).
+- Role `fleet_agent_work_order_writer` (`database_setup/postgres/writer_role.py`, created by `robofleet-fleet-agent-db` when `FLEET_AGENT_DB_WRITER_PASSWORD` is set): LOGIN, no attributes, `USAGE` on the schema and `INSERT` on that table **only**. It has no SELECT (so no `RETURNING`), no UPDATE, DELETE or TRUNCATE, and no access to the other table or the backend's schemas. It needs no sequence grant for the identity column (checked by the integration test).
 - `INSERT ... ON CONFLICT DO NOTHING` needs only the INSERT privilege (checked by the integration test). A replayed approval (a retry after a failure) is a no-op.
 - The runtime URL `FLEET_AGENT_WORK_ORDER_DATABASE_URL` must log in as that role (settings), and the store checks `current_user` and `rolsuper` on the live connection before writing.
 - `fleet_agent_reader` may SELECT the table. Single writer per store holds: the fleet agent is the only service that writes schema `fleet_agent` (CLAUDE.md constraint 4).
@@ -86,8 +86,8 @@ The brief asked for the role from the backend, not from the JWT claims alone. Th
 ## Security review (2026-12-15)
 
 No critical or high finding. Fixed:
-- **M1: a deadline during the resume locked the user out.** A cancelled run skips Strands' `end_tool_cycle` (still true in strands 1.70.0, `event_loop/event_loop.py` about lines 1292-1297; checked at the time in strands 1.69.0 `event_loop/event_loop.py` 1166-1171), so the interrupt state stayed activated with the response set; the code then saw nothing pending, every chat raised `TypeError` (500) and the approve route answered 404. Fixed in `agents/run_agent.py`: every approval interrupt of an activated state counts as pending whatever its response (the next decision overwrites it, `may_approve` still gates the write, `ON CONFLICT` makes a re-approval a no-op); a restored state that is activated without a well-formed proposal is reset like an unreadable snapshot (no `TypeError` can be reached); a cancelled run whose decision WAS applied resets the conversation, since Strands would replay the tool's stored result instead of running it again. Tests: a tampered "answered" state answers 409 and can still be approved; a deadline during the insert answers 200 with `decision_outcome` and the user can chat again.
-- **M2: the outcome was model text.** The tool records `Decision(decision, robot_id, work_order_created)` on `FleetRequest`; the approve response carries it as `decision_outcome`. A failure after the decision answers 200 with a fixed text (`guardrails/fixed_answers.py` `decision_answer`).
+- **M1: a deadline during the resume locked the user out.** A cancelled run skips Strands' `end_tool_cycle` (still true in strands 1.70.0, `event_loop/event_loop.py` about lines 1292-1297; checked at the time in strands 1.69.0 `event_loop/event_loop.py` 1166-1171), so the interrupt state stayed activated with the response set; the code then saw nothing pending, every chat raised `TypeError` (500) and the approve route answered 404. Fixed in `agent/run_agent.py`: every approval interrupt of an activated state counts as pending whatever its response (the next decision overwrites it, `may_approve` still gates the write, `ON CONFLICT` makes a re-approval a no-op); a restored state that is activated without a well-formed proposal is reset like an unreadable snapshot (no `TypeError` can be reached); a cancelled run whose decision WAS applied resets the conversation, since Strands would replay the tool's stored result instead of running it again. Tests: a tampered "answered" state answers 409 and can still be approved; a deadline during the insert answers 200 with `decision_outcome` and the user can chat again.
+- **M2: the outcome was model text.** The tool records `Decision(decision, robot_id, work_order_created)` on `FleetRequest`; the approve response carries it as `decision_outcome`. A failure after the decision answers 200 with a fixed text (`safety/fixed_answers.py` `decision_answer`).
 - **L3: race between the role check and the run.** The `/auth/me` check moved inside the per-user lock, right before `resume_fleet_agent`.
 - **L4: invisible characters in the summary.** `clean_summary` drops Unicode categories `Cc` and `Cf` (zero-width, bidi overrides) before the whitespace collapse and the cap: the human approves what they see.
 - **L5: a malformed stored proposal answered 500.** The restored `reason` is checked against the tool's own shape (`is_proposal_reason`); a bad one resets the user's conversation, like the `SnapshotException` path (ADR-0019 M4).
@@ -98,11 +98,11 @@ Accepted:
 
 ## Fixed defect (2026-12-25): a failure during a decision lost the proposal
 
-Found while the tool errors moved to middleware (`middleware/backend_errors.py`); older than that change. Fixed on 2026-12-25.
+Found while the tool errors moved to middleware (`tools/failed_calls.py`); older than that change. Fixed on 2026-12-25.
 
 **What happened.** When the resumed tool's access check failed (the backend refused the token, or gave no usable answer), the API answered 401 or 503, but Strands had stored the error as the tool's completed result (strands 1.70.0 `event_loop/event_loop.py`, `set_pending_tool_results`). The next decision replayed that error instead of running the tool: 200 without `decision_outcome`, no work order, then 404. The request log said "approved". It was never an unapproved write.
 
-**The rule now** (`resume_fleet_agent` in `agents/run_agent.py`):
+**The rule now** (`resume_fleet_agent` in `agent/run_agent.py`):
 
 | How the resume ends | The proposal |
 |---|---|

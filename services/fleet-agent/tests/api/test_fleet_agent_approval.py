@@ -24,12 +24,13 @@ from fleet_agent_fakes import (
 from strands.session import SnapshotSessionManager
 from strands.storage import LocalFileStorage
 
-from robofleet_fleet_agent.agents.run_agent import resume_fleet_agent, run_fleet_agent
-from robofleet_fleet_agent.context.request_context import FleetRequest
-from robofleet_fleet_agent.memory.session_ids import session_id, user_hash
+from robofleet_fleet_agent.agent.run_agent import resume_fleet_agent, run_fleet_agent
+from robofleet_fleet_agent.memory.conversation_memory import session_id
 from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
-from robofleet_fleet_agent.tools.sql.propose_maintenance import clean_summary
-from robofleet_fleet_agent.tools.sql.work_order_store import WorkOrder
+from robofleet_fleet_agent.tools.data_sources import WorkOrder
+from robofleet_fleet_agent.tools.fleet_request import FleetRequest
+from robofleet_fleet_agent.tools.maintenance.propose_maintenance import clean_summary
+from robofleet_fleet_agent.tools.maintenance.work_order_store import user_hash
 
 CHAT_PATH = "/assistant/v1/chat"
 APPROVE_PATH = "/assistant/v1/chat/approve"

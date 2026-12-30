@@ -6,7 +6,7 @@
     POST /assistant/v1/chat/approve    a human's decision    routes/decision.py
 
 `create_app()` opens the long-lived objects at startup (`resources.py`). Every POST route goes
-through `respond_and_log` (`request_log.py`): one HTTP answer and one log line per request.
+through `respond_and_log` (`routes/shared_steps.py`): one HTTP answer and one log line per request.
 
 - Tests call `create_app()` with fakes (scripted model, `httpx.MockTransport`, in-memory stores).
 """
@@ -24,16 +24,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..config.json_logs import correlation_id_var, get_logger
 from ..config.settings import FleetAgentSettings
-from ..tools.kafka.kafka_reader import TelemetrySource
-from ..tools.mcp.server import McpServer
-from ..tools.sql.maintenance_store import MaintenanceStore
-from ..tools.sql.work_order_store import WorkOrderStore
+from ..monitoring.request_log import RequestLog
+from ..tools.data_sources import MaintenanceStore, TelemetrySource, WorkOrderStore
+from ..tools.incident_notes.mcp_server import McpServer
 from .contract.problems import problem_response
-from .request_log import RequestLog, respond_and_log
 from .resources import ModelFactory, open_resources
 from .routes.decision import apply_decision
 from .routes.question import answer_question
-from .routes.shared_steps import OVERALL_TIMEOUT_S
+from .routes.shared_steps import OVERALL_TIMEOUT_S, respond_and_log
 from .routes.streamed_question import drain_streams, stream_question
 from .security.bearer_token import correlation_id
 

@@ -8,7 +8,7 @@ every call. Only GET requests exist in this module, so no code path can change s
 One shared `httpx.AsyncClient` (created in the app lifespan), 3 s timeout per call, no redirects,
 no proxy or .netrc from the environment (`trust_env=False`).
 The token goes in the Authorization header only: it is never logged, never put in an error
-message and never given to the model (it travels in `context/request_context.py`).
+message and never given to the model (it travels in `tools/fleet_request.py`).
 
 First written for the removed LangChain assistant (ADR-0016).
 """
@@ -19,6 +19,13 @@ from typing import Any
 import httpx
 
 from ...config.json_logs import get_logger
+from ..data_sources import (
+    BackendAuthError,
+    BackendForbiddenError,
+    BackendRejectedError,
+    BackendTransientError,
+    BackendUnavailableError,
+)
 
 BACKEND_TIMEOUT_S = 3.0
 # A live snapshot holds at most 2,000 robots (openapi listLiveStates), about 600 KB of JSON.
@@ -29,38 +36,6 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 TRANSIENT_HTTP_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 
 _log = get_logger("backend")
-
-
-class BackendError(Exception):
-    """Base class. Messages never carry the token or the response body."""
-
-
-class BackendAuthError(BackendError):
-    """The backend answered 401: the caller's token is missing, invalid or expired."""
-
-
-class BackendForbiddenError(BackendError):
-    """The backend answered 403: the token is valid, but its role may not read this resource.
-
-    Deliberately NOT a `BackendAuthError`: a valid token must not be reported as a bad one. The
-    API answers 403 when it happens on the token check; during a tool call the model is told
-    "forbidden" (`middleware/backend_errors.py`) and the run goes on (it never stops the request
-    the way a 401 or an outage does)."""
-
-
-class BackendUnavailableError(BackendError):
-    """No usable answer: an unexpected status, an unreadable body, or `BackendTransientError`."""
-
-
-class BackendTransientError(BackendUnavailableError):
-    """The backend did not answer (network error, timeout) or answered 5xx: it may recover.
-
-    The only failure `middleware/backend_errors.py` tries again. The others (an unexpected status,
-    an unreadable or oversized body) would most likely fail the same way."""
-
-
-class BackendRejectedError(BackendError):
-    """The backend answered 400: the parameters were refused (the model gets a data error)."""
 
 
 def create_http_client(

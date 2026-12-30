@@ -60,7 +60,7 @@ What makes this hard today:
    - No registry yet. This departs from ADR-0015's GHCR images, which were cut on 2026-12-09.
    - Each image is multi-stage and runs as a non-root user.
    - The CI job that builds them (K1) brings back ADR-0015's image build and its critical-vulnerability scan.
-   - The fleet agent's image must ship Node.js and the MongoDB MCP server at the path the code computes from the source tree (`tools/mcp/mongodb.py`). If it does not, the `mongo_` tools disappear, with only a warning in the log.
+   - The fleet agent's image must ship Node.js and the MongoDB MCP server at the path the code computes from the source tree (`tools/incident_notes/mongodb.py`). If it does not, the `mongo_` tools disappear, with only a warning in the log.
 5. **Entry point: Gateway API**, not Ingress.
    - The Ingress API is frozen, and the ingress-nginx controller was retired in March 2026 ([Kubernetes blog](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/)). Kubernetes recommends Gateway API.
    - One `Gateway` and three `HTTPRoute`s, with no prefix rewriting:

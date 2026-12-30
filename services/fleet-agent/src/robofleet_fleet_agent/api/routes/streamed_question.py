@@ -19,11 +19,12 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from ...monitoring.request_log import RequestLog
 from ..contract.problems import problem_response
 from ..contract.stream_events import PING, final_data, sse
-from ..request_log import RequestLog, respond_and_log
 from .live_run import LiveRun, Opened
 from .question import answer_question
+from .shared_steps import respond_and_log
 
 # A keep-alive with margin: the 30 s deadline already ends a run under a proxy's 60 s read
 # timeout (NGF's default), and nothing is sent while the run waits for the user's lock or a slot
