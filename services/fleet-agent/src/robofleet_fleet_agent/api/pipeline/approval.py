@@ -44,13 +44,9 @@ async def decide(pipeline: "ChatPipeline", request: Request, call: "Call") -> JS
 
     subject, role = await pipeline.access.authenticate(token, correlation_id, outcome)
     memory = pipeline.memory
-    if memory is None:
-        # Without the memory no proposal can be pending (the tool is not even offered).
-        raise Problem(404, NOT_FOUND_DETAIL, outcome="approval_not_found")
     # Resuming calls the model once (it reports the outcome): counted like a chat run.
     model = pipeline.model_within_budget(outcome, log_missing=False)
 
-    outcome.memory = True
     session_manager = memory.session_manager(subject)
     fleet_request = pipeline.new_fleet_request(call, subject, role)
 

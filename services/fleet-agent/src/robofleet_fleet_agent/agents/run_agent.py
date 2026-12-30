@@ -18,7 +18,6 @@ page shows (strandsagents.com).
 """
 
 import contextlib
-import functools
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from typing import Any, cast
@@ -33,14 +32,13 @@ from strands.types.interrupt import InterruptResponseContent
 from strands.types.tools import AgentTool
 
 from ..config.json_logs import get_logger
-from ..context.conversation import HistoryRole, history_to_messages
 from ..context.request_context import INVOCATION_STATE_KEY, FleetRequest
 from ..resilience.limits import Deadline, request_limits
 from ..tools.registry import allowed_tool_names
 from ..tools.sql.propose_maintenance import APPROVE, APPROVER_ROLES, REJECT
 from .answer import AgentAnswer, answer_from_result
 from .approval_state import ApprovalPendingError, UnknownApprovalError, pending_approvals
-from .build_agent import build_fleet_agent, build_remembering_agent
+from .build_agent import build_remembering_agent
 
 _log = get_logger("memory")
 
@@ -53,32 +51,20 @@ class AgentDeadlineExceededError(Exception):
     """The per-request deadline cancelled the run (the API answers 504)."""
 
 
-def can_propose(request: FleetRequest, session_manager: SnapshotSessionManager | None) -> bool:
-    """The user can approve it, it survives the request (memory on), and it has a store."""
-    return (
-        request.role in APPROVER_ROLES
-        and session_manager is not None
-        and request.work_orders is not None
-    )
+def can_propose(request: FleetRequest) -> bool:
+    """The user can approve it, and there is a store to write it to."""
+    return request.role in APPROVER_ROLES and request.work_orders is not None
 
 
-def can_set_preferences(
-    request: FleetRequest, session_manager: SnapshotSessionManager | None
-) -> bool:
-    """Memory on, and the user's own message asks for it (ADR-0024). Never on a decision."""
-    return session_manager is not None and bool(request.preference_fields)
+def can_set_preferences(request: FleetRequest) -> bool:
+    """The user's own message asks for it (ADR-0024). Never on a decision."""
+    return bool(request.preference_fields)
 
 
-def run_tool_names(
-    request: FleetRequest,
-    session_manager: SnapshotSessionManager | None,
-    mcp_tools: Sequence[AgentTool],
-) -> frozenset[str]:
+def run_tool_names(request: FleetRequest, mcp_tools: Sequence[AgentTool]) -> frozenset[str]:
     """The tools this run's agent is given and allowed (the same rule as `run_fleet_agent`)."""
     return allowed_tool_names(
-        mcp_tools,
-        propose=can_propose(request, session_manager),
-        preferences=can_set_preferences(request, session_manager),
+        mcp_tools, propose=can_propose(request), preferences=can_set_preferences(request)
     )
 
 
@@ -86,34 +72,36 @@ async def run_fleet_agent(
     model: Model,
     *,
     message: str,
-    history: Sequence[tuple[HistoryRole, str]],
     request: FleetRequest,
     deadline_s: float,
-    session_manager: SnapshotSessionManager | None = None,
+    session_manager: SnapshotSessionManager,
     mcp_tools: Sequence[AgentTool] = (),
     on_event: StreamEventHandler | None = None,
     cancel_signal: threading.Event | None = None,
 ) -> AgentAnswer:
     """Answer one question. Raises the backend failure a tool recorded, or a deadline error.
 
-    With a `session_manager` (the memory is on), `history` is ignored: the conversation comes
-    from the user's remembered snapshot instead. `on_event` and `cancel_signal`: the streaming
-    route's (see the module header); None on the JSON route."""
-    run = functools.partial(_run, on_event=on_event, cancel_signal=cancel_signal)
-    if session_manager is None:
-        agent = build_fleet_agent(model, history_to_messages(history), mcp_tools=mcp_tools)
-    else:
-        agent = await build_remembering_agent(
-            model,
-            session_manager,
-            mcp_tools,
-            propose=can_propose(request, session_manager),
-            preferences=can_set_preferences(request, session_manager),
-        )
-        pending = pending_approvals(agent)
-        if pending:
-            raise ApprovalPendingError(pending[0])
-    return await run(agent, message, request, deadline_s, language_of=message)
+    `on_event` and `cancel_signal`: the streaming route's (see the module header); None on the
+    JSON route."""
+    agent = await build_remembering_agent(
+        model,
+        session_manager,
+        mcp_tools,
+        propose=can_propose(request),
+        preferences=can_set_preferences(request),
+    )
+    pending = pending_approvals(agent)
+    if pending:
+        raise ApprovalPendingError(pending[0])
+    return await _run(
+        agent,
+        message,
+        request,
+        deadline_s,
+        language_of=message,
+        on_event=on_event,
+        cancel_signal=cancel_signal,
+    )
 
 
 async def resume_fleet_agent(

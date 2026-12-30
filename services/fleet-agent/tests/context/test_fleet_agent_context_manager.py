@@ -25,7 +25,6 @@ from strands import Agent
 from strands.agent.conversation_manager import SlidingWindowConversationManager
 from strands.session import SnapshotSessionManager
 from strands.storage import LocalFileStorage
-from strands.types.content import Message, Messages
 from strands.types.exceptions import ContextWindowOverflowException
 
 from robofleet_fleet_agent.agents.build_agent import AGENT_ID, build_fleet_agent
@@ -37,7 +36,7 @@ from robofleet_fleet_agent.tools.sql.propose_maintenance import propose_maintena
 
 ALICE = fake_jwt("alice")
 HEADERS = {"Authorization": f"Bearer {ALICE}"}
-RECENT = 20  # MEMORY_RECENT_MESSAGES, written out: changing the constant must be a choice
+RECENT = 20  # RECENT_MESSAGES, written out: changing the constant must be a choice
 MARKER = "[Dropped: earlier messages"
 LIVE = [tool_call("get_robot_live_state", {"robot_id": "rbt-sim-amr-0001"})]
 DONE = [final_answer("Done.")]
@@ -173,17 +172,6 @@ def test_the_question_stays_when_its_own_tool_calls_fill_the_window(tmp_path: Pa
     assert markers(model.calls[-1]) == 1
 
 
-def test_without_the_memory_the_last_40_messages_are_kept() -> None:
-    history: Messages = []
-    for number in range(30):
-        history.append(Message(role="user", content=[{"text": f"q{number}"}]))
-        history.append(Message(role="assistant", content=[{"text": f"a{number}"}]))
-    model = ScriptedModel(DONE)
-    asyncio.run(run_once(build_fleet_agent(model, history), "Now?"))
-    assert_valid_history(model.calls[0])
-    assert len(model.calls[0]["messages"]) == 40 + 1
-
-
 async def run_once(agent: Agent, question: str, store: FakeWorkOrderStore | None = None) -> None:
     async with create_http_client("http://127.0.0.1:3000", alice_backend().transport) as http:
         request = FleetRequest(
@@ -301,15 +289,14 @@ def test_an_old_snapshot_cannot_be_loaded_which_is_why_the_id_changed(tmp_path: 
     save_old_session(tmp_path, ScriptedModel([{"text": "Fine."}]), "Old question?")
     old = SnapshotSessionManager(old_session_id(), storage=LocalFileStorage(str(tmp_path)))
     with pytest.raises(ValueError, match="Invalid conversation manager state"):
-        build_fleet_agent(ScriptedModel(), [], session_manager=old)
+        build_fleet_agent(ScriptedModel(), old)
 
 
 # --- the deprecated parameter is gone ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("with_memory", [True, False])
-def test_building_the_agent_uses_nothing_deprecated(tmp_path: Path, with_memory: bool) -> None:
-    memory = ConversationMemory(str(tmp_path)).session_manager("alice") if with_memory else None
+def test_building_the_agent_uses_nothing_deprecated(tmp_path: Path) -> None:
+    memory = ConversationMemory(str(tmp_path)).session_manager("alice")
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
-        build_fleet_agent(ScriptedModel(), [], session_manager=memory)
+        build_fleet_agent(ScriptedModel(), memory)

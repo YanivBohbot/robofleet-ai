@@ -292,16 +292,14 @@ def test_the_env_example_still_uses_the_published_dev_password() -> None:
     assert expected_line in example.read_text(encoding="utf-8").splitlines()
 
 
-def test_the_memory_is_on_by_default_in_a_local_directory(
+def test_the_memory_lives_in_a_local_directory_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = FleetAgentSettings()
-    assert settings.memory_enabled is True
     assert settings.memory_dir == ".fleet-agent-memory"
-    monkeypatch.setenv("FLEET_AGENT_MEMORY_ENABLED", "false")
     monkeypatch.setenv("FLEET_AGENT_MEMORY_DIR", "var/memory")
     settings = FleetAgentSettings()
-    assert (settings.memory_enabled, settings.memory_dir) == (False, "var/memory")
+    assert settings.memory_dir == "var/memory"
 
 
 def test_the_mongo_tools_are_off_by_default() -> None:

@@ -1,4 +1,4 @@
-"""The text added after each new question when the memory is on.
+"""The text added after each new question.
 
 Two parts: `<turn_note>`, "your old answers are out of date", when there are earlier messages; and
 `<fleet_state>`, the agent's state in words (`agent_state.py`), when it holds something.

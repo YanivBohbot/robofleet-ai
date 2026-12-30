@@ -217,7 +217,6 @@ def test_an_approve_response_without_the_role_check_writes_nothing(tmp_path: Pat
             first = await run_fleet_agent(
                 model,
                 message="hot?",
-                history=[],
                 request=request(),
                 deadline_s=10,
                 session_manager=manager,
@@ -252,10 +251,9 @@ def test_an_approval_fails_closed_when_the_backend_gives_no_role(tmp_path: Path)
     assert store.orders == []
 
 
-def test_without_the_memory_the_tool_is_not_offered(tmp_path: Path) -> None:
+def test_without_a_work_order_store_the_tool_is_not_offered() -> None:
     model = ScriptedModel([final_answer("Robot 5 is hot.")])
-    store = FakeWorkOrderStore()
-    with agent_client(backend(alice="ADMIN"), model, work_orders=store) as client:
+    with agent_client(backend(alice="ADMIN"), model) as client:
         assert ask(client, ALICE, "Robot 5 runs hot?").status_code == 200
         response = decide(client, ALICE, "v1:tool_call:x:y", "approve")
 

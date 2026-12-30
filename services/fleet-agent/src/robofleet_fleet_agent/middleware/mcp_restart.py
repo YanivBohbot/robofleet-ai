@@ -8,15 +8,14 @@ Strands concept: a second Wrap handler on `ExecuteToolStage`, next to `backend_e
 one handles its own tool names and passes the others through, so their order does not matter.
 The Before and After hooks still run once per call (strands 1.70.0, `strands/middleware/`).
 
-- An argument that cannot be encoded as UTF-8 (a lone surrogate) is refused before the call: the
-  MCP SDK would close the session, for every user, on trying to send it.
+- `hooks/tool_guard.py` has already refused an argument without a UTF-8 form: the MCP SDK would
+  close the session, for every user, on trying to send it.
 - Calling twice is safe because every MCP tool we allow is read-only (ADR-0019).
 - A dead server gives an error result; a client stopped after a failed restart raises, which
   Strands turns into a result with an `exception`. Both arrive here as a `ToolResultEvent`.
 - The fixed text is plain: `hooks/mcp_result_wrapper.py` wraps it as `<tool_data>` afterwards.
 """
 
-import json
 from collections.abc import AsyncGenerator
 from typing import Any, cast
 
@@ -24,7 +23,6 @@ from strands.middleware import ExecuteToolContext, MiddlewareNext, ToolResultEve
 
 from ..context.request_context import fleet_request_from
 from ..tools.mcp.server import Recovery
-from .backend_errors import INVALID_ARGUMENTS
 
 SOURCE_DOWN = "this data source is unavailable for now: answer without it and say so"
 
@@ -39,9 +37,6 @@ class McpRestartMiddleware:
         self, context: ExecuteToolContext, next_fn: MiddlewareNext[ExecuteToolContext, TypedEvent]
     ) -> AsyncGenerator[TypedEvent, None]:
         ours = context.tool_use["name"] in self._names
-        if ours and not _can_be_sent(context.tool_use["input"]):
-            yield _fixed_error(context, INVALID_ARGUMENTS)
-            return
         server = fleet_request_from(context.invocation_state).mcp_server if ours else None
         if server is None:
             async for event in next_fn(context):
@@ -77,15 +72,6 @@ def _server_answered(event: ToolResultEvent) -> bool:
     ended (`cancelled`): the keys of `MCPToolResult` (strands 1.70.0, `tools/mcp/mcp_types.py`)."""
     result = cast(dict[str, Any], event.tool_result)
     return result["status"] == "success" or bool(result.get("isError") or result.get("cancelled"))
-
-
-def _can_be_sent(arguments: Any) -> bool:
-    """False when a string, at any depth, keys included, has no UTF-8 form."""
-    try:
-        json.dumps(arguments, ensure_ascii=False).encode()
-    except UnicodeEncodeError:
-        return False
-    return True
 
 
 def _fixed_error(

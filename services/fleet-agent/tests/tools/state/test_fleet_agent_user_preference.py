@@ -66,12 +66,11 @@ def ask(client: Any, message: str, token: str = ALICE) -> Any:
     return client.post("/assistant/v1/chat", json={"message": message}, headers=headers)
 
 
-def chat(memory: Path | None, model: ScriptedModel, *messages: str, **options: Any) -> list[Any]:
+def chat(memory: Path, model: ScriptedModel, *messages: str, **options: Any) -> list[Any]:
     """Alice's messages, one after the other. Returns the response bodies."""
-    directory = None if memory is None else str(memory)
     options.setdefault("backend", FakeBackend(tokens=(ALICE, BOB)))
     backend = options.pop("backend")
-    with agent_client(backend, model, memory_dir=directory, **options) as client:
+    with agent_client(backend, model, memory_dir=str(memory), **options) as client:
         responses = [ask(client, message) for message in messages]
     assert [response.status_code for response in responses] == [200] * len(messages)
     return [response.json() for response in responses]
@@ -269,15 +268,6 @@ def test_an_invalid_value_is_refused(tmp_path: Path, value: Any) -> None:
     chat(tmp_path, model, "Réponds plus court")
     assert INVALID_ARGUMENTS in model.tool_results()[-1]
     assert preferences(tmp_path) == DEFAULTS
-
-
-def test_there_is_no_tool_without_the_memory() -> None:
-    model = ScriptedModel(save(answer_length="short"), DONE)
-    [body] = chat(None, model, "Réponds plus court")
-    assert all(TOOL not in call["tool_names"] for call in model.calls)
-    assert NOT_ALLOWED in model.tool_results()[-1]
-    assert body["tools_used"] == []
-    assert added(model) == ["", ""]
 
 
 def test_a_refused_control_request_changes_nothing(tmp_path: Path) -> None:

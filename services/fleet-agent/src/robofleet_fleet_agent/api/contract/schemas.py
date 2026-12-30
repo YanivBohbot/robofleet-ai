@@ -1,10 +1,11 @@
 """Request and response bodies of the chat routes (the dashboard's contract).
 
-`apps/frontend/src/assistant/chatApi.ts` is coded against them: `{message, history}` in,
+`apps/frontend/src/assistant/chatApi.ts` is coded against them: `{message}` in,
 `{answer, refused, tools_used, correlation_id}` out. Unknown fields are refused. Validated in
 step 3a (`contract/request_body.py`), built by `contract/responses.py`.
 
-- With the memory on (the default, ADR-0019), `history` is still accepted but ignored.
+- `history` is accepted, because the dashboard still sends it, and never read: the agent has its
+  own memory (ADR-0019), and a client could forge it.
 - Maintenance copilot (ADR-0020), additive: a chat answer may carry `needs_approval` (with the
   opaque `interrupt_id`), and `ApprovalRequest {interrupt_id, decision}` is the approve body.
 """
@@ -15,17 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 MAX_BODY_BYTES = 64 * 1024
 MAX_MESSAGE_CHARS = 1000
-MAX_HISTORY_ITEMS = 10
-MAX_HISTORY_CONTENT_CHARS = 4000
-
-
-class HistoryItem(BaseModel):
-    """One client-supplied turn of the conversation history."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    role: Literal["user", "assistant"]
-    content: Annotated[str, StringConstraints(max_length=MAX_HISTORY_CONTENT_CHARS)]
 
 
 class ChatRequest(BaseModel):
@@ -37,7 +27,7 @@ class ChatRequest(BaseModel):
         str,
         StringConstraints(min_length=1, max_length=MAX_MESSAGE_CHARS, pattern=r"\S"),
     ]
-    history: list[HistoryItem] = Field(default_factory=list, max_length=MAX_HISTORY_ITEMS)
+    history: object = Field(default=None, description="Accepted and ignored.")
 
 
 class NeedsApproval(BaseModel):

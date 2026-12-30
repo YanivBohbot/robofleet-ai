@@ -86,10 +86,7 @@ class FleetAgentSettings(BaseSettings):
     kafka_bootstrap_servers: str = DEFAULT_KAFKA_BOOTSTRAP
 
     # --- Server-side conversation memory (ADR-0019) -------------------------------------------
-    # On: the agent remembers each user's conversation in files under `memory_dir` (Strands
-    # `LocalFileStorage`) and IGNORES the history the client sends. Off: the client history is
-    # used, as before the memory existed.
-    memory_enabled: bool = True
+    # Where the agent remembers each user's conversation (Strands `LocalFileStorage`).
     memory_dir: str = Field(default=DEFAULT_MEMORY_DIR, min_length=1)
 
     # --- MongoDB through the official MongoDB MCP server (ADR-0019) ------------------------------

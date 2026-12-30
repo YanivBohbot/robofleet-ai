@@ -16,6 +16,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from http import HTTPStatus
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
@@ -72,6 +73,7 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Build the app. Production passes only `settings`; tests inject the other arguments."""
+    memory_dir = str(Path(settings.memory_dir).resolve())  # logged: the eval checks it
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -82,7 +84,6 @@ def create_app(
         store = maintenance
         if store is None and database_url is not None:
             store = PostgresMaintenanceStore(database_url)
-        memory = ConversationMemory(settings.memory_dir) if settings.memory_enabled else None
         orders = work_orders
         work_order_url = settings.work_order_database_url_value()
         if orders is None and work_order_url is not None:
@@ -105,7 +106,7 @@ def create_app(
                 user_limiter=RateLimiter(per_caller, clock=clock),
                 llm_limiter=RateLimiter(settings.global_llm_per_minute, clock=clock),
                 runs=asyncio.Semaphore(settings.max_concurrent_runs),  # inside the server's loop
-                memory=memory,
+                memory=ConversationMemory(memory_dir),
                 mcp_tools=mcp_tools,
                 mcp_server=server,
                 work_orders=orders,
@@ -120,17 +121,13 @@ def create_app(
                         "region": settings.aws_region,
                         "llm_configured": model is not None,
                         "maintenance_history_configured": store is not None,
-                        "memory_configured": memory is not None,
-                        # Proposals need both: the memory keeps the pending interrupt (ADR-0020).
-                        "maintenance_proposals_configured": orders is not None
-                        and memory is not None,
+                        "memory_dir": memory_dir,
+                        "maintenance_proposals_configured": orders is not None,
                         # Every tool a run may get; the writing ones only under conditions
                         # (`agents/run_agent.py`).
                         "tools": sorted(
                             allowed_tool_names(
-                                mcp_tools,
-                                propose=orders is not None and memory is not None,
-                                preferences=memory is not None,
+                                mcp_tools, propose=orders is not None, preferences=True
                             )
                         ),
                         "kafka_bootstrap_servers": settings.kafka_bootstrap_servers,
@@ -205,7 +202,6 @@ def create_app(
                         "output_tokens": outcome.output_tokens,
                         "cache_read_tokens": outcome.cache_read_tokens,
                         "cache_write_tokens": outcome.cache_write_tokens,
-                        "memory": outcome.memory,
                         "decision": outcome.decision,
                         "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                         "stage": outcome.stage,

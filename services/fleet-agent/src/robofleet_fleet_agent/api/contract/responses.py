@@ -36,7 +36,6 @@ class Outcome:
     output_tokens: int | None = None
     cache_read_tokens: int | None = None
     cache_write_tokens: int | None = None
-    memory: bool | None = None  # True when the run used the server-side memory
     decision: str | None = None  # approve or reject, on the approval route only
 
     def record_run(self, result: AgentAnswer) -> None:

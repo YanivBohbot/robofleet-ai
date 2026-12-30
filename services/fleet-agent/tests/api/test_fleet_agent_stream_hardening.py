@@ -80,7 +80,6 @@ async def remembered_run(
         await run_fleet_agent(
             model,
             message="Which robot has the lowest battery?",
-            history=[],
             request=request,
             deadline_s=10.0,
             session_manager=memory.session_manager("alice"),

@@ -14,6 +14,8 @@ import httpx
 import pytest
 from fleet_agent_fakes import (
     DEAD_TEXT,
+    GOOD_TOKEN,
+    OTHER_TOKEN,
     FakeBackend,
     FakeMcpClient,
     ScriptedModel,
@@ -30,9 +32,9 @@ COUNT = tool_call("mongo_count", {"collection": "secret-collection"})
 NOT_RUNNING = "session is not running"
 
 
-def ask(client: Any) -> httpx.Response:
+def ask(client: Any, token: str = GOOD_TOKEN) -> httpx.Response:
     response = client.post(
-        "/assistant/v1/chat", headers=auth(), json={"message": "How many incident notes?"}
+        "/assistant/v1/chat", headers=auth(token), json={"message": "How many incident notes?"}
     )
     return cast(httpx.Response, response)
 
@@ -89,7 +91,7 @@ def test_parallel_calls_of_one_turn_share_one_restart() -> None:
     assert "error" not in " ".join(model.tool_results())
 
 
-def test_two_requests_share_one_restart() -> None:
+def test_two_users_share_one_restart() -> None:
     fake = FakeMcpClient()
     # The two runs share the model: both first turns ask for the tool, whatever their order.
     model = ScriptedModel([COUNT], [COUNT], [final_answer("Six.")], [final_answer("Six.")])
@@ -100,7 +102,7 @@ def test_two_requests_share_one_restart() -> None:
         both_called = threading.Event()
         fake.on_call = lambda: both_called.set() if len(fake.calls) == 2 else None
         with ThreadPoolExecutor(2) as pool:
-            answers = [pool.submit(ask, client) for _ in range(2)]
+            answers = [pool.submit(ask, client, token) for token in (GOOD_TOKEN, OTHER_TOKEN)]
             assert both_called.wait(10)  # both on the dead server: the restart is held back
             assert fake.starting.wait(10)
             fake.may_start.set()
