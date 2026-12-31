@@ -6,6 +6,7 @@ import json
 import pytest
 from fleet_agent_fakes import FakeBackend, ScriptedModel, agent_client, auth, final_answer
 
+from robofleet_fleet_agent.agent.prompts.tool_notes import CANNOT_PROPOSE_NOTE
 from robofleet_fleet_agent.api.app import CHAT_PATH
 from robofleet_fleet_agent.safety.false_promises import claims_done
 from robofleet_fleet_agent.safety.fixed_answers import (
@@ -13,7 +14,6 @@ from robofleet_fleet_agent.safety.fixed_answers import (
     DECISION_ANSWERS,
     REFUSAL_ANSWERS,
 )
-from robofleet_fleet_agent.tools.maintenance.propose_maintenance import CANNOT_PROPOSE_NOTE
 
 CLAIMS = [
     "Done.",

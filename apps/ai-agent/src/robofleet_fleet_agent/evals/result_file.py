@@ -15,11 +15,11 @@ from typing import Any
 
 from strands.tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
 
-from ..agent.agent_answer import FleetAnswer
-from ..agent.load_instructions import system_prompt
-from ..agent.question_context import CURRENT_FACTS_NOTE
-from ..tools.incident_notes.mongodb_tools import ALLOWED_TOOLS, FILTER_FIELDS, SERVER_ENTRY
-from ..tools.tool_list import ALL_TOOLS, PREFERENCE_TOOL, PROPOSAL_TOOL
+from ..agent.context.question_context import CURRENT_FACTS_NOTE
+from ..agent.prompts.load_instructions import system_prompt
+from ..agent.structured_output.fleet_answer import FleetAnswer
+from ..agent.tools.incident_notes.mongodb_tools import ALLOWED_TOOLS, FILTER_FIELDS, SERVER_ENTRY
+from ..agent.tools.tool_list import ALL_TOOLS, PREFERENCE_TOOL, PROPOSAL_TOOL
 
 FORMAT = 1  # change it when a field changes its meaning or goes away
 MCP_PACKAGE = SERVER_ENTRY.parents[4] / "package.json"

@@ -1,1 +1,1 @@
-"""What is refused or checked: control orders, tool calls, and the fixed answers."""
+"""What is refused or checked by plain code: control orders, false promises, fixed answers."""

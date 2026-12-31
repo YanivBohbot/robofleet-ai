@@ -23,18 +23,18 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
-from robofleet_fleet_agent.agent.agent_answer import AgentAnswer
-from robofleet_fleet_agent.agent.run_agent import resume_fleet_agent
+from robofleet_fleet_agent.agent.approval.resume_agent import resume_fleet_agent
+from robofleet_fleet_agent.agent.fleet_request import FleetRequest
+from robofleet_fleet_agent.agent.prompts.tool_notes import (
+    CANNOT_PROPOSE_NOTE,
+    PREFERENCE_NOTE,
+    PROPOSE_NOTE,
+)
+from robofleet_fleet_agent.agent.structured_output.agent_answer import AgentAnswer
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
 from robofleet_fleet_agent.api.routes import approve_or_reject
 from robofleet_fleet_agent.api.routes.shared_steps import AGENT_DEADLINE_MARGIN_S, OVERALL_TIMEOUT_S
 from robofleet_fleet_agent.api.shared_resources import Resources
-from robofleet_fleet_agent.tools.fleet_request import FleetRequest
-from robofleet_fleet_agent.tools.maintenance.propose_maintenance import (
-    CANNOT_PROPOSE_NOTE,
-    PROPOSE_NOTE,
-)
-from robofleet_fleet_agent.tools.preferences.user_preference import PREFERENCE_NOTE
 
 ALICE = fake_jwt("alice", role="ADMIN")  # the claim counts for nothing: the backend decides
 QUESTION = "Robot 5 runs hot?"

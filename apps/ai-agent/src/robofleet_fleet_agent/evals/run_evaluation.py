@@ -20,8 +20,8 @@ from typing import Any
 import httpx
 
 from ..agent.limits import MAX_TURNS
+from ..agent.memory.conversation_memory import ConversationMemory
 from ..config.settings import DEFAULT_MEMORY_DIR
-from ..memory.conversation_memory import ConversationMemory
 from ..safety.fixed_answers import detect_language
 from .agent_log import missing_from, read_configuration, read_usage, refusal_was_replaced
 from .dashboard_client import CHAT_ROUTE, DashboardClient, NoAnswerError, password_of

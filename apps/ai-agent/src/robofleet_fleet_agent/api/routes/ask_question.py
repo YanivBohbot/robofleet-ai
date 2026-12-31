@@ -10,15 +10,15 @@ follows the run and can stop it.
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from ...agent.agent_answer import AgentAnswer
 from ...agent.run_agent import run_fleet_agent, run_tool_names
-from ...monitoring.request_log import RequestLog
+from ...agent.structured_output.agent_answer import AgentAnswer
 from ...safety.fixed_answers import refusal_answer
 from ...safety.preference_request import requested_preferences
 from ...safety.refuse_robot_orders import is_control_request
 from ..contract.chat_schemas import ChatRequest, ChatResponse
 from ..contract.read_request_body import parse_body
 from ..contract.success_responses import ok_response, run_response
+from ..request_log import RequestLog
 from ..security.access_check import check_token, check_user
 from ..shared_resources import Resources
 from .live_progress import LiveRun

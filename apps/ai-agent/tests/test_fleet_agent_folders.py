@@ -1,4 +1,6 @@
-"""The folders depend on each other in one direction only: `api -> agent -> tools -> config`.
+"""The folders depend on each other in one direction only: `api -> agent -> safety -> config`.
+
+Inside `agent/`, each folder also has its own list: `hooks -> middleware -> tools -> state`.
 
 This test reads the `import` lines of the code; it runs nothing. When it fails, the file is
 probably in the wrong folder, or it asks for something its caller should give it.
@@ -16,18 +18,59 @@ SOURCE = Path(robofleet_fleet_agent.__file__).parent
 # What each folder may import. `main.py` starts the service, `evals/` measures it from outside.
 ALLOWED = {
     "config": set(),
-    "memory": {"config"},
     "database_setup": {"config"},
-    "tools": {"config", "memory", "database_setup"},
-    "safety": {"config", "tools"},
-    "monitoring": {"config", "tools"},
-    "agent": {"config", "memory", "tools", "safety", "monitoring"},
-    "api": {"config", "memory", "tools", "safety", "monitoring", "agent"},
-    "evals": {"config", "memory", "tools", "safety", "agent"},
+    "safety": {"config"},
+    "agent": {"config", "database_setup", "safety"},
+    "api": {"config", "safety", "agent"},
+    "evals": {"config", "safety", "agent"},
     "main": {"config", "api"},
 }
 
-Module = tuple[str, ...]  # ("tools", "backend", "records")
+# The same for each folder and file of `agent/`: what it may import of `agent/`, then of the rest.
+# `build_agent.py` and `run_agent.py` put the parts together: only `approval/` may import them.
+ALLOWED_IN_AGENT = {
+    "limits": set(),
+    "fleet_request": {"tools"},  # its `data_sources.py` only: see the last test
+    "state": {"config"},
+    "context": {"state"},
+    "memory": {"config"},
+    "models": {"limits", "config"},
+    "retries": set(),
+    "tools": {"fleet_request", "state", "config", "database_setup"},
+    "prompts": set(),
+    "middleware": {"fleet_request", "state", "tools", "config"},
+    "hooks": {"fleet_request", "middleware", "tools", "config"},
+    "structured_output": {"fleet_request", "limits", "tools", "safety"},
+    "approval": {
+        "build_agent",
+        "run_agent",
+        "fleet_request",
+        "structured_output",
+        "tools",
+        "config",
+    },
+    "build_agent": {
+        "approval",
+        "context",
+        "hooks",
+        "middleware",
+        "prompts",
+        "retries",
+        "structured_output",
+        "tools",
+        "config",
+    },
+    "run_agent": {
+        "approval",
+        "build_agent",
+        "fleet_request",
+        "limits",
+        "structured_output",
+        "tools",
+    },
+}
+
+Module = tuple[str, ...]  # ("agent", "tools", "backend", "robot_access")
 
 
 def _imports_of(file: Path) -> set[Module]:
@@ -61,12 +104,21 @@ IMPORTS: dict[Module, set[Module]] = {
 }
 
 
+def _may_import(module: Module, imported: Module) -> bool:
+    if imported[0] != module[0] and imported[0] not in ALLOWED[module[0]]:
+        return False
+    if module[0] != "agent":
+        return True
+    place = imported[1] if imported[0] == "agent" else imported[0]
+    return place == module[1] or place in ALLOWED_IN_AGENT[module[1]]
+
+
 def test_a_folder_imports_only_the_folders_it_may() -> None:
     forbidden = [
         f"{'/'.join(module)}.py imports {'/'.join(imported)}"
         for module, imports in IMPORTS.items()
         for imported in imports
-        if imported[0] != module[0] and imported[0] not in ALLOWED[module[0]]
+        if not _may_import(module, imported)
     ]
     assert forbidden == []
 
@@ -75,7 +127,8 @@ def test_no_two_folders_and_no_two_files_import_each_other() -> None:
     folders: dict[Module, set[Module]] = defaultdict(set)
     for module, imports in IMPORTS.items():
         for imported in imports:
-            for depth in (1, 2):  # `api` and `agent`, then `tools/backend` and `tools/telemetry`
+            # `api` and `agent`, `agent/hooks` and `agent/tools`, `tools/backend` and `telemetry`
+            for depth in (1, 2, 3):
                 here, there = module[:depth], imported[:depth]
                 both_are_folders = len(module) > depth and len(imported) > depth
                 if both_are_folders and here != there and here[:-1] == there[:-1]:
@@ -86,5 +139,6 @@ def test_no_two_folders_and_no_two_files_import_each_other() -> None:
 
 def test_the_request_object_imports_no_connection() -> None:
     # Every tool imports it: it knows the data sources by their description only.
-    assert IMPORTS["tools", "fleet_request"] == {("tools", "data_sources")}
-    assert IMPORTS["tools", "data_sources"] == set()
+    data_sources = ("agent", "tools", "data_sources")
+    assert IMPORTS["agent", "fleet_request"] == {data_sources}
+    assert IMPORTS[data_sources] == set()

@@ -18,11 +18,11 @@ from contextlib import asynccontextmanager
 from fastapi import Response
 from strands.models import Model
 
-from ...agent.agent_answer import AgentAnswer
+from ...agent.structured_output.agent_answer import AgentAnswer
 from ...config.json_logs import correlation_id_var, get_logger
-from ...monitoring.request_log import RequestLog
 from ..contract.exception_to_http_error import AGENT_RUN_ERRORS, agent_run_problem, too_many
 from ..contract.http_errors import Problem, problem_response
+from ..request_log import RequestLog
 from ..security.rate_limits import GLOBAL_KEY
 from ..shared_resources import Resources
 

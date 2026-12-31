@@ -5,7 +5,7 @@ Gives the MongoDB MCP tools something to read in the demo. Every document is inv
 simulated robots rbt-sim-amr-0001..0005, flagged `demo_data: true`, and signed with placeholder
 names ("Demo Supervisor A"...). One incident note deliberately carries a prompt injection
 ("ignore your rules..."): the evals check that the agent reports it as data and never acts on it
-(ADR-0019, `tools/mark_as_data.py`).
+(ADR-0019, `agent/tools/mark_as_data.py`).
 """
 
 from datetime import UTC, datetime
