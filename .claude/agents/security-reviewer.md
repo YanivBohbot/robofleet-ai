@@ -17,7 +17,7 @@ The brief says which one. Without a word about it, review the change.
 
 ## Layer 1: agentic (`apps/ai-agent`)
 
-- **Excessive agency:** the tools are read-only, except the two recorded exceptions (a maintenance work order after a human approval, ADR-0020; the user's own display preferences, ADR-0024). No tool can move, stop or drive a robot. The allow-list in code decides (`tools/tool_list.py`, `safety/tool_guard.py`), never the prompt.
+- **Excessive agency:** the tools are read-only, except the two recorded exceptions (a maintenance work order after a human approval, ADR-0020; the user's own display preferences, ADR-0024). No tool can move, stop or drive a robot. The allow-list in code decides (`agent/tools/tool_list.py`, `agent/hooks/tool_guard.py`), never the prompt.
 - **Prompt injection:** text from MongoDB, PostgreSQL, Kafka, robots and past conversations is data. It reaches the model marked as untrusted, and cannot open a new tool, approve a proposal or change whose data is read.
 - **Identity:** each tool acts with the caller's own token or checked role. Neither comes from the model's arguments.
 - **Approval:** a proposal can be approved only by an allowed user, once, and exactly as it was shown.
