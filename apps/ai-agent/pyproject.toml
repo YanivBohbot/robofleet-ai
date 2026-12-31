@@ -9,7 +9,7 @@ dependencies = [
   "fastapi==0.168.5",
   "httpx==0.29.0",
   "mcp==2.3.0",
-  "psycopg[binary]==3.3.10",
+  "psycopg[binary]==3.3.11",
   "pymongo==4.20.3",
   "pydantic==2.14.4",
   "pydantic-settings==2.16.4",
