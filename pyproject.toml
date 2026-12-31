@@ -9,14 +9,14 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-  "datamodel-code-generator==0.114.0",
+  "datamodel-code-generator==0.116.0",
   "jsonschema==4.26.0",
   "mypy==2.5.0",
   "pytest==9.2.0",
   "ruff==0.17.8",
-  "testcontainers[mongodb]==4.15.0",
-  "types-jsonschema==4.26.0.20261006",
-  "types-pyyaml==6.0.12.20261217",
+  "testcontainers[mongodb]==4.16.0",
+  "types-jsonschema==4.26.0.20261224",
+  "types-pyyaml==6.0.12.20261223",
   # Workspace members, installed (editable) so the tests and mypy import them as packages.
   "robofleet-event-contracts",
   "robofleet-fleet-agent",
