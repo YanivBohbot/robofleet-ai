@@ -78,6 +78,14 @@ Prisma first ships with user login and roles (P1-06), so the settings of §3 now
 - **Verified on the overridden version:** `pnpm audit --audit-level high` (no high advisory left), `prisma generate`, `prisma validate`, `pnpm typecheck`, the backend unit tests and the backend integration suite (`test:int`).
 - **Exit condition:** remove the override when the project moves to a Prisma release that pins `mysql2` >= 3.25.0. **Review date:** 2027-01-15, or at the next Prisma upgrade, whichever comes first.
 
+## Update 2026-12-31: `ws` override and `js-yaml` update (owner decision)
+
+- **Problem:** six high advisories, all denial of service, fail the CI `pnpm audit --audit-level high` job on every pull request. `ws` 8.23.0: GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525, all fixed in 8.23.4. `js-yaml` 3.15.2 and 4.3.2: GHSA-2xrw-5p2q-h55j, fixed in 3.15.3 and 4.3.3.
+- **Exposure:** `ws` runs in the backend, where it serves the robot channel (ADR-0026). The backend listens on 127.0.0.1, and a robot connection needs a service account's token, checked before the upgrade. `js-yaml` is used by the test tools, the contract generator and the assistant's MongoDB notes server.
+- **Decision:** `ws` 8.23.4 in `apps/backend`, and a pnpm override in `pnpm-workspace.yaml`, `'@nestjs/platform-ws@12.7.3>ws': 8.23.4`, because `@nestjs/platform-ws` 12.7.3 pins `ws` to exactly 8.23.0. It is scoped to that exact version. `js-yaml` only needed a lockfile update. Rejected for now: NestJS 12.8.0 (which pins `ws` 8.23.4), because it moves every NestJS package at once.
+- **Verified on the new versions:** `pnpm audit --audit-level high` (no high advisory left), the contract generator (same output), the backend integration suite (`test:int`), the fleet agent's MongoDB integration tests and `pnpm verify`.
+- **Exit condition:** remove the override when the project moves to NestJS 12.8.0 or later. **Review date:** 2027-01-15, or at the next NestJS upgrade, whichever comes first.
+
 ## Acceptance criteria
 
 `pnpm install --frozen-lockfile` resolves `typescript@6.0.3` and `prisma@7.10.1`. The backend build (`tsc`, see the update above) and `prisma generate` succeed in CI. The backend boots and its Prisma integration test passes against a Testcontainers PostgreSQL 18.
