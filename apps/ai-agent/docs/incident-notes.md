@@ -14,7 +14,7 @@ It is optional. Without `FLEET_AGENT_MONGO_MCP_URL`, without Node.js, or if the 
 
 Each description is sent with every model call, about 8,800 characters for the three, even for a question about a battery. That is why the others stay off.
 
-**The server does not say which fields can be searched.** Nova Lite then sent an empty condition, read every note, and gave one robot's incident to another. `describe_filter_fields` (`tools/incident_notes/mongodb_tools.py`) adds the fields to the tools' descriptions, and `PROMPT_NOTE` says how to use them. A test keeps both in step with `database_setup/mongodb/collections.py`. The measurements: [ADR-0019](../../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md).
+**The server does not say which fields can be searched.** Nova Lite then sent an empty condition, read every note, and gave one robot's incident to another. `describe_filter_fields` (`agent/tools/incident_notes/mongodb_tools.py`) adds the fields to the tools' descriptions, and `MCP_PROMPT_NOTE` (`agent/prompts/tool_notes.py`) says how to use them. A test keeps both in step with `database_setup/mongodb/collections.py`. The measurements: [ADR-0019](../../../docs/architecture/adr/0019-mcp-tool-sources-and-session-memory.md).
 
 ## Why it can only read
 
@@ -24,13 +24,13 @@ Each protection stands alone, the strongest first:
 2. The server runs read-only, with every other tool disabled, no JavaScript, 3 s and 20 documents per search.
 3. `tool_filters` accepts three names only.
 4. The child process receives its own settings, never our AWS keys or our other addresses.
-5. A hook marks each result as untrusted data (`mcp_result_wrapper.py`).
+5. A hook marks each result as untrusted data (`agent/hooks/mcp_result_wrapper.py`).
 
 One difference from our own tools: nobody asks the backend whether this user may see the robot. Every role may read every robot today, and the notes are fictional (accepted in ADR-0019).
 
 ## When the server dies
 
-Strands does not restart a server of this kind. `tools/incident_notes/mcp_restart.py` looks at a failed call and asks `McpServer.recover()` (`mcp_server.py`):
+Strands does not restart a server of this kind. `agent/middleware/mcp_restart.py` looks at a failed call and asks `McpServer.recover()` (`agent/tools/incident_notes/mcp_server.py`):
 
 | The server | What happens |
 |---|---|
