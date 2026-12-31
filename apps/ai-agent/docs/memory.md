@@ -4,7 +4,7 @@ What the assistant remembers of a user, what it sends to the model again, and wh
 
 ## One file per user
 
-Strands does the work: `SnapshotSessionManager` loads the user's file when the agent is built, and saves it after each run (`memory/conversation_memory.py`). The file holds the messages, `agent.state` and a waiting proposal.
+Strands does the work: `SnapshotSessionManager` loads the user's file when the agent is built, and saves it after each run (`agent/memory/conversation_memory.py`). The file holds the messages, `agent.state` and a waiting proposal.
 
 - **The name of the file is a hash of the user id the backend gave.** The client never chooses it, so nobody can open another user's memory. For the same reason, the `history` the dashboard still sends is never read.
 - **One question at a time per user** (`hold`). Strands takes no lock, and two agents on one file would overwrite each other's turns.
@@ -25,13 +25,13 @@ A damaged file is recognised by the error Strands raises, and once by the start 
 
 ## What is sent to the model again
 
-Before each model call, the context manager keeps the user's first message and the 20 most recent ones, about three questions with their tool calls. A call and its result always leave together. The question being answered always stays, even after many tool calls.
+Before each model call, the context manager (`agent/context/recent_messages.py`) keeps the user's first message and the 20 most recent ones, about three questions with their tool calls. A call and its result always leave together. The question being answered always stays, even after many tool calls.
 
 If the model still says "too long", Strands removes more and calls again, three times at most.
 
 ## The facts: `FleetState`
 
-"And its battery?" needs to know which robot. `agent.state` keeps a few facts for that, in one Pydantic model (`memory/agent_state.py`):
+"And its battery?" needs to know which robot. `agent.state` keeps a few facts for that, in one Pydantic model (`agent/state/fleet_state.py`). The tools change it with the functions of `agent/state/update_state.py`:
 
 | Fact | Written when |
 |---|---|
@@ -48,7 +48,7 @@ If the model still says "too long", Strands removes more and calls again, three 
 
 ## What the model sees of it
 
-`agent/question_context.py` adds a short text after a new question:
+`agent/context/question_context.py` adds a short text after a new question:
 
 ```
 <turn_note>Earlier turns of this conversation are out of date. For any current fact in this question, call your tools again now; do not reuse an earlier answer or tool result.</turn_note>
@@ -58,7 +58,7 @@ Robots looked up recently, newest first: rbt-sim-amr-0005.
 ```
 
 - **Do not change the `<turn_note>` without running the eval again.** Without it, Nova Lite answered a repeated question by copying its old answer (cases `r01` and `r02`).
-- **Nova reads this text on the first model call of a question only**: Strands sends it with the latest user message, and after a tool that message is the tool's result. What must hold on every call goes in `agent/instructions.md`.
+- **Nova reads this text on the first model call of a question only**: Strands sends it with the latest user message, and after a tool that message is the tool's result. What must hold on every call goes in `agent/prompts/instructions.md`.
 - **`is_new_question` replaces the default trigger of Strands**, which also fires when Strands forces the final answer.
 
 ## The display preferences
@@ -67,6 +67,6 @@ Robots looked up recently, newest first: rbt-sim-amr-0005.
 
 1. **Code reads the message** (`safety/preference_request.py`): does it ask to change the length or the language, for later answers too? If not, the agent does not get the tool. The tool writes without a human's approval, so a sentence hidden in a note must not be enough to call it.
 2. **The model chooses the value** (`set_user_preference`): short, normal or detailed; French, English or the language of the question. A field the message did not name is ignored.
-3. **A fixed sentence is added to the instructions of every later call** (`agent/display_preferences.py`). It cannot be in the text beside the question, which Nova no longer sees when it writes the answer after a tool.
+3. **A fixed sentence is added to the instructions of every later call** (`agent/middleware/display_preferences.py`). It cannot be in the text beside the question, which Nova no longer sees when it writes the answer after a tool.
 
 A phrase the check does not know is not saved. The fixed texts (a refusal, a limit) keep the language of the message. The phrases that are recognised, and those missed on purpose, are listed in `tests/safety/test_fleet_agent_preference_request.py`. Why no approval is needed: [ADR-0024](../../../docs/architecture/adr/0024-user-display-preferences.md).

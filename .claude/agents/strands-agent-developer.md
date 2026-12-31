@@ -34,19 +34,23 @@ Never invent an API. When the docs and the installed source disagree, the source
 
 ## Architecture conventions (owner decision, 2026-12-13)
 
-One folder per concern, small files, clear names. A service looks like this (layout of 2026-12-30; which folder may use which is checked by `tests/test_fleet_agent_folders.py`):
+One folder per concern, small files, clear names. A service looks like this (layout of 2026-12-31; which folder may use which is checked by `tests/test_fleet_agent_folders.py`):
 
 ```
 src/<package>/
   main.py                 entry point
-  api/                    HTTP layer (FastAPI): routes/ (one file per route), security/, contract/
-  agent/                  build_agent.py (assembles the Agent), run_agent.py (runs it), agent_answer.py, bedrock_model.py,
-                          limits.py, instructions.md (the system prompt)
-  tools/                  one folder per SUBJECT, not per technology: backend/, telemetry/, maintenance/,
-                          incident_notes/, preferences/
-  safety/                 deterministic checks in code: refusals, tool guard
-  memory/                 what is remembered of each user (Strands session manager, agent.state)
-  monitoring/             log lines: requests, tool calls, model calls
+  api/                    HTTP layer (FastAPI): routes/ (one file per route), security/, contract/, request_log.py
+  agent/                  one folder per Strands building block; a file is filed by what it IS in Strands
+    build_agent.py          assembles the Agent: each argument has its folder
+    run_agent.py            runs it; limits.py; fleet_request.py (invocation_state)
+    prompts/                instructions.md (the system prompt), tool_notes.py
+    models/  retries/  structured_output/  context/  state/  memory/
+    hooks/                  tool guard, tool and model call logs, MCP result wrapper
+    middleware/             failed tool calls, MCP restart, display preferences
+    approval/               the waiting proposal, and the run that continues with the decision
+    tools/                  one folder per SUBJECT, not per technology: backend/, telemetry/, maintenance/,
+                            incident_notes/, preferences/
+  safety/                 deterministic checks in plain code, no Strands: refusals, fixed answers
   config/                 settings from environment variables, and the formats every folder shares
   database_setup/         offline setup commands: postgres/, mongodb/
   evals/                  runner and graders of the live evaluation

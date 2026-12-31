@@ -21,7 +21,7 @@ MAX_TURNS = 8  # one turn = one model call + the tools it asked for
 # and every tool spec; 90k leaves room for 3 to 4 tool rounds (ADR-0019).
 MAX_TOTAL_TOKENS = 90_000
 MAX_STRUCTURED_OUTPUT_ATTEMPTS = 2
-MAX_OUTPUT_TOKENS_PER_CALL = 800  # set on the model (agent/bedrock_model.py)
+MAX_OUTPUT_TOKENS_PER_CALL = 800  # set on the model (agent/models/bedrock_model.py)
 MAX_ANSWER_CHARS = 4000  # the answer returned to the dashboard is cut here
 
 

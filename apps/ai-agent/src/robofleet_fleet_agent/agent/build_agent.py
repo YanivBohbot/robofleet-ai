@@ -1,8 +1,9 @@
 """Builds the Strands `Agent` of one request, with this user's memory.
 
-`build_fleet_agent` is the whole recipe: model, tools, instructions, hooks, middleware, memory.
-`build_remembering_agent` calls it, then repairs what the saved conversation may hold
-(docs/memory.md).
+`build_fleet_agent` is the whole recipe. Each argument of `Agent(...)` has its folder here:
+`models/`, `tools/`, `prompts/`, `structured_output/`, `context/`, `hooks/`, `retries/`, `memory/`;
+the handlers of `middleware/` are added just after. `build_remembering_agent` calls it, then repairs
+what the saved conversation may hold (docs/memory.md).
 
 Strands concept: the `Agent` constructor. An agent holds one conversation and refuses two calls at
 once, so each request gets a NEW one; only the model is shared. With a `session_manager`, the
@@ -22,20 +23,20 @@ from strands.types.exceptions import SnapshotException
 from strands.types.tools import AgentTool
 
 from ..config.json_logs import get_logger
-from ..memory.conversation_memory import build_context_manager
-from ..monitoring.model_calls import ModelCallLog
-from ..monitoring.tool_calls import AuditLog
-from ..safety.tool_guard import ToolGuard
-from ..tools.failed_tool_calls import BackendErrorMiddleware
-from ..tools.incident_notes.mcp_restart import McpRestartMiddleware
-from ..tools.incident_notes.mcp_result_wrapper import McpResultWrapper
-from ..tools.tool_list import ALL_TOOLS, ALLOWED_TOOL_NAMES, allowed_tool_names, writing_tools
-from .agent_answer import ANSWER_TOOL_NAME, FleetAnswer
-from .bedrock_model import model_retry_strategy
-from .display_preferences import add_display_preferences
-from .load_instructions import system_prompt
-from .pending_proposals import interrupt_state_ok, pending_approvals
-from .question_context import turn_context_injector
+from .approval.pending_proposals import interrupt_state_ok, pending_approvals
+from .context.question_context import turn_context_injector
+from .context.recent_messages import build_context_manager
+from .hooks.mcp_result_wrapper import McpResultWrapper
+from .hooks.model_call_log import ModelCallLog
+from .hooks.tool_call_log import AuditLog
+from .hooks.tool_guard import ToolGuard
+from .middleware.display_preferences import add_display_preferences
+from .middleware.failed_tool_calls import BackendErrorMiddleware
+from .middleware.mcp_restart import McpRestartMiddleware
+from .prompts.load_instructions import system_prompt
+from .retries.model_retries import model_retry_strategy
+from .structured_output.fleet_answer import ANSWER_TOOL_NAME, FleetAnswer
+from .tools.tool_list import ALL_TOOLS, ALLOWED_TOOL_NAMES, allowed_tool_names, writing_tools
 
 _log = get_logger("memory")
 
@@ -99,7 +100,7 @@ def _is_usable(agent: Agent) -> bool:
     """False for a file Strands loaded, but that would then fail on every request.
 
     `agent.state` must be an object: `load_snapshot` accepts any JSON value. What is INSIDE our
-    state is checked by `load_state` (`memory/agent_state.py`)."""
+    state is checked by `load_state` (`agent/state/fleet_state.py`)."""
     return isinstance(agent.state.get(), dict) and interrupt_state_ok(agent)
 
 

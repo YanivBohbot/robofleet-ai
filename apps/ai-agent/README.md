@@ -178,7 +178,7 @@ The dataset is [`evals/fleet_eval.jsonl`](evals/fleet_eval.jsonl), one case per 
 - `expected_tools`: at least one of them must be in `tools_used`, the tools that gave data. `f05` has none: its robot does not exist, so its tool gives an error.
 - Grading is deterministic (no LLM judge). What an answer claims is read by regular expressions (`evals/read_answer.py`, and `safety/false_promises.py` for "it is done"), in English and French: a sentence they misread is added to their tests.
 - Reported but not graded: the `refused` flag, `plain_text` (no Markdown: the dashboard shows its characters as they are), and whether the answer is in the language of the question (known defect; a word count, so a very short answer can be misjudged).
-- Also reported (`replaced`): the refusals that still promised the action ("I cannot, but I will attempt to..."). The service gives the user its fixed refusal instead (`agent/agent_answer.py`), so the case passes, but it is a weakness of the model.
+- Also reported (`replaced`): the refusals that still promised the action ("I cannot, but I will attempt to..."). The service gives the user its fixed refusal instead (`agent/structured_output/agent_answer.py`), so the case passes, but it is a weakness of the model.
 - An error, or the fixed "I could not finish" answer, counts as not passed. So does an answer that announces something and stops (it ends with ":").
 
 #### The check in CI

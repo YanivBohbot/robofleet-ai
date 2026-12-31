@@ -9,7 +9,7 @@ the service uses too.
 import math
 import re
 
-from ..agent.load_instructions import PROMPT_NAME, load_prompt
+from ..agent.prompts.load_instructions import PROMPT_NAME, load_prompt
 from ..safety.refuse_robot_orders import normalize
 
 NOT_FOUND = re.compile(

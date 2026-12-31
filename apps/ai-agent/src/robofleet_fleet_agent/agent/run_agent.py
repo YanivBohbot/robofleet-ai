@@ -1,15 +1,14 @@
-"""Runs the agent: `run_fleet_agent` answers a question, `resume_fleet_agent` continues a proposal
-with a human's decision.
+"""Runs the agent: `run_fleet_agent` answers a question.
 
-The agent comes from `agent/build_agent.py`; its result is read by `agent/agent_answer.py`.
+The agent comes from `build_agent.py`; its result is read by `structured_output/agent_answer.py`.
+`run_within_deadline` does the run itself. `approval/resume_agent.py` also uses it, to continue
+after a human's decision.
 
 Strands concept: `agent.stream_async(...)` gives the events of the run, and the last one holds the
-result. The caller's token travels in `invocation_state`, never in a message. After an interrupt,
-the run continues with an `interruptResponse` instead of a text.
+result. The caller's token travels in `invocation_state`, never in a message.
 
 - A failure of the backend in a tool is raised again here (401 or 503); the deadline gives
   `AgentDeadlineExceededError` (504).
-- A decision that fails before it is applied is undone in the memory (docs/approval.md).
 """
 
 import contextlib
@@ -17,25 +16,21 @@ import threading
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from typing import Any, cast
 
-from strands import Agent, Snapshot
+from strands import Agent
 from strands.agent import AgentResult
 from strands.models import Model
 from strands.session import SnapshotSessionManager
 from strands.types.agent import AgentInput
 from strands.types.exceptions import MaxTokensReachedException
-from strands.types.interrupt import InterruptResponseContent
 from strands.types.tools import AgentTool
 
-from ..config.json_logs import get_logger
-from ..tools.fleet_request import INVOCATION_STATE_KEY, FleetRequest
-from ..tools.maintenance.propose_maintenance import APPROVE, APPROVER_ROLES, REJECT
-from ..tools.tool_list import allowed_tool_names
-from .agent_answer import AgentAnswer, answer_from_result
+from .approval.pending_proposals import ApprovalPendingError, pending_approvals
 from .build_agent import build_remembering_agent
+from .fleet_request import INVOCATION_STATE_KEY, FleetRequest
 from .limits import Deadline, request_limits
-from .pending_proposals import ApprovalPendingError, UnknownApprovalError, pending_approvals
-
-_log = get_logger("memory")
+from .structured_output.agent_answer import AgentAnswer, answer_from_result
+from .tools.maintenance.propose_maintenance import APPROVER_ROLES
+from .tools.tool_list import allowed_tool_names
 
 # Called with each event `Agent.stream_async` yields (a dict; never forwarded as is: some events
 # carry the invocation state, hence the caller's token).
@@ -88,7 +83,7 @@ async def run_fleet_agent(
     pending = pending_approvals(agent)
     if pending:
         raise ApprovalPendingError(pending[0])
-    return await _run(
+    return await run_within_deadline(
         agent,
         message,
         request,
@@ -99,74 +94,7 @@ async def run_fleet_agent(
     )
 
 
-async def resume_fleet_agent(
-    model: Model,
-    *,
-    interrupt_id: str,
-    approve: bool,
-    request: FleetRequest,
-    deadline_s: float,
-    session_manager: SnapshotSessionManager,
-    mcp_tools: Sequence[AgentTool] = (),
-) -> AgentAnswer:
-    """Resume the user's pending proposal with a human decision (docs "Interrupts").
-
-    The response is built HERE, from the API's validated decision: it is never model output."""
-    # The tool is given whatever the role: a user who can no longer approve must still be able to
-    # reject. It takes one proposal per run, the resumed one, so the model cannot add another. One
-    # rare exception, where nothing can be written: ADR-0020, "What remains".
-    agent = await build_remembering_agent(model, session_manager, mcp_tools, propose=True)
-    pending = [interrupt for interrupt in pending_approvals(agent) if interrupt.id == interrupt_id]
-    if not pending:
-        raise UnknownApprovalError()
-    # The docs' resume shape. The response is a fixed string chosen here from the API's
-    # validated decision: never text from the model or the client.
-    responses: list[InterruptResponseContent] = []
-    for interrupt in pending:
-        responses.append(
-            {
-                "interruptResponse": {
-                    "interruptId": interrupt.id,
-                    "response": APPROVE if approve else REJECT,
-                }
-            }
-        )
-    before = agent.take_snapshot(preset="session")  # a deep copy: the run cannot change it
-    try:
-        return await _run(
-            agent, responses, request, deadline_s, language_of=str(pending[0].reason["summary"])
-        )
-    except BaseException:  # also `CancelledError`, the API's hard timeout
-        if request.decision is None:
-            await _restore_memory(agent, session_manager, before)
-        raise
-    finally:
-        if request.decision is not None and pending_approvals(agent):
-            # Cancelled after the tool applied the decision: Strands kept the interrupt open
-            # (docs/approval.md). The decision is done and reported; start the memory afresh.
-            _log.warning("decided proposal left open by a cancelled run: conversation reset")
-            await session_manager.delete_session()
-
-
-async def _restore_memory(
-    agent: Agent, session_manager: SnapshotSessionManager, before: Snapshot
-) -> None:
-    """Put the user's memory back as it was before a decision that was not applied.
-
-    Strands has already saved the failed run, with the tool's error as its result: the next
-    decision would replay that error instead of running the tool (docs/approval.md). Never
-    raises: the error that ended the run must reach the API."""
-    try:
-        agent.load_snapshot(before)
-        await session_manager.save_snapshot(agent, is_latest=True)
-    except Exception as error:
-        _log.warning(
-            "memory not restored after a failed decision",
-            extra={"fields": {"error_class": type(error).__name__}},
-        )
-
-
-async def _run(
+async def run_within_deadline(
     agent: Agent,
     prompt: AgentInput,
     request: FleetRequest,

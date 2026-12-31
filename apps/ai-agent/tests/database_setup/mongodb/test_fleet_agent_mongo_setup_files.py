@@ -1,7 +1,7 @@
 """The MongoDB collections, demo documents and seed command's refusals (no database).
 
 The command itself runs against a real MongoDB in
-`tests/tools/incident_notes/test_fleet_agent_mongodb_mcp_integration.py`.
+`tests/agent/tools/incident_notes/test_fleet_agent_mongodb_mcp_integration.py`.
 """
 
 import re

@@ -33,14 +33,14 @@ from strands.types.exceptions import (
     StructuredOutputException,
 )
 
-from robofleet_fleet_agent.agent.pending_proposals import ApprovalPendingError
+from robofleet_fleet_agent.agent.approval.pending_proposals import ApprovalPendingError
 from robofleet_fleet_agent.agent.run_agent import AgentDeadlineExceededError
+from robofleet_fleet_agent.agent.tools.data_sources import BackendAuthError, BackendUnavailableError
+from robofleet_fleet_agent.agent.tools.maintenance.propose_maintenance import APPROVAL_INTERRUPT
 from robofleet_fleet_agent.api.app import APPROVE_PATH, CHAT_PATH, CHAT_STREAM_PATH
 from robofleet_fleet_agent.api.contract.exception_to_http_error import AGENT_RUN_ERRORS
 from robofleet_fleet_agent.api.routes import ask_question, ask_question_live
 from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
-from robofleet_fleet_agent.tools.data_sources import BackendAuthError, BackendUnavailableError
-from robofleet_fleet_agent.tools.maintenance.propose_maintenance import APPROVAL_INTERRUPT
 
 CID = "6f1c2d3e-0000-4000-8000-0000000000aa"
 QUESTION = {"message": "Which robot has the lowest battery?"}

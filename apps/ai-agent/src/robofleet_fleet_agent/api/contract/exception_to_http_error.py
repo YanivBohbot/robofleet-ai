@@ -19,9 +19,9 @@ from strands.types.exceptions import (
     StructuredOutputException,
 )
 
-from ...agent.pending_proposals import ApprovalPendingError
+from ...agent.approval.pending_proposals import ApprovalPendingError
 from ...agent.run_agent import AgentDeadlineExceededError
-from ...tools.data_sources import BackendAuthError, BackendError, BackendForbiddenError
+from ...agent.tools.data_sources import BackendAuthError, BackendError, BackendForbiddenError
 from .http_errors import Problem
 from .success_responses import needs_approval
 

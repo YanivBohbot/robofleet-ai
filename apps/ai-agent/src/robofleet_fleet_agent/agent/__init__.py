@@ -1,1 +1,1 @@
-"""Builds and runs the agent: its instructions, its model, its limits."""
+"""The Strands agent: one folder per part of it, and the files that build it and run it."""

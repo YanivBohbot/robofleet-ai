@@ -12,16 +12,16 @@ the same checks as a question, then the role of the approver, then the agent goe
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from ...agent.agent_answer import AgentAnswer
-from ...agent.pending_proposals import UnknownApprovalError
-from ...agent.run_agent import resume_fleet_agent
-from ...monitoring.request_log import RequestLog
+from ...agent.approval.pending_proposals import UnknownApprovalError
+from ...agent.approval.resume_agent import resume_fleet_agent
+from ...agent.fleet_request import Decision, FleetRequest
+from ...agent.structured_output.agent_answer import AgentAnswer
 from ...safety.fixed_answers import decision_answer
-from ...tools.fleet_request import Decision, FleetRequest
 from ..contract.chat_schemas import ApprovalRequest, ChatResponse
 from ..contract.http_errors import Problem
 from ..contract.read_request_body import parse_body
 from ..contract.success_responses import decision_outcome, ok_response, run_response
+from ..request_log import RequestLog
 from ..security.access_check import check_approver, check_token, check_user
 from ..shared_resources import Resources
 from .shared_steps import (

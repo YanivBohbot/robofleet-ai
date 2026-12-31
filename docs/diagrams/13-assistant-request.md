@@ -42,5 +42,5 @@ Where it can stop: 401 (bad token), 403 (role refused), 413/422 (body), 429 (rat
 ## Source of truth
 
 - [apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py), [api/app.py](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py)
-- [tools/backend/backend_client.py](../../apps/ai-agent/src/robofleet_fleet_agent/tools/backend/backend_client.py), [agent/bedrock_model.py](../../apps/ai-agent/src/robofleet_fleet_agent/agent/bedrock_model.py)
+- [agent/tools/backend/backend_client.py](../../apps/ai-agent/src/robofleet_fleet_agent/agent/tools/backend/backend_client.py), [agent/models/bedrock_model.py](../../apps/ai-agent/src/robofleet_fleet_agent/agent/models/bedrock_model.py)
 - [infrastructure/helm/robofleet/templates/gateway/httproutes.yaml](../../infrastructure/helm/robofleet/templates/gateway/httproutes.yaml), [templates/fleet-agent/configmap.yaml](../../infrastructure/helm/robofleet/templates/fleet-agent/configmap.yaml)

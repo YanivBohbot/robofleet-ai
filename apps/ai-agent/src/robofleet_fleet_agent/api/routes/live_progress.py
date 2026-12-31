@@ -43,8 +43,8 @@ class LiveRun:
     def on_event(self, event: Mapping[str, Any]) -> None:
         """Each event `stream_async` yields: open the stream once, queue the public events.
 
-        Never raises: an error here would stop Strands' loop mid-run (`agent/run_agent.py`
-        `_run`); progress is best effort, the `final` event still comes."""
+        Never raises: an error here would stop Strands' loop mid-run (`agent/run_agent.py`,
+        `run_within_deadline`); progress is best effort, the `final` event still comes."""
         try:
             if not self._opened:
                 self._opened = True

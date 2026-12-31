@@ -1,9 +1,9 @@
 """MongoDB MCP tools through the HTTP API, with a fake MCP client (ADR-0019).
 
 Every test runs the real app, the real Strands agent and the real result hook
-(`tools/incident_notes/mcp_result_wrapper.py`), with `FakeMcpClient` in place of the npm server and
+(`agent/hooks/mcp_result_wrapper.py`), with `FakeMcpClient` in place of the npm server and
 a scripted model. The real server runs against a real MongoDB in
-`tests/tools/incident_notes/test_fleet_agent_mongodb_mcp_integration.py`.
+`tests/agent/tools/incident_notes/test_fleet_agent_mongodb_mcp_integration.py`.
 """
 
 import io
@@ -21,16 +21,16 @@ from fleet_agent_fakes import (
     tool_call,
 )
 
+from robofleet_fleet_agent.agent.prompts.tool_notes import MCP_PROMPT_NOTE
+from robofleet_fleet_agent.agent.tools.incident_notes.mongodb_tools import (
+    FILTER_FIELDS,
+    describe_filter_fields,
+)
 from robofleet_fleet_agent.api import shared_resources
 from robofleet_fleet_agent.database_setup.mongodb.collections import (
     INCIDENT_CATEGORIES,
     INCIDENT_SEVERITIES,
     SHIFTS,
-)
-from robofleet_fleet_agent.tools.incident_notes.mongodb_tools import (
-    FILTER_FIELDS,
-    PROMPT_NOTE,
-    describe_filter_fields,
 )
 
 MONGO_TOOLS = {"mongo_find", "mongo_count"}
@@ -51,7 +51,7 @@ def test_the_model_gets_the_listed_tools_and_the_prompt_note() -> None:
     with agent_client(FakeBackend(), model, mcp_client=FakeMcpClient()) as client:
         assert _chat(client).status_code == 200
     assert set(model.calls[0]["tool_names"]) >= MONGO_TOOLS
-    assert model.calls[0]["system_prompt"].endswith(PROMPT_NOTE)
+    assert model.calls[0]["system_prompt"].endswith(MCP_PROMPT_NOTE)
 
 
 def test_the_model_sees_the_fields_of_filter_and_query() -> None:
@@ -114,7 +114,7 @@ def test_a_server_that_fails_to_start_leaves_the_agent_without_mongo_tools() -> 
     with agent_client(FakeBackend(), model, log_stream=logs, mcp_client=fake) as client:
         assert _chat(client).status_code == 200
     assert not MONGO_TOOLS & set(model.calls[0]["tool_names"])
-    assert PROMPT_NOTE not in model.calls[0]["system_prompt"]
+    assert MCP_PROMPT_NOTE not in model.calls[0]["system_prompt"]
     assert fake.stopped
     lines = [json.loads(line) for line in logs.getvalue().splitlines()]
     [warning] = [line for line in lines if line["msg"] == "mcp server not started"]

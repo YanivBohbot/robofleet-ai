@@ -31,17 +31,17 @@ from fleet_agent_fakes import (
 from strands.storage import LocalFileStorage
 from strands.types.exceptions import StorageError
 
-from robofleet_fleet_agent.agent import run_agent
+from robofleet_fleet_agent.agent.approval import resume_agent
+from robofleet_fleet_agent.agent.approval.resume_agent import resume_fleet_agent
+from robofleet_fleet_agent.agent.fleet_request import FleetRequest
 from robofleet_fleet_agent.agent.limits import Deadline
-from robofleet_fleet_agent.agent.run_agent import (
-    AgentDeadlineExceededError,
-    resume_fleet_agent,
-    run_fleet_agent,
+from robofleet_fleet_agent.agent.memory.conversation_memory import ConversationMemory
+from robofleet_fleet_agent.agent.run_agent import AgentDeadlineExceededError, run_fleet_agent
+from robofleet_fleet_agent.agent.tools.backend.backend_client import (
+    BackendClient,
+    create_http_client,
 )
-from robofleet_fleet_agent.memory.conversation_memory import ConversationMemory
-from robofleet_fleet_agent.tools.backend.backend_client import BackendClient, create_http_client
-from robofleet_fleet_agent.tools.fleet_request import FleetRequest
-from robofleet_fleet_agent.tools.maintenance.work_order_store import user_hash
+from robofleet_fleet_agent.agent.tools.maintenance.work_order_store import user_hash
 
 ALICE = fake_jwt("alice")
 ROBOT = "rbt-sim-amr-0005"
@@ -431,7 +431,7 @@ def test_a_decision_can_be_made_again_when_the_restore_never_happened(
     with copilot(tmp_path, backend, model, work_orders=store) as alice:
         proposal = alice.propose()
         with monkeypatch.context() as patch:
-            patch.setattr(run_agent, "_restore_memory", never_happens)
+            patch.setattr(resume_agent, "_restore_memory", never_happens)
             backend.next_checks = ["down"]
             assert alice.decide(proposal, decision).status_code == 503
         assert alice.stored_memory()["data"]["messages"][-1]["role"] == "user"

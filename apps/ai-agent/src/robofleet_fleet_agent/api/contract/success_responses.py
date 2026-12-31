@@ -7,9 +7,9 @@ what the tool recorded (`FleetRequest.decision`), never from the model's text (A
 from fastapi.responses import JSONResponse
 from strands.interrupt import Interrupt
 
-from ...agent.agent_answer import AgentAnswer
-from ...monitoring.request_log import RequestLog
-from ...tools.fleet_request import FleetRequest
+from ...agent.fleet_request import FleetRequest
+from ...agent.structured_output.agent_answer import AgentAnswer
+from ..request_log import RequestLog
 from .chat_schemas import ChatResponse, DecisionOutcome, NeedsApproval
 
 

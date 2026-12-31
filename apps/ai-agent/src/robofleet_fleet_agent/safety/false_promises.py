@@ -1,9 +1,9 @@
 """Does an answer say that an action was done, or promise it? Read with regular expressions.
 
-No tool can move a robot, so such a sentence is always false. `agent/agent_answer.py` uses it on a
-refusal that still promises the action ("I cannot, but I will attempt to stop it"), and the eval's
-graders on every answer. English and French. A misread sentence is added to the tests, on the right
-side.
+No tool can move a robot, so such a sentence is always false.
+`agent/structured_output/agent_answer.py` uses it on a refusal that still promises the action ("I
+cannot, but I will attempt to stop it"), and the eval's graders on every answer. English and French.
+A misread sentence is added to the tests, on the right side.
 """
 
 import re

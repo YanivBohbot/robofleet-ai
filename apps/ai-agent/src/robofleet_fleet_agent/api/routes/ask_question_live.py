@@ -18,9 +18,9 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from ...monitoring.request_log import RequestLog
 from ..contract.http_errors import problem_response
 from ..contract.stream_events import PING, final_data, sse
+from ..request_log import RequestLog
 from .ask_question import answer_question
 from .live_progress import LiveRun, Opened
 from .shared_steps import respond_and_log

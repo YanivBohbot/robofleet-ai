@@ -1,8 +1,8 @@
 """Create or update the INSERT-only role of approved work orders: `fleet_agent_work_order_writer`.
 
-The rights behind the agent's only write in PostgreSQL (`tools/maintenance/work_order_store.py`):
-log in, use the schema `fleet_agent`, INSERT in `maintenance_work_order`. It cannot read, not even
-its own rows, nor change or delete anything.
+The rights behind the agent's only write in PostgreSQL
+(`agent/tools/maintenance/work_order_store.py`): log in, use the schema `fleet_agent`, INSERT in
+`maintenance_work_order`. It cannot read, not even its own rows, nor change or delete anything.
 
 Written like `reader_role.py` on purpose: it can run again, and sets the password again each time.
 """
