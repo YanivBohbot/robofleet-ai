@@ -1,9 +1,10 @@
 # When a tool fails
 
-A tool never decides what its failure becomes. It lets a backend error go up, and one middleware, `agent/middleware/failed_tool_calls.py`, decides for all our tools.
+A tool that cannot answer raises an error, and never decides what it becomes. One middleware, `agent/middleware/failed_tool_calls.py`, decides for all our tools.
 
 | What the tool raised | The model is told | The run |
 |---|---|---|
+| `ToolError` | its message, for example "robot not found" | goes on |
 | 403 from the backend | "forbidden" | goes on |
 | 400 from the backend | "the backend rejected the parameters" | goes on |
 | 401 from the backend | nothing more: no further model call | stops: 401 |
@@ -12,9 +13,9 @@ A tool never decides what its failure becomes. It lets a backend error go up, an
 | wrong arguments | "invalid arguments" | goes on |
 | any other exception | "the tool failed: answer without this data" | goes on |
 
-The last lines give a fixed text because the text of an exception may hold an address or a password.
+The other lines give a fixed text because the text of an exception may hold an address or a password.
 
-A tool handles by itself what is only a missing piece of data: an unknown robot, a badly written id, Kafka or PostgreSQL down. It returns `render_tool_error(...)`, and the model can say so and use its other tools.
+A tool raises `ToolError` (`agent/tools/check_arguments.py`) when it knows why it cannot answer: an unknown robot, a badly written id, Kafka or PostgreSQL down. The model can say so and use its other tools. The message is always our own text, with at most an id already checked: never what the model sent, never a text of the backend. The log counts the call as an error, without a class, since nothing crashed.
 
 ## Why one second try, and only for some tools
 

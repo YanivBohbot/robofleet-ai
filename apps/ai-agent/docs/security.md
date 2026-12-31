@@ -11,10 +11,10 @@ The rule: the instructions guide the model, and **the code protects**. Each line
 | such an order changes the user's preferences | the tool is offered only when the user's own message asks for it | `safety/preference_request.py` |
 | such an order gets into the hints about earlier questions | only checked ids and fixed words are written there | `agent/state/fleet_state.py`, `agent/context/question_context.py` |
 | the model invents a tool, or never stops | a list of allowed names, and the [limits](../ARCHITECTURE.md#the-limits) | `agent/hooks/tool_guard.py`, `agent/limits.py` |
-| a user reads what their role may not see | every read uses the user's own token. PostgreSQL and Kafka do not know the user, so the backend is asked first | `agent/tools/robots/robot_access.py` |
+| a user reads what their role may not see | every read uses the user's own token. PostgreSQL and Kafka do not know the user, so the backend is asked first: `check_robot_access` raises, and nothing is read | `agent/tools/robots/robot_access.py` |
 | a user reads the memory of another, or invents a past conversation | the file is chosen from the id the backend gave; the client's `history` is never read | `agent/memory/conversation_memory.py` |
-| the token leaks | it is never in the conversation, in the description of a tool, in an event or in a log | `agent/fleet_request.py`, `api/contract/stream_events.py` |
-| an error shows an address or a password | errors keep the name of their class only | `agent/middleware/failed_tool_calls.py`, `api/contract/http_errors.py` |
+| the token leaks | it is never in the conversation, in the description of a tool, in an event or in a log. `FleetRequest` adds it to the calls, so no tool handles it | `agent/fleet_request.py`, `api/contract/stream_events.py` |
+| an error shows an address or a password | errors keep the name of their class only. The model reads a fixed text, or the message of a `ToolError`, which we write ourselves | `agent/tools/check_arguments.py`, `agent/middleware/failed_tool_calls.py`, `api/contract/http_errors.py` |
 | SQL is injected, or the database account does too much | one fixed query, and accounts that can do one thing (below) | `agent/tools/maintenance/maintenance_store.py` |
 | reading Kafka disturbs the telemetry worker | no consumer group and no commit; 20,000 records and 5 s at most | `agent/tools/telemetry/kafka_reader.py` |
 | somebody runs up the bill | four counters (below), and the backend is asked before the model | `api/security/` |
