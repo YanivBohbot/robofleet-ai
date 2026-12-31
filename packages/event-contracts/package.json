@@ -19,6 +19,6 @@
     "ajv-formats": "3.0.1",
     "jest": "30.5.2",
     "json-schema-to-typescript": "16.0.0",
-    "ts-jest": "29.4.15"
+    "ts-jest": "29.4.16"
   }
 }
