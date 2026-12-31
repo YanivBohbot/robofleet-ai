@@ -1,24 +1,24 @@
 """Tools: the live state of the whole fleet, and of one robot.
 
-A good example to copy for a new tool: read the request, check the ids, ask the backend with the
-CALLER's token, keep only known fields (`clean_backend_records.py`), return them as `<tool_data>`.
+A good example to copy for a new tool. It reads from top to bottom: get the request, check the
+arguments, read the data with the CALLER's token, remember, return known fields as `<tool_data>`.
 
 Strands concept: `@tool(context=True)`. Strands builds the tool's description from the signature and
 the docstring, which the model reads. `tool_context` is given by Strands and is NOT part of that
 description, so the model cannot see it or fill it in.
 
-No `except` for a backend error here: it goes up, and `agent/middleware/failed_tool_calls.py`
-decides.
+A tool that cannot answer raises: `ToolError`, or the error of the backend.
+`agent/middleware/failed_tool_calls.py` decides what the model is told.
 """
 
 from typing import Any
 
 from strands import ToolContext, tool
 
-from ....config.id_formats import ASCII_ID_PATTERN, normalize_robot_id
 from ...fleet_request import fleet_request_from
 from ...state.update_state import add_recent_robot, set_current_site
-from ..mark_as_data import render_tool_data, render_tool_error
+from ..check_arguments import ToolError, checked_optional_id, checked_robot_id
+from ..mark_as_data import render_tool_data
 from .clean_backend_records import (
     TIMESTAMP_PATTERN,
     fleet_summary,
@@ -27,14 +27,6 @@ from .clean_backend_records import (
 )
 
 FLEET_LIVE_SOURCE = "GET /api/v1/robots/live"
-
-
-def optional_ascii_id(value: str | None) -> tuple[str | None, bool]:
-    """(normalized value, ok). An empty string means "not given" (models sometimes send it)."""
-    if value is None or value.strip() == "":
-        return None, True
-    value = value.strip()
-    return value, ASCII_ID_PATTERN.fullmatch(value) is not None
 
 
 def fleet_live_data(body: dict[str, Any]) -> dict[str, Any]:
@@ -58,9 +50,7 @@ def fleet_live_data(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(context=True)
-async def get_fleet_live_state(
-    tool_context: ToolContext, site_id: str | None = None
-) -> str | dict[str, Any]:
+async def get_fleet_live_state(tool_context: ToolContext, site_id: str | None = None) -> str:
     """Latest live state of every registered robot, with a summary.
 
     Returns each robot's connectivity, operational_status (IDLE, MOVING, EXECUTING_MISSION,
@@ -73,20 +63,15 @@ async def get_fleet_live_state(
         site_id: Optional site filter, e.g. "warehouse-1". Leave empty for every site.
     """
     request = fleet_request_from(tool_context.invocation_state)
-    site, ok = optional_ascii_id(site_id)
-    if not ok:
-        return render_tool_error(FLEET_LIVE_SOURCE, "invalid site_id format")
-    body = await request.backend.fleet_live(
-        token=request.token, correlation_id=request.correlation_id, site_id=site
-    )
-    data = fleet_live_data(body)
+    site_id = checked_optional_id(site_id, "site_id")
+    data = fleet_live_data(await request.fleet_live(site_id))
     if data["robots"]:  # an unknown site also answers 200, with no robot
-        set_current_site(tool_context.agent, site)
+        set_current_site(tool_context.agent, site_id)
     return render_tool_data(FLEET_LIVE_SOURCE, data, list_key="robots")
 
 
 @tool(context=True)
-async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str | dict[str, Any]:
+async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str:
     """Latest live state of one robot: connectivity, operational_status, pose (x_m, y_m, yaw_rad,
     map frame), battery_percentage, charging, temperature_c, mission, last_seen_at (simulated
     time).
@@ -95,20 +80,12 @@ async def get_robot_live_state(robot_id: str, tool_context: ToolContext) -> str 
         robot_id: The robot id, e.g. "rbt-sim-amr-0003" (lower case, starts with "rbt-").
     """
     request = fleet_request_from(tool_context.invocation_state)
-    candidate = normalize_robot_id(robot_id)
-    if candidate is None:
-        return render_tool_error(
-            "GET /api/v1/robots/{robot_id}/live",
-            "invalid robot_id format: expected an id like rbt-sim-amr-0003",
-        )
-    source = f"GET /api/v1/robots/{candidate}/live"
-    body = await request.backend.robot_live(
-        token=request.token, correlation_id=request.correlation_id, robot_id=candidate
-    )
-    if body is None:
-        return render_tool_error(source, f"robot not found: no registered robot {candidate}")
-    add_recent_robot(tool_context.agent, candidate)  # the backend answered 200 for this robot
-    clean = sanitize_live_state(body)
+    robot_id = checked_robot_id(robot_id)
+    robot = await request.robot_live(robot_id)
+    if robot is None:
+        raise ToolError(f"robot not found: no registered robot {robot_id}")
+    add_recent_robot(tool_context.agent, robot_id)
+    clean = sanitize_live_state(robot)
     if clean is None:
-        return render_tool_error(source, "the backend returned invalid data for this robot")
-    return render_tool_data(source, {"robot": clean})
+        raise ToolError("the backend returned invalid data for this robot")
+    return render_tool_data(f"GET /api/v1/robots/{robot_id}/live", {"robot": clean})

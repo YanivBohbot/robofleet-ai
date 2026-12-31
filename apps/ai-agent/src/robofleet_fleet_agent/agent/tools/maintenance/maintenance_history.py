@@ -11,11 +11,11 @@ from typing import Any
 
 from strands import ToolContext, tool
 
-from ....config.id_formats import normalize_robot_id
 from ...fleet_request import fleet_request_from
+from ..check_arguments import ToolError, checked_robot_id
 from ..data_sources import MaintenanceEvent, MaintenanceStoreUnavailableError
-from ..mark_as_data import render_tool_data, render_tool_error
-from ..robots.robot_access import robot_access_error
+from ..mark_as_data import render_tool_data
+from ..robots.robot_access import check_robot_access
 
 MAX_EVENTS = 20
 MAX_SUMMARY_CHARS = 200
@@ -33,9 +33,7 @@ def event_record(event: MaintenanceEvent) -> dict[str, Any]:
 
 
 @tool(context=True)
-async def get_maintenance_history(
-    robot_id: str, tool_context: ToolContext, limit: int = 10
-) -> str | dict[str, Any]:
+async def get_maintenance_history(robot_id: str, tool_context: ToolContext, limit: int = 10) -> str:
     """Past maintenance events of one robot, newest first: when (occurred_at), what kind
     (inspection, battery_replacement, motor_service, firmware_update, calibration, repair), a
     short summary and who performed it. Demo data: the records are fictional.
@@ -45,21 +43,17 @@ async def get_maintenance_history(
         limit: How many events to return, 1 to 20 (default 10).
     """
     request = fleet_request_from(tool_context.invocation_state)
-    candidate = normalize_robot_id(robot_id)
-    if candidate is None:
-        return render_tool_error(SOURCE, "invalid robot_id format: expected rbt-sim-amr-0003")
+    robot_id = checked_robot_id(robot_id)
+    limit = min(max(limit, 1), MAX_EVENTS)
     if request.maintenance is None:
-        return render_tool_error(SOURCE, "maintenance history is not configured")
-    denied = await robot_access_error(tool_context, candidate, SOURCE)
-    if denied is not None:
-        return denied
-    count = min(max(limit, 1), MAX_EVENTS)
+        raise ToolError("maintenance history is not configured")
+    await check_robot_access(tool_context, robot_id)
     try:
-        events = await request.maintenance.recent_events(candidate, count)
+        events = await request.maintenance.recent_events(robot_id, limit)
     except MaintenanceStoreUnavailableError:
-        return render_tool_error(SOURCE, "maintenance history is unavailable right now")
+        raise ToolError("maintenance history is unavailable right now") from None
     data = {
-        "robot_id": candidate,
+        "robot_id": robot_id,
         "events": [event_record(event) for event in events],
         "events_returned": len(events),
     }

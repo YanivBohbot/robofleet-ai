@@ -9,7 +9,7 @@ answer is not an argument of the tool. The two requests, step by step: docs/appr
 """
 
 import unicodedata
-from typing import Any, Literal
+from typing import Literal
 
 from strands import tool
 from strands.types.tools import ToolContext  # the import of the docs' example
@@ -17,9 +17,10 @@ from strands.types.tools import ToolContext  # the import of the docs' example
 from ....config.id_formats import normalize_robot_id
 from ...fleet_request import Decision, fleet_request_from
 from ...state.update_state import clear_last_decision, set_last_decision
-from ..data_sources import WorkOrder, WorkOrderStoreUnavailableError
-from ..mark_as_data import render_tool_data, render_tool_error
-from ..robots.robot_access import robot_access_error
+from ..check_arguments import ToolError, checked_robot_id
+from ..data_sources import WorkOrder, WorkOrderStore, WorkOrderStoreUnavailableError
+from ..mark_as_data import render_tool_data
+from ..robots.robot_access import check_robot_access
 
 APPROVAL_INTERRUPT = "maintenance-approval"  # the interrupt's name, unique within this tool
 APPROVE = "approve"  # the ONLY response that writes a row (a plain string, as in the docs)
@@ -63,13 +64,23 @@ def _record(tool_context: ToolContext, decided: Decision) -> None:
     )
 
 
+async def _save_work_order(store: WorkOrderStore, order: WorkOrder) -> bool:
+    """False when the database is down. True: inserted now, or by an earlier run of this approval
+    (ON CONFLICT DO NOTHING)."""
+    try:
+        await store.insert(order)
+    except WorkOrderStoreUnavailableError:
+        return False
+    return True
+
+
 @tool(context=True)
 async def propose_maintenance(
     robot_id: str,
     summary: str,
     priority: Literal["low", "medium", "high"],
     tool_context: ToolContext,
-) -> str | dict[str, Any]:
+) -> str:
     """Propose a maintenance work order for one robot, when the data justify it (for example a
     low battery health trend, a high temperature, overdue maintenance). It does NOT create the
     work order: the user must approve it first. Never a robot command.
@@ -80,38 +91,35 @@ async def propose_maintenance(
         priority: "low", "medium" or "high".
     """
     request = fleet_request_from(tool_context.invocation_state)
-    candidate = normalize_robot_id(robot_id)
-    if candidate is None:
-        return render_tool_error(SOURCE, "invalid robot_id format: expected rbt-sim-amr-0003")
+    robot_id = checked_robot_id(robot_id)
     if priority not in PRIORITIES:  # the schema says so, but the model's input is untrusted
-        return render_tool_error(SOURCE, "invalid priority: expected low, medium or high")
-    text = clean_summary(summary)
-    if not text:
-        return render_tool_error(SOURCE, "the summary is empty")
+        raise ToolError("invalid priority: expected low, medium or high")
+    summary = clean_summary(summary)
+    if not summary:
+        raise ToolError("the summary is empty")
     if request.work_orders is None or request.user_hash is None:
-        return render_tool_error(SOURCE, "maintenance proposals are not configured")
+        raise ToolError("maintenance proposals are not configured")
     if request.proposal_made:
-        return render_tool_error(SOURCE, "only one maintenance proposal per question")
+        raise ToolError("only one maintenance proposal per question")
     # Set before the first `await`: Strands runs a turn's tool calls concurrently by default
     # (ConcurrentToolExecutor), so two calls in one turn must not both pass the check above.
     request.proposal_made = True
-    denied = await robot_access_error(tool_context, candidate, SOURCE)
-    if denied is not None:
-        return denied
+    await check_robot_access(tool_context, robot_id)
 
     clear_last_decision(tool_context.agent)
     # First run: raises (the agent stops, the API asks a human). Resume: returns the answer.
     approval = tool_context.interrupt(
-        APPROVAL_INTERRUPT, reason={"robot_id": candidate, "summary": text, "priority": priority}
+        APPROVAL_INTERRUPT, reason={"robot_id": robot_id, "summary": summary, "priority": priority}
     )
     if approval != APPROVE or not request.may_approve:
-        _record(tool_context, Decision("reject", candidate, False, text))
+        _record(tool_context, Decision("reject", robot_id, False, summary))
         return render_tool_data(
-            SOURCE, {"status": "rejected", "robot_id": candidate, "work_order_created": False}
+            SOURCE, {"status": "rejected", "robot_id": robot_id, "work_order_created": False}
         )
+
     order = WorkOrder(
-        robot_id=candidate,
-        summary=text,
+        robot_id=robot_id,
+        summary=summary,
         priority=priority,
         # The proposal lives in this user's own session, so whoever resumes it is the user it
         # was proposed to: the two hashes are equal today (ADR-0020, residual risks).
@@ -119,13 +127,10 @@ async def propose_maintenance(
         approved_by_sub_hash=request.user_hash,
         tool_use_id=tool_context.tool_use["toolUseId"],
     )
-    try:
-        await request.work_orders.insert(order)
-    except WorkOrderStoreUnavailableError:
-        _record(tool_context, Decision("approve", candidate, False, text))
-        return render_tool_error(SOURCE, "the approved work order could not be saved right now")
-    # Inserted now, or already by an earlier run of this approval (ON CONFLICT DO NOTHING).
-    _record(tool_context, Decision("approve", candidate, True, text))
+    saved = await _save_work_order(request.work_orders, order)
+    _record(tool_context, Decision("approve", robot_id, saved, summary))
+    if not saved:
+        raise ToolError("the approved work order could not be saved right now")
     return render_tool_data(
-        SOURCE, {"status": "approved", "robot_id": candidate, "work_order_created": True}
+        SOURCE, {"status": "approved", "robot_id": robot_id, "work_order_created": True}
     )

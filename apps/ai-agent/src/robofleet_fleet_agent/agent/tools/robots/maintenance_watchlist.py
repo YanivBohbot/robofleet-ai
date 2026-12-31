@@ -12,8 +12,9 @@ from strands import ToolContext, tool
 
 from ...fleet_request import fleet_request_from
 from ...state.update_state import set_current_site, set_watchlist
-from ..mark_as_data import render_tool_data, render_tool_error
-from .live_state_tools import FLEET_LIVE_SOURCE, fleet_live_data, optional_ascii_id
+from ..check_arguments import checked_optional_id
+from ..mark_as_data import render_tool_data
+from .live_state_tools import FLEET_LIVE_SOURCE, fleet_live_data
 
 BATTERY_CRITICAL_PERCENT = 15.0
 BATTERY_LOW_PERCENT = 30.0
@@ -81,9 +82,7 @@ THRESHOLDS = {
 
 
 @tool(context=True)
-async def get_maintenance_watchlist(
-    tool_context: ToolContext, site_id: str | None = None
-) -> str | dict[str, Any]:
+async def get_maintenance_watchlist(tool_context: ToolContext, site_id: str | None = None) -> str:
     """Robots that need attention now, computed from the live state with fixed display rules:
     battery critical (<15 %) or low (<30 %), temperature warning (>=45 °C) or critical (>=60 °C),
     status ERROR / EMERGENCY_STOPPED / MAINTENANCE, connectivity OFFLINE / STALE. Each entry has
@@ -94,15 +93,10 @@ async def get_maintenance_watchlist(
         site_id: Optional site filter, e.g. "warehouse-1". Leave empty for every site.
     """
     request = fleet_request_from(tool_context.invocation_state)
-    site, ok = optional_ascii_id(site_id)
-    if not ok:
-        return render_tool_error(FLEET_LIVE_SOURCE, "invalid site_id format")
-    body = await request.backend.fleet_live(
-        token=request.token, correlation_id=request.correlation_id, site_id=site
-    )
-    live = fleet_live_data(body)
+    site_id = checked_optional_id(site_id, "site_id")
+    live = fleet_live_data(await request.fleet_live(site_id))
     if live["robots"]:
-        set_current_site(tool_context.agent, site)
+        set_current_site(tool_context.agent, site_id)
     entries = watchlist(live["robots"])
     set_watchlist(tool_context.agent, [entry["robot_id"] for entry in entries])
     data = {
