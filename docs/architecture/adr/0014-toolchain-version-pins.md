@@ -84,7 +84,7 @@ Prisma first ships with user login and roles (P1-06), so the settings of §3 now
 - **Exposure:** `ws` runs in the backend, where it serves the robot channel (ADR-0026). The backend listens on 127.0.0.1, and a robot connection needs a service account's token, checked before the upgrade. `js-yaml` is used by the test tools, the contract generator and the assistant's MongoDB notes server.
 - **Decision:** `ws` 8.23.4 in `apps/backend`, and a pnpm override in `pnpm-workspace.yaml`, `'@nestjs/platform-ws@12.7.3>ws': 8.23.4`, because `@nestjs/platform-ws` 12.7.3 pins `ws` to exactly 8.23.0. It is scoped to that exact version. `js-yaml` only needed a lockfile update. Rejected for now: NestJS 12.8.0 (which pins `ws` 8.23.4), because it moves every NestJS package at once.
 - **Verified on the new versions:** `pnpm audit --audit-level high` (no high advisory left), the contract generator (same output), the backend integration suite (`test:int`), the fleet agent's MongoDB integration tests and `pnpm verify`.
-- **Exit condition:** remove the override when the project moves to NestJS 12.8.0 or later. **Review date:** 2027-01-15, or at the next NestJS upgrade, whichever comes first.
+- **Closed the same day:** NestJS 12.7.6 pins `ws` 8.23.4, so the override was removed with that upgrade. The text above wrongly named 12.8.0 as the first fixed release.
 
 ## Acceptance criteria
 
