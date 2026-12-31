@@ -48,7 +48,7 @@ src/<package>/
     hooks/                  tool guard, tool and model call logs, MCP result wrapper
     middleware/             failed tool calls, MCP restart, display preferences
     approval/               the waiting proposal, and the run that continues with the decision
-    tools/                  one folder per SUBJECT, not per technology: backend/, telemetry/, maintenance/,
+    tools/                  one folder per SUBJECT, not per technology: robots/, telemetry/, maintenance/,
                             incident_notes/, preferences/
   safety/                 deterministic checks in plain code, no Strands: refusals, fixed answers
   config/                 settings from environment variables, and the formats every folder shares

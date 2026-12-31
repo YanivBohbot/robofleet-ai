@@ -15,12 +15,12 @@ from collections.abc import Sequence
 
 from strands.types.tools import AgentTool
 
-from .backend.live_state_tools import get_fleet_live_state, get_robot_live_state
-from .backend.maintenance_watchlist import get_maintenance_watchlist
-from .backend.robot_registry import list_registered_robots
 from .maintenance.maintenance_history import get_maintenance_history
 from .maintenance.propose_maintenance import propose_maintenance
 from .preferences.user_preference import set_user_preference
+from .robots.live_state_tools import get_fleet_live_state, get_robot_live_state
+from .robots.maintenance_watchlist import get_maintenance_watchlist
+from .robots.robot_registry import list_registered_robots
 from .telemetry.telemetry_trends import get_telemetry_trend
 
 ALL_TOOLS: list[AgentTool] = [

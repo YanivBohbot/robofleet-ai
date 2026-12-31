@@ -14,9 +14,9 @@ from strands import ToolContext, tool
 from ....config.id_formats import normalize_robot_id
 from ...fleet_request import fleet_request_from
 from ...state.update_state import set_trend_minutes
-from ..backend.robot_access import robot_access_error
 from ..data_sources import TelemetryUnavailableError
 from ..mark_as_data import render_tool_data, render_tool_error
+from ..robots.robot_access import robot_access_error
 from .kafka_reader import TELEMETRY_TOPIC
 from .trend_math import summarize_trend
 

@@ -17,9 +17,9 @@ from strands.types.tools import ToolContext  # the import of the docs' example
 from ....config.id_formats import normalize_robot_id
 from ...fleet_request import Decision, fleet_request_from
 from ...state.update_state import clear_last_decision, set_last_decision
-from ..backend.robot_access import robot_access_error
 from ..data_sources import WorkOrder, WorkOrderStoreUnavailableError
 from ..mark_as_data import render_tool_data, render_tool_error
+from ..robots.robot_access import robot_access_error
 
 APPROVAL_INTERRUPT = "maintenance-approval"  # the interrupt's name, unique within this tool
 APPROVE = "approve"  # the ONLY response that writes a row (a plain string, as in the docs)

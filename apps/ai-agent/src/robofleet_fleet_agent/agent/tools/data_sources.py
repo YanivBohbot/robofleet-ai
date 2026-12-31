@@ -14,7 +14,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Protocol
 
-# --- the backend: the state of the robots (`backend/`) ------------------------------------------
+# --- the backend: the state of the robots (`robots/`) -------------------------------------------
 
 
 class FleetBackend(Protocol):

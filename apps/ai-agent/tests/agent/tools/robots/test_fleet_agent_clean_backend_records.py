@@ -2,7 +2,7 @@
 
 from fleet_agent_fakes import live_item, registered_robot
 
-from robofleet_fleet_agent.agent.tools.backend.clean_backend_records import (
+from robofleet_fleet_agent.agent.tools.robots.clean_backend_records import (
     fleet_summary,
     sanitize_items,
     sanitize_live_state,

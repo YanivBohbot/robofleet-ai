@@ -70,7 +70,7 @@ ALLOWED_IN_AGENT = {
     },
 }
 
-Module = tuple[str, ...]  # ("agent", "tools", "backend", "robot_access")
+Module = tuple[str, ...]  # ("agent", "tools", "robots", "robot_access")
 
 
 def _imports_of(file: Path) -> set[Module]:
@@ -127,7 +127,7 @@ def test_no_two_folders_and_no_two_files_import_each_other() -> None:
     folders: dict[Module, set[Module]] = defaultdict(set)
     for module, imports in IMPORTS.items():
         for imported in imports:
-            # `api` and `agent`, `agent/hooks` and `agent/tools`, `tools/backend` and `telemetry`
+            # `api` and `agent`, `agent/hooks` and `agent/tools`, `tools/robots` and `telemetry`
             for depth in (1, 2, 3):
                 here, there = module[:depth], imported[:depth]
                 both_are_folders = len(module) > depth and len(imported) > depth

@@ -22,7 +22,7 @@ One limit does raise: an answer cut at the 800 output tokens is a `MaxTokensReac
 
 | Part of Strands | What it does here | Our file | In Strands |
 |---|---|---|---|
-| `@tool(context=True)` | a Python function becomes a tool; its docstring becomes the description the model reads | `agent/tools/backend/live_state_tools.py` | `tools/decorator.py` |
+| `@tool(context=True)` | a Python function becomes a tool; its docstring becomes the description the model reads | `agent/tools/robots/live_state_tools.py` | `tools/decorator.py` |
 | `ToolContext`, `invocation_state` | gives the tool what the model must not see: the user's token | `agent/fleet_request.py` | `types/tools.py` |
 | `tool_context.interrupt(...)` | stops the run until a human decides | `agent/tools/maintenance/propose_maintenance.py` | `types/interrupt.py`, `interrupt.py` |
 | `MCPClient` | the tools of another program, used like ours | `agent/tools/incident_notes/mongodb_tools.py` | `tools/mcp/mcp_client.py` |

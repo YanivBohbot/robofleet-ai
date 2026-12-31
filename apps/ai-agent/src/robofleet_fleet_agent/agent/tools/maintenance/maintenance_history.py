@@ -13,9 +13,9 @@ from strands import ToolContext, tool
 
 from ....config.id_formats import normalize_robot_id
 from ...fleet_request import fleet_request_from
-from ..backend.robot_access import robot_access_error
 from ..data_sources import MaintenanceEvent, MaintenanceStoreUnavailableError
 from ..mark_as_data import render_tool_data, render_tool_error
+from ..robots.robot_access import robot_access_error
 
 MAX_EVENTS = 20
 MAX_SUMMARY_CHARS = 200

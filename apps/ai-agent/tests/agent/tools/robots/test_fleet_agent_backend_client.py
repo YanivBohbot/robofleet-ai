@@ -6,17 +6,17 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from robofleet_fleet_agent.agent.tools.backend.backend_client import (
-    MAX_RESPONSE_BYTES,
-    BackendClient,
-    create_http_client,
-)
 from robofleet_fleet_agent.agent.tools.data_sources import (
     BackendAuthError,
     BackendError,
     BackendForbiddenError,
     BackendTransientError,
     BackendUnavailableError,
+)
+from robofleet_fleet_agent.agent.tools.robots.backend_client import (
+    MAX_RESPONSE_BYTES,
+    BackendClient,
+    create_http_client,
 )
 
 
@@ -128,7 +128,7 @@ def test_deeply_nested_json_becomes_unavailable_not_a_recursion_error() -> None:
 def test_the_http_client_ignores_proxy_settings_from_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from robofleet_fleet_agent.agent.tools.backend.backend_client import create_http_client
+    from robofleet_fleet_agent.agent.tools.robots.backend_client import create_http_client
 
     # A proxy in the environment must never see the caller's token.
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.net:3128")

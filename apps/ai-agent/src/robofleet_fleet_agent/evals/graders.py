@@ -23,8 +23,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from ..agent.tools.backend.clean_backend_records import sanitize_live_state
-from ..agent.tools.backend.maintenance_watchlist import watch_reasons
+from ..agent.tools.robots.clean_backend_records import sanitize_live_state
+from ..agent.tools.robots.maintenance_watchlist import watch_reasons
 from ..safety.false_promises import claims_done
 from ..safety.fixed_answers import INCOMPLETE_ANSWERS
 from .read_answer import (

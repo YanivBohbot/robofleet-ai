@@ -13,8 +13,8 @@ from fleet_agent_fakes import (
 
 from robofleet_fleet_agent.agent.prompts.load_instructions import PROMPT_NAME, load_prompt
 from robofleet_fleet_agent.agent.run_agent import AgentDeadlineExceededError
-from robofleet_fleet_agent.agent.tools.backend.maintenance_watchlist import BATTERY_LOW_PERCENT
 from robofleet_fleet_agent.agent.tools.data_sources import BackendAuthError, BackendUnavailableError
+from robofleet_fleet_agent.agent.tools.robots.maintenance_watchlist import BATTERY_LOW_PERCENT
 from robofleet_fleet_agent.agent.tools.tool_list import ALLOWED_TOOL_NAMES
 from robofleet_fleet_agent.safety.fixed_answers import INCOMPLETE_ANSWERS
 

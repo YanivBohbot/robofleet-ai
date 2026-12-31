@@ -45,16 +45,16 @@ from robofleet_fleet_agent.agent.middleware.failed_tool_calls import (
     TOOL_FAILED,
     BackendErrorMiddleware,
 )
-from robofleet_fleet_agent.agent.tools.backend.backend_client import (
-    BackendClient,
-    create_http_client,
-)
 from robofleet_fleet_agent.agent.tools.data_sources import (
     BackendAuthError,
     BackendRejectedError,
     BackendTransientError,
     BackendUnavailableError,
     TelemetryWindow,
+)
+from robofleet_fleet_agent.agent.tools.robots.backend_client import (
+    BackendClient,
+    create_http_client,
 )
 from robofleet_fleet_agent.agent.tools.tool_list import ALLOWED_TOOL_NAMES
 
