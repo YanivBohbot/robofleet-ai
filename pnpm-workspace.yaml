@@ -59,3 +59,8 @@ overrides:
   # override. Workspace-wide because only this tree uses the driver. Remove when a
   # mongodb-mcp-server release ships a driver >=7.9.0.
   mongodb: 7.10.0
+  # GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525 (all high,
+  # denial of service, fixed in ws >=8.23.4). @nestjs/platform-ws 12.7.3 pins ws to exactly 8.23.0 and
+  # serves the robot channel, so this one does run in the backend. Scoped to this exact version, so a
+  # NestJS upgrade drops it. Remove when the project moves to NestJS 12.8.0, which pins ws 8.23.4.
+  '@nestjs/platform-ws@12.7.3>ws': 8.23.4
