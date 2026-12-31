@@ -2,7 +2,7 @@
 
 Fifteen diagrams that explain RoboFleet AI from end to end: the platform, its data flow, its users, how it runs, and the Strands fleet agent (how a question is answered, how the agent is built and how it is protected).
 
-Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archify), a Mermaid version that GitHub renders, the files it was checked against, and status notes. Every element was checked against the code: diagrams 1 to 10 and 13 at commit `0dcee38` (2026-12-30, after every program moved to `apps/`), the other Kubernetes ones at `d81fa13`. **Implemented** parts are drawn as built; parts that are only designed are labelled **Proposed**. The interactive HTML viewer next to each page adds dark/light themes and source links on every box (download it and open it in a browser).
+Each page has a static SVG drawn with [archify](https://github.com/tt-a1i/archify), a Mermaid version that GitHub renders, the files it was checked against, and status notes. Every element was checked against the code: diagrams 1, 4 to 8 and 13 at commit `e74815f` (2026-12-31, after the agent got one folder per Strands building block), 2, 3, 9 and 10 at `0dcee38` (2026-12-30), the other Kubernetes ones at `d81fa13`. **Implemented** parts are drawn as built; parts that are only designed are labelled **Proposed**. The interactive HTML viewer next to each page adds dark/light themes and source links on every box (download it and open it in a browser).
 
 ## Reading order
 

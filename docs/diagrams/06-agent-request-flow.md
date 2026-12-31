@@ -1,6 +1,6 @@
 # 06. Fleet agent: the path of one question
 
-> **Status: Implemented** (`apps/ai-agent`, checked at commit `0dcee38`). The diagram follows the code order in `api/routes/ask_question.py`, not a simplified order.
+> **Status: Implemented** (`apps/ai-agent`, checked at commit `e74815f`). The diagram follows the code order in `api/routes/ask_question.py`, not a simplified order.
 
 A chat question goes through 18 steps. The cheap checks come first: token shape, the per-token limit, the body, and then the backend, which says who is asking before any money is spent on the model. A deterministic guardrail refuses robot-control requests before the model sees them. Only then does a new Strands `Agent` run the Bedrock loop: model call, `ToolGuard` hook, read-only tool, `tool_data` wrapping, repeated until the model calls `FleetAnswer`. Red boxes are checks: the tag shows the HTTP status a check answers when it stops the request. Step 14 is the exception, because it cancels only one tool call and the run goes on.
 
@@ -104,7 +104,7 @@ flowchart TD
 
 ## Source of truth
 
-Verified at commit `0dcee384f0a73de7dc023e62045f121b1f911b17`:
+Verified at commit `e74815f184b188c6b437b2ed3fffaf287fe78321`:
 
 - [`api/routes/ask_question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py): the order of the steps, `answer_question`; [`api/routes/shared_steps.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/shared_steps.py): the deadline, the budget, the slot; [`api/security/access_check.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/access_check.py): `check_token`, `check_user`; [`api/contract/exception_to_http_error.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/exception_to_http_error.py): the error mapping
 - [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py): the route; [`api/request_log.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/request_log.py): the log line; [`api/shared_resources.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/shared_resources.py): AWS credentials at startup

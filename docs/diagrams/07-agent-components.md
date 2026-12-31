@@ -1,6 +1,6 @@
 # 07. Fleet agent: how it is built, folder by folder
 
-> **Status: Implemented** (`apps/ai-agent`, checked at commit `0dcee38`; `strands-agents` 1.70.0). The same folders explained on one page: [ARCHITECTURE.md](../../apps/ai-agent/ARCHITECTURE.md).
+> **Status: Implemented** (`apps/ai-agent`, checked at commit `e74815f`; `strands-agents` 1.70.0). The same folders explained on one page: [ARCHITECTURE.md](../../apps/ai-agent/ARCHITECTURE.md).
 
 The fleet agent is one Python service. `api/` owns the HTTP contract and the order of the checks. `safety/` refuses control requests without the model. Everything agentic is in `agent/` (the shaded box), with one folder per Strands building block: each argument of `Agent(...)` in `build_agent.py` has its folder. A file is filed by what it is in Strands, not by what it touches: `display_preferences.py` reads the state, but it is a middleware. The tools live in five folders of `agent/tools/`, one per subject. They only read, except two: `propose_maintenance`, which writes a work order after a human approves (ADR-0020), and `set_user_preference`, the user's own display (ADR-0024).
 
@@ -113,7 +113,7 @@ Each Strands API in this table was checked in the installed package `strands-age
 
 ## Source of truth
 
-Verified at commit `0dcee384f0a73de7dc023e62045f121b1f911b17`:
+Verified at commit `e74815f184b188c6b437b2ed3fffaf287fe78321`:
 
 - [`main.py`](../../apps/ai-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/json_logs.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/json_logs.py)
 - [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py), [`api/routes/ask_question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py), [`api/contract/chat_schemas.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/chat_schemas.py)

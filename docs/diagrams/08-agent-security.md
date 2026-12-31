@@ -1,6 +1,6 @@
 # 08. Fleet agent: security layers and what each blocks
 
-> **Status: Implemented** (`apps/ai-agent`, checked at commit `0dcee38`). Simulation-only project: these are software protections of a demo service, not certified safety functions.
+> **Status: Implemented** (`apps/ai-agent`, checked at commit `e74815f`). Simulation-only project: these are software protections of a demo service, not certified safety functions.
 
 The fleet agent assumes that everything around the model is untrusted: the caller, the conversation history the client sends back, and the data its tools read. It is protected by 14 layers. Each layer is a check in code, not a sentence in the prompt. The path of a question crosses layers 1 to 11. Layers 12 to 14 apply to the whole process. Even if every layer failed, no tool can move a robot: none has a command for one.
 
@@ -80,7 +80,7 @@ The diagram draws only the backend call of layer 8. The four API tools of layer 
 
 ## Source of truth
 
-Verified at commit `0dcee384f0a73de7dc023e62045f121b1f911b17`:
+Verified at commit `e74815f184b188c6b437b2ed3fffaf287fe78321`:
 
 - [`main.py`](../../apps/ai-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/tracing_guard.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/tracing_guard.py), [`config/json_logs.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/json_logs.py)
 - [`api/security/bearer_token.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/chat_schemas.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/chat_schemas.py), [`api/routes/ask_question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py), [`api/security/rate_limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/http_errors.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/http_errors.py), [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py)
