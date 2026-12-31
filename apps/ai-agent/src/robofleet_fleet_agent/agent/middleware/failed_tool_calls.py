@@ -1,7 +1,8 @@
 """Middleware: what a failed call of one of OUR tools becomes, in one place (docs/failures.md).
 
-Tools let a `BackendError` raise. This handler tells the model about a 400 or a 403, stops the run
-on a 401 or an outage (the API answers 401 or 503), and turns anything else into a fixed text.
+A tool that cannot answer raises. This handler gives the model the message of a `ToolError`, or a
+fixed text for a 400, a 403 and anything unexpected. On a 401 or an outage of the backend it stops
+the run, and the API answers 401 or 503.
 
 Strands concept: middleware. A handler on `ExecuteToolStage` surrounds one tool call: it may call
 `next_fn` a second time, or give another result. A hook could ask for a second try too, but every
@@ -22,6 +23,7 @@ from strands.middleware import ExecuteToolContext, MiddlewareNext, ToolResultEve
 
 from ...config.json_logs import get_logger
 from ..fleet_request import fleet_request_from
+from ..tools.check_arguments import ToolError
 from ..tools.data_sources import (
     BackendAuthError,
     BackendForbiddenError,
@@ -94,11 +96,13 @@ class BackendErrorMiddleware:
 
 
 def _mapped(context: ExecuteToolContext, result: ToolResultEvent) -> ToolResultEvent:
-    """The result the model gets: unchanged without an exception, else a fixed text."""
+    """The result the model gets: unchanged without an exception, else one of OUR texts."""
     error = result.exception
     if error is None:
         return result
-    if isinstance(error, BackendForbiddenError):
+    if isinstance(error, ToolError):
+        message = str(error)
+    elif isinstance(error, BackendForbiddenError):
         message = FORBIDDEN
     elif isinstance(error, BackendRejectedError):
         message = REJECTED
@@ -118,7 +122,8 @@ def _mapped(context: ExecuteToolContext, result: ToolResultEvent) -> ToolResultE
             "status": "error",
             "content": rendered["content"],
         },
-        exception=error,  # the audit log reads its class
+        # The audit log reads its class. A `ToolError` is an answer of the tool, not a crash.
+        exception=None if isinstance(error, ToolError) else error,
     )
 
 

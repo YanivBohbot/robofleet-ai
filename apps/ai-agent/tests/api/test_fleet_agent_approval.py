@@ -28,13 +28,13 @@ from robofleet_fleet_agent.agent.approval.resume_agent import resume_fleet_agent
 from robofleet_fleet_agent.agent.fleet_request import FleetRequest
 from robofleet_fleet_agent.agent.memory.conversation_memory import session_id
 from robofleet_fleet_agent.agent.run_agent import run_fleet_agent
-from robofleet_fleet_agent.agent.tools.backend.backend_client import (
-    BackendClient,
-    create_http_client,
-)
 from robofleet_fleet_agent.agent.tools.data_sources import WorkOrder
 from robofleet_fleet_agent.agent.tools.maintenance.propose_maintenance import clean_summary
 from robofleet_fleet_agent.agent.tools.maintenance.work_order_store import user_hash
+from robofleet_fleet_agent.agent.tools.robots.backend_client import (
+    BackendClient,
+    create_http_client,
+)
 
 CHAT_PATH = "/assistant/v1/chat"
 APPROVE_PATH = "/assistant/v1/chat/approve"
@@ -278,6 +278,21 @@ def test_without_a_work_order_store_the_tool_is_not_offered() -> None:
     assert response.status_code == 404
 
 
+def test_a_proposal_with_an_invisible_summary_is_refused_and_the_run_goes_on(
+    tmp_path: Path,
+) -> None:
+    model = ScriptedModel(propose(summary=" \u200b "), [final_answer("I need a reason.")])
+    fake, store = backend(), FakeWorkOrderStore()
+    with agent_client(fake, model, memory_dir=str(tmp_path), work_orders=store) as client:
+        response = ask(client, ALICE, "Robot 5?")
+
+    assert response.json()["answer"] == "I need a reason."
+    assert "needs_approval" not in response.json()
+    assert '{"error":"the summary is empty"}' in model.tool_results()[0]
+    assert fake.robot_checks("rbt-sim-amr-0005") == []  # refused before the backend is asked
+    assert store.orders == []
+
+
 def test_a_second_proposal_in_the_same_run_is_refused(tmp_path: Path) -> None:
     model = ScriptedModel(
         [
@@ -403,6 +418,7 @@ def test_an_approval_whose_insert_fails_reports_no_work_order(tmp_path: Path) ->
         "work_order_created": False,
     }
     assert response.json()["tools_used"] == []  # the call failed
+    assert "the approved work order could not be saved right now" in model.tool_results()[-1]
     assert store.orders == []
 
 

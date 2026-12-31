@@ -32,12 +32,12 @@ from robofleet_fleet_agent.agent.build_agent import AGENT_ID, build_fleet_agent
 from robofleet_fleet_agent.agent.context.recent_messages import build_context_manager
 from robofleet_fleet_agent.agent.fleet_request import INVOCATION_STATE_KEY, FleetRequest
 from robofleet_fleet_agent.agent.memory.conversation_memory import ConversationMemory, session_id
-from robofleet_fleet_agent.agent.tools.backend.backend_client import (
+from robofleet_fleet_agent.agent.tools.maintenance.propose_maintenance import propose_maintenance
+from robofleet_fleet_agent.agent.tools.maintenance.work_order_store import user_hash
+from robofleet_fleet_agent.agent.tools.robots.backend_client import (
     BackendClient,
     create_http_client,
 )
-from robofleet_fleet_agent.agent.tools.maintenance.propose_maintenance import propose_maintenance
-from robofleet_fleet_agent.agent.tools.maintenance.work_order_store import user_hash
 
 ALICE = fake_jwt("alice")
 HEADERS = {"Authorization": f"Bearer {ALICE}"}

@@ -51,10 +51,6 @@ from robofleet_fleet_agent.agent.fleet_request import FleetRequest
 from robofleet_fleet_agent.agent.memory.conversation_memory import ConversationMemory
 from robofleet_fleet_agent.agent.run_agent import run_fleet_agent
 from robofleet_fleet_agent.agent.structured_output.agent_answer import AgentAnswer
-from robofleet_fleet_agent.agent.tools.backend.backend_client import (
-    BackendClient,
-    create_http_client,
-)
 from robofleet_fleet_agent.agent.tools.data_sources import (
     MaintenanceEvent,
     MaintenanceStoreUnavailableError,
@@ -65,6 +61,10 @@ from robofleet_fleet_agent.agent.tools.data_sources import (
     WorkOrderStoreUnavailableError,
 )
 from robofleet_fleet_agent.agent.tools.incident_notes.mcp_server import McpServer
+from robofleet_fleet_agent.agent.tools.robots.backend_client import (
+    BackendClient,
+    create_http_client,
+)
 from robofleet_fleet_agent.api.app import create_app
 from robofleet_fleet_agent.config.json_logs import configure_logging, correlation_id_var
 from robofleet_fleet_agent.config.settings import NOVA_LITE, FleetAgentSettings

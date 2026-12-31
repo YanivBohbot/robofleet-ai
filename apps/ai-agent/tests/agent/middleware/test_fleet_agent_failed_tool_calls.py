@@ -45,16 +45,18 @@ from robofleet_fleet_agent.agent.middleware.failed_tool_calls import (
     TOOL_FAILED,
     BackendErrorMiddleware,
 )
-from robofleet_fleet_agent.agent.tools.backend.backend_client import (
-    BackendClient,
-    create_http_client,
-)
+from robofleet_fleet_agent.agent.tools.check_arguments import ToolError
 from robofleet_fleet_agent.agent.tools.data_sources import (
     BackendAuthError,
     BackendRejectedError,
     BackendTransientError,
     BackendUnavailableError,
     TelemetryWindow,
+)
+from robofleet_fleet_agent.agent.tools.mark_as_data import render_tool_data, render_tool_error
+from robofleet_fleet_agent.agent.tools.robots.backend_client import (
+    BackendClient,
+    create_http_client,
 )
 from robofleet_fleet_agent.agent.tools.tool_list import ALLOWED_TOOL_NAMES
 
@@ -300,6 +302,26 @@ def test_a_403_reads_nothing_from_the_store_and_is_audited(name: str) -> None:
     assert (audit["outcome"], audit["error_class"]) == ("error", "BackendForbiddenError")
 
 
+def test_the_message_of_a_tool_error_reaches_the_model_and_the_run_goes_on() -> None:
+    telemetry = FakeTelemetrySource()
+    telemetry.down = True
+    model = ScriptedModel([tool_call("get_telemetry_trend", ROBOT)], [final_answer("No history.")])
+    stream = io.StringIO()
+    with agent_client(FakeBackend(), model, log_stream=stream, telemetry=telemetry) as client:
+        response = ask(client)
+
+    assert response.status_code == 200
+    assert response.json()["answer"] == "No history."
+    assert response.json()["tools_used"] == []
+    expected = render_tool_data(
+        "get_telemetry_trend", {"error": "telemetry history is unavailable right now"}
+    )
+    assert model.tool_results() == [expected]
+    assert len(telemetry.calls) == 1  # never retried
+    [audit] = audit_lines(stream, "get_telemetry_trend")
+    assert (audit["outcome"], audit["error_class"]) == ("error", None)
+
+
 class _CrashingTelemetry(FakeTelemetrySource):
     async def read_window(self, robot_id: str, minutes: int) -> TelemetryWindow:
         self.calls.append((robot_id, minutes))
@@ -454,6 +476,17 @@ def test_a_mapped_result_keeps_the_tool_use_id_and_the_exception() -> None:
     assert event.tool_result["toolUseId"] == "t1"
     assert event.tool_result["status"] == "error"
     assert REJECTED in event.tool_result["content"][0]["text"]
+    assert request.failure is None
+    assert not agent.cancel_signal.is_set()
+
+
+def test_a_tool_error_becomes_its_message_without_a_retry_or_a_stop() -> None:
+    [event], request, agent, calls = _handle([_failed(ToolError("robot not found"))])
+    assert calls == 1
+    assert isinstance(event, ToolResultEvent)
+    assert event.exception is None
+    rendered = render_tool_error("get_fleet_live_state", "robot not found")
+    assert event.tool_result == {"toolUseId": "t1", **rendered}
     assert request.failure is None
     assert not agent.cancel_signal.is_set()
 

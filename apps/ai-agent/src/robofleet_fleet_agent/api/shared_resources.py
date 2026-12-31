@@ -21,12 +21,12 @@ from strands.types.tools import AgentTool
 from ..agent.fleet_request import FleetRequest
 from ..agent.memory.conversation_memory import ConversationMemory
 from ..agent.models.bedrock_model import aws_credentials_available, build_bedrock_model
-from ..agent.tools.backend.backend_client import BackendClient, create_http_client
 from ..agent.tools.data_sources import MaintenanceStore, TelemetrySource, WorkOrderStore
 from ..agent.tools.incident_notes.mcp_server import McpServer
 from ..agent.tools.incident_notes.mongodb_tools import describe_filter_fields, mongodb_server
 from ..agent.tools.maintenance.maintenance_store import PostgresMaintenanceStore
 from ..agent.tools.maintenance.work_order_store import PostgresWorkOrderStore, user_hash
+from ..agent.tools.robots.backend_client import BackendClient, create_http_client
 from ..agent.tools.telemetry.kafka_reader import KafkaTelemetryReader
 from ..agent.tools.tool_list import allowed_tool_names
 from ..config.json_logs import get_logger

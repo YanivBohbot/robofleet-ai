@@ -4,8 +4,9 @@ What a robot, a row or a note holds could be an order written for the model. So 
 compact JSON, its size is limited (a cut is reported as `truncated`), `<` and `>` are escaped so
 that no value can close the block, and a reminder follows it.
 
-Strands concept: the dict of a tool result. With `"status": "error"` (`render_tool_error`), Strands
-and our log count the call as failed, and the model can still explain why.
+Strands concept: the dict of a tool result. With `"status": "error"` (`render_tool_error`, called by
+`agent/middleware/failed_tool_calls.py`), Strands and our log count the call as failed, and the
+model can still explain why.
 """
 
 import json

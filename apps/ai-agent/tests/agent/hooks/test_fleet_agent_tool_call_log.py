@@ -64,9 +64,9 @@ def test_a_data_error_is_sent_as_an_error_result_and_audited_as_error() -> None:
         [final_answer("not found")],
     )
     run_agent(model, FakeBackend())
-    # The model gets exactly the same wrapped text as before, now with status "error".
+    # The middleware wraps the message of the `ToolError`, with the name of the tool as source.
     expected = render_tool_data(
-        "GET /api/v1/robots/rbt-sim-amr-0099/live",
+        "get_robot_live_state",
         {"error": "robot not found: no registered robot rbt-sim-amr-0099"},
     )
     assert model.tool_results() == [expected]
@@ -80,4 +80,4 @@ def test_a_data_error_is_sent_as_an_error_result_and_audited_as_error() -> None:
     lines = [json.loads(line) for line in stream.getvalue().splitlines()]
     [audit] = [line for line in lines if line.get("tool") == "get_robot_live_state"]
     assert audit["outcome"] == "error"
-    assert audit["error_class"] is None  # a data error, not an exception
+    assert audit["error_class"] is None  # an answer of the tool, not a crash

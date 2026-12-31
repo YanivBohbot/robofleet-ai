@@ -59,7 +59,7 @@ class ToolProgress:
         if not isinstance(use_id, str) or use_id not in self._ids or use_id in self._ended:
             return None
         self._ended.add(use_id)
-        # Our tools return a data error (robot not found, store down) as `status: "error"`.
+        # A tool that failed (robot not found, store down) has `status: "error"`.
         status: ToolStatus = "failed" if tool_result.get("status") == "error" else "succeeded"
         return ToolEvent(id=self._ids[use_id], name=self._names[use_id], status=status)
 

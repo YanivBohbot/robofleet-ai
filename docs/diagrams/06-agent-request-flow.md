@@ -115,7 +115,7 @@ Verified at commit `e74815f184b188c6b437b2ed3fffaf287fe78321`:
 - [`agent/run_agent.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/run_agent.py), [`agent/structured_output/agent_answer.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/structured_output/agent_answer.py)
 - [`agent/models/bedrock_model.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/models/bedrock_model.py), [`agent/limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/limits.py)
 - [`agent/hooks/tool_guard.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/hooks/tool_guard.py), [`agent/hooks/tool_call_log.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/hooks/tool_call_log.py)
-- [`agent/tools/backend/robot_access.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/tools/backend/robot_access.py), [`agent/middleware/failed_tool_calls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/middleware/failed_tool_calls.py) (since 2026-12-25; it replaced `tools/backend/backend_failure.py`), [`config/id_formats.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/id_formats.py)
+- [`agent/tools/robots/robot_access.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/tools/robots/robot_access.py), [`agent/middleware/failed_tool_calls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/agent/middleware/failed_tool_calls.py) (since 2026-12-25; it replaced `tools/robots/backend_failure.py`), [`config/id_formats.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/id_formats.py)
 - [`apps/ai-agent/ARCHITECTURE.md`](../../apps/ai-agent/ARCHITECTURE.md), [ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)
 
 ## Status notes

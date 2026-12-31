@@ -61,6 +61,39 @@ class FleetRequest:
     # during a tool call; the API maps it to 401/503.
     failure: BackendError | None = None
 
+    # The reads of the backend: they add the token, so a tool never handles it.
+
+    async def robot(self, robot_id: str) -> dict[str, Any] | None:
+        """The registry entry of one robot, or None when it is not registered."""
+        return await self.backend.robot(
+            token=self.token, correlation_id=self.correlation_id, robot_id=robot_id
+        )
+
+    async def robot_live(self, robot_id: str) -> dict[str, Any] | None:
+        """The live state of one robot, or None when it is not registered."""
+        return await self.backend.robot_live(
+            token=self.token, correlation_id=self.correlation_id, robot_id=robot_id
+        )
+
+    async def fleet_live(self, site_id: str | None) -> dict[str, Any]:
+        """The live state of every robot, or of one site."""
+        return await self.backend.fleet_live(
+            token=self.token, correlation_id=self.correlation_id, site_id=site_id
+        )
+
+    async def robots_page(
+        self, *, site_id: str | None, model: str | None, cursor: str | None, limit: int
+    ) -> dict[str, Any]:
+        """One page of the registry; `cursor` is the `next_cursor` of the page before."""
+        return await self.backend.robots_page(
+            token=self.token,
+            correlation_id=self.correlation_id,
+            site_id=site_id,
+            model=model,
+            cursor=cursor,
+            limit=limit,
+        )
+
     def take_budget(self) -> bool:
         """Count one tool call; False when this request's budget is spent."""
         if self.tool_calls_spent >= self.max_tool_calls:

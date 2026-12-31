@@ -3,8 +3,8 @@
 import pytest
 from fleet_agent_fakes import live_item
 
-from robofleet_fleet_agent.agent.tools.backend.clean_backend_records import sanitize_live_state
-from robofleet_fleet_agent.agent.tools.backend.maintenance_watchlist import watch_reasons, watchlist
+from robofleet_fleet_agent.agent.tools.robots.clean_backend_records import sanitize_live_state
+from robofleet_fleet_agent.agent.tools.robots.maintenance_watchlist import watch_reasons, watchlist
 
 
 def _robot(**overrides: object) -> dict[str, object]:

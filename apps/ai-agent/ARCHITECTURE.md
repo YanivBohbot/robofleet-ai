@@ -27,7 +27,7 @@ src/robofleet_fleet_agent/
     retries/             when a call to the model is tried again
     structured_output/   the form the model fills in to answer, and what the API gets from it
     tools/               what the agent can do, one folder per subject
-      backend/             the robots, now: state, registry, watchlist
+      robots/              the robots, now: state, registry, watchlist
         live_state_tools.py  ★ 4  two complete tools, a good model for a new one
       telemetry/           the last minutes of a robot (Kafka)
       maintenance/         past maintenance, and proposing a work order (PostgreSQL)
@@ -137,7 +137,7 @@ Saved means one file per user, written by Strands after each run ([memory](docs/
 | Kafka, PostgreSQL or MongoDB is down | an answer without that data: the model is told |
 | the agent reaches one of its limits | 200 with a fixed text, "I could not finish"; never half an answer |
 
-`api/contract/exception_to_http_error.py` chooses the status, `agent/middleware/failed_tool_calls.py` what a failed tool becomes ([failures](docs/failures.md)).
+`api/contract/exception_to_http_error.py` chooses the status, `agent/middleware/failed_tool_calls.py` what the error raised by a tool becomes ([failures](docs/failures.md)).
 
 ## The limits
 
@@ -160,8 +160,8 @@ Those of `config/settings.py` are environment variables ([README](README.md#conf
 
 ## Adding a tool
 
-1. **Write it** in the folder of its subject, in `agent/tools/`. Copy `get_robot_live_state` (`agent/tools/backend/live_state_tools.py`): `@tool(context=True)`, `async`, the ids checked, the result through `render_tool_data`. The docstring is what the model reads to choose the tool: write it for the model.
-2. **Ask first** when the data is about one robot and does not come from the backend: `robot_access_error` (`agent/tools/backend/robot_access.py`) checks that this user may see the robot.
+1. **Write it** in the folder of its subject, in `agent/tools/`. Copy `get_robot_live_state` (`agent/tools/robots/live_state_tools.py`): `@tool(context=True)`, `async`, then from top to bottom: get the request, check the arguments (`agent/tools/check_arguments.py`), read the data, remember, return it through `render_tool_data`. When the tool cannot answer, it raises `ToolError` with a text of ours. The docstring is what the model reads to choose the tool: write it for the model.
+2. **Ask first** when the data is about one robot and does not come from the backend: `check_robot_access` (`agent/tools/robots/robot_access.py`) raises if this user may not see the robot, so nothing is read.
 3. **Register it** in `ALL_TOOLS` (`agent/tools/tool_list.py`): that gives it to the agent and allows its calls. This list is for tools that only read, since a failed one may run twice. A tool that writes goes in `writing_tools`, with a condition in `agent/run_agent.py`; if it changes more than the user's own display, a human must approve.
 4. **A new data source?** Describe it in `agent/tools/data_sources.py`, add it to `FleetRequest`, open it in `api/shared_resources.py`.
 5. **Say when to use it** in rule 8 of `agent/prompts/instructions.md`.
