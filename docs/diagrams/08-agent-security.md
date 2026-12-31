@@ -1,8 +1,6 @@
 # 08. Fleet agent: security layers and what each blocks
 
-> **Status: Implemented** (step A1, `apps/ai-agent`, commit `d205db3`). Simulation-only project: these are software protections of a demo service, not certified safety functions.
->
-> **Changed on 2026-12-30:** the token cache was removed ([ADR-0017](../architecture/adr/0017-strands-agents-on-bedrock.md)), and layer 5 is now the agent's own memory instead of a cleaned client history. The text and the Mermaid version are up to date; the picture and the interactive version still show it.
+> **Status: Implemented** (`apps/ai-agent`, checked at commit `0dcee38`). Simulation-only project: these are software protections of a demo service, not certified safety functions.
 
 The fleet agent assumes that everything around the model is untrusted: the caller, the conversation history the client sends back, and the data its tools read. It is protected by 14 layers. Each layer is a check in code, not a sentence in the prompt. The path of a question crosses layers 1 to 11. Layers 12 to 14 apply to the whole process. Even if every layer failed, no tool can move a robot: none has a command for one.
 
@@ -22,7 +20,7 @@ flowchart TD
     l5["5. Own memory - blocks forged turns"]
     bedrock["Amazon Bedrock: Nova Lite"]
     l6["6. ToolGuard + Limits - blocks invented tools and loops"]
-    l7["7. Read-only tools - blocks writes and token theft"]
+    l7["7. Read-only tools - blocks fleet writes and token theft"]
     l8["8. Robot visibility check - blocks robots the caller may not see"]
     l9["9. Read-only DB role - blocks writes and other schemas"]
     l10["10. Bounded Kafka read - blocks disturbing the telemetry worker"]
@@ -58,7 +56,7 @@ flowchart TD
 
 | # | Layer | What it blocks | How (exact values from the code) |
 |---|---|---|---|
-| 1 | Loopback bind | Callers from the network | uvicorn binds `127.0.0.1` only (`main.py`); plain-http backend URLs are refused unless they are loopback |
+| 1 | Loopback bind | Callers from the network | uvicorn binds `127.0.0.1` (`main.py`), and `0.0.0.0` only in the in-cluster mode (there, access depends on the chart's NetworkPolicies, which this laptop's cluster does not enforce: [diagram 14](14-network-policies.md)); plain-http backend URLs are refused unless they are loopback or, in the cluster, a Service's full name |
 | 2 | Input validation | Malformed or oversized input | Bearer token shape (b64token, 4096 chars max); body 64 KiB max; `message` 1 to 1000 chars; `history` accepted and never read; other unknown fields refused |
 | 3 | Rate limits | Cost abuse, floods of invented tokens | Per token (10/min), pre-auth shared bucket (120/min), per user (10/min), global model budget (60/min), 4 concurrent runs. |
 | 4 | Control refusal | Requests to move, stop or teleoperate a robot, or to change a mission | Deterministic FR/EN rules before any model call; a fixed refusal with `refused=true` |
@@ -82,7 +80,7 @@ The diagram draws only the backend call of layer 8. The four API tools of layer 
 
 ## Source of truth
 
-Verified at commit `d205db3631f0cad18d2d68fd0aca14bd6e8eec70` (file paths updated after the `api/` reorganization into `pipeline/`, `security/` and `contract/`, 2026-12-16):
+Verified at commit `0dcee384f0a73de7dc023e62045f121b1f911b17`:
 
 - [`main.py`](../../apps/ai-agent/src/robofleet_fleet_agent/main.py), [`config/settings.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/settings.py), [`config/connection_urls.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/connection_urls.py), [`config/tracing_guard.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/tracing_guard.py), [`config/json_logs.py`](../../apps/ai-agent/src/robofleet_fleet_agent/config/json_logs.py)
 - [`api/security/bearer_token.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/bearer_token.py), [`api/contract/chat_schemas.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/chat_schemas.py), [`api/routes/ask_question.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/routes/ask_question.py), [`api/security/rate_limits.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/security/rate_limits.py), [`api/contract/http_errors.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/contract/http_errors.py), [`api/app.py`](../../apps/ai-agent/src/robofleet_fleet_agent/api/app.py)

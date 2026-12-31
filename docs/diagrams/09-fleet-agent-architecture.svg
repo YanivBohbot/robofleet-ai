@@ -1143,7 +1143,7 @@ opened. The complete license is preserved in
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
           <path data-graph-role="automatic-crossover-underlay" d="M 581.9 242 L 253.09999999999997 242 Q 245.09999999999997 242 245.09999999999997 250 L 245.09999999999997 710" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="pipeline" data-edge-to="backend" data-edge-label="token valid?" data-edge-key="2" data-edge-id="verify-token" data-composition-points="581.9,242;245.09999999999997,242;245.09999999999997,710" data-composition-crossover="halo" data-composition-independent="true" d="M 581.9 242 L 253.09999999999997 242 Q 245.09999999999997 242 245.09999999999997 250 L 245.09999999999997 710" class="a-security" data-animate="edge" style="--step: 2;" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
+          <path data-edge-from="pipeline" data-edge-to="backend" data-edge-label="who is asking?" data-edge-key="2" data-edge-id="verify-token" data-composition-points="581.9,242;245.09999999999997,242;245.09999999999997,710" data-composition-crossover="halo" data-composition-independent="true" d="M 581.9 242 L 253.09999999999997 242 Q 245.09999999999997 242 245.09999999999997 250 L 245.09999999999997 710" class="a-security" data-animate="edge" style="--step: 2;" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
           <path data-graph-role="automatic-crossover-underlay" d="M 684.9 258 L 684.9 326" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -1371,9 +1371,9 @@ opened. The complete license is preserved in
           <rect x="628.3000000000001" y="157" width="43.6" height="14" rx="3" class="c-mask"/>
           <text x="650.1" y="167" class="t-edge-default" font-size="10" font-weight="500" textLength="39.6" lengthAdjust="spacingAndGlyphs" text-anchor="middle">request</text>
         </g>
-        <g data-edge-from="pipeline" data-edge-to="backend" data-edge-label="token valid?" data-edge-key="2" data-edge-id="verify-token">
-          <rect x="247.05471698113152" y="300.59999999999997" width="67.6" height="14" rx="3" class="c-mask"/>
-          <text x="280.8547169811315" y="310.59999999999997" class="t-edge-security" font-size="10" font-weight="500" textLength="63.599999999999994" lengthAdjust="spacingAndGlyphs" text-anchor="middle">token valid?</text>
+        <g data-edge-from="pipeline" data-edge-to="backend" data-edge-label="who is asking?" data-edge-key="2" data-edge-id="verify-token">
+          <rect x="206.49999999999997" y="227" width="77.2" height="14" rx="3" class="c-mask"/>
+          <text x="245.09999999999997" y="237" class="t-edge-security" font-size="10" font-weight="500" textLength="73.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">who is asking?</text>
         </g>
         <g data-edge-from="pipeline" data-edge-to="guardrail" data-edge-label="question" data-edge-key="3" data-edge-id="to-guard">
           <rect x="630.4999999999999" y="285" width="48.4" height="14" rx="3" class="c-mask"/>

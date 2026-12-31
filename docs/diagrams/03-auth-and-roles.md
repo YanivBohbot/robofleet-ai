@@ -26,14 +26,16 @@ flowchart TB
 
 | Role | Tabs (home tab first) | Backend access |
 |---|---|---|
-| `ADMIN` | Overview (home), Operations, Maintenance, Diagnostics, Registry | Every GET, plus `POST /api/v1/robots` (register a robot) |
-| `FLEET_OPERATOR` | Operations (home), Overview | Every GET |
+| `ADMIN` | Overview (home), Operations, Maintenance, Diagnostics, Registry | Every GET, plus `POST /api/v1/robots` (register a robot) and the robot commands |
+| `FLEET_OPERATOR` | Operations (home), Overview | Every GET, plus the robot commands |
 | `MAINTENANCE_ENGINEER` | Maintenance (home), Overview | Every GET |
 | `ROBOTICS_ENGINEER` | Diagnostics (home), Overview | Every GET |
 | `OBSERVER` | Overview (home) | Every GET |
 | `SIMULATOR` (service account, not a person) | None | `POST /api/v1/robots` and the robot channel only |
 
-The GET routes are `GET /api/v1/robots`, `GET /api/v1/robots/{robot_id}`, `GET /api/v1/robots/live` and `GET /api/v1/robots/{robot_id}/live`. All of them declare `@Roles(...ALL_ROLES)`, the five human roles. Only `/health/live` and `/health/ready` and the login route are public. The seed creates one account per human role (the role in lowercase with `_` turned into `-`, for example `fleet-operator@robofleet.local`) plus the simulator's service account with the `SIMULATOR` role.
+The robot commands are the missions (`POST /api/v1/missions`, and `/cancel`), manual driving (`/manual-control`) and the emergency stop (`/emergency-stop`, and `/reset`).
+
+The GET routes are `GET /api/v1/robots`, `GET /api/v1/robots/{robot_id}`, `GET /api/v1/robots/live`, `GET /api/v1/robots/{robot_id}/live`, `GET /api/v1/missions`, `GET /api/v1/missions/{mission_id}` and `GET /api/v1/auth/me`. All of them declare `@Roles(...ALL_ROLES)`, the five human roles. Only `/health/live` and `/health/ready` and the login route are public. The seed creates one account per human role (the role in lowercase with `_` turned into `-`, for example `fleet-operator@robofleet.local`) plus the simulator's service account with the `SIMULATOR` role.
 
 ## Status
 
@@ -48,6 +50,6 @@ The GET routes are `GET /api/v1/robots`, `GET /api/v1/robots/{robot_id}`, `GET /
 - [apps/backend/src/common/auth/roles.ts](../../apps/backend/src/common/auth/roles.ts), [auth.decorators.ts](../../apps/backend/src/common/auth/auth.decorators.ts)
 - [apps/backend/src/modules/auth/adapters/http/auth.controller.ts](../../apps/backend/src/modules/auth/adapters/http/auth.controller.ts), [jwt-auth.guard.ts](../../apps/backend/src/modules/auth/adapters/http/jwt-auth.guard.ts), [roles.guard.ts](../../apps/backend/src/modules/auth/adapters/http/roles.guard.ts)
 - [apps/backend/src/modules/auth/adapters/jwt-access-token.service.ts](../../apps/backend/src/modules/auth/adapters/jwt-access-token.service.ts), [argon2-password-hasher.ts](../../apps/backend/src/modules/auth/adapters/argon2-password-hasher.ts), [application/login.service.ts](../../apps/backend/src/modules/auth/application/login.service.ts), [application/seed-accounts.ts](../../apps/backend/src/modules/auth/application/seed-accounts.ts), [auth.module.ts](../../apps/backend/src/modules/auth/auth.module.ts)
-- [apps/backend/src/modules/fleet/adapters/http/robots.controller.ts](../../apps/backend/src/modules/fleet/adapters/http/robots.controller.ts), [live-state.controller.ts](../../apps/backend/src/modules/live-state/adapters/http/live-state.controller.ts), [health.controller.ts](../../apps/backend/src/modules/health/health.controller.ts), [prisma/schema.prisma](../../apps/backend/prisma/schema.prisma)
+- [apps/backend/src/modules/fleet/adapters/http/robots.controller.ts](../../apps/backend/src/modules/fleet/adapters/http/robots.controller.ts), [live-state.controller.ts](../../apps/backend/src/modules/live-state/adapters/http/live-state.controller.ts), [missions.controller.ts](../../apps/backend/src/modules/mission/adapters/http/missions.controller.ts), [emergency-stop.controller.ts](../../apps/backend/src/modules/control/adapters/http/emergency-stop.controller.ts), [manual-control.controller.ts](../../apps/backend/src/modules/control/adapters/http/manual-control.controller.ts), [health.controller.ts](../../apps/backend/src/modules/health/health.controller.ts), [prisma/schema.prisma](../../apps/backend/prisma/schema.prisma)
 - [apps/dashboard/src/app/views.ts](../../apps/dashboard/src/app/views.ts), [auth/AuthContext.tsx](../../apps/dashboard/src/auth/AuthContext.tsx), [app/Dashboard.tsx](../../apps/dashboard/src/app/Dashboard.tsx)
 - [security-architecture.md](../architecture/security-architecture.md)
